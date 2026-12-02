@@ -32,6 +32,11 @@ const DefaultLocation = "us-central1"
 // DefaultModel is the default Gemini Live model on Google Cloud.
 const DefaultModel = "gemini-3.8-live"
 
+// DefaultGeminiAPIVersion is the default API version for Gemini Developer API
+// (BackendGeminiAPI) Live Bidi sessions. google.golang.org/genai defaults to
+// v1 when unset, which does not serve BidiGenerateContent.
+const DefaultGeminiAPIVersion = "v1beta"
+
 // Session abstracts *genai.Session so the switchboard and tool runner can be
 // tested hermetically without dialing the Gemini Live API.
 type Session interface {
@@ -51,10 +56,15 @@ type Connector interface {
 type ClientPoolOptions struct {
 	// Backend selects genai.BackendVertexAI (default when ProjectID != "" or
 	// APIKey == "") or genai.BackendGeminiAPI.
-	Backend        genai.Backend
-	ProjectID      string
-	APIKey         string
-	BaseURL        string
+	Backend   genai.Backend
+	ProjectID string
+	APIKey    string
+	BaseURL   string
+	// APIVersion overrides genai.HTTPOptions.APIVersion. When empty,
+	// BackendGeminiAPI defaults to DefaultGeminiAPIVersion ("v1beta") because
+	// BidiGenerateContent is not served on v1, while BackendVertexAI keeps the
+	// SDK default ("v1beta1").
+	APIVersion     string
 	KnownLocations []string
 }
 
@@ -66,6 +76,7 @@ type ClientPool struct {
 	projectID      string
 	apiKey         string
 	baseURL        string
+	apiVersion     string
 	knownLocations []string
 	clients        map[string]*genai.Client
 }
@@ -132,6 +143,7 @@ func NewClientPoolWithOptions(opts ClientPoolOptions) *ClientPool {
 		projectID:      opts.ProjectID,
 		apiKey:         opts.APIKey,
 		baseURL:        opts.BaseURL,
+		apiVersion:     strings.TrimSpace(opts.APIVersion),
 		knownLocations: append([]string(nil), known...),
 		clients:        make(map[string]*genai.Client),
 	}
@@ -233,16 +245,26 @@ func (p *ClientPool) cacheKey(location string) string {
 
 func (p *ClientPool) clientConfig(key string) *genai.ClientConfig {
 	if p.backend == genai.BackendGeminiAPI {
+		apiVersion := p.apiVersion
+		if apiVersion == "" {
+			apiVersion = DefaultGeminiAPIVersion
+		}
 		return &genai.ClientConfig{
-			Backend:     genai.BackendGeminiAPI,
-			APIKey:      p.apiKey,
-			HTTPOptions: genai.HTTPOptions{BaseURL: p.baseURL},
+			Backend: genai.BackendGeminiAPI,
+			APIKey:  p.apiKey,
+			HTTPOptions: genai.HTTPOptions{
+				BaseURL:    p.baseURL,
+				APIVersion: apiVersion,
+			},
 		}
 	}
 	return &genai.ClientConfig{
-		Backend:     genai.BackendVertexAI,
-		Project:     p.projectID,
-		Location:    key,
-		HTTPOptions: genai.HTTPOptions{BaseURL: BaseURLForLocation(p.baseURL, key, p.knownLocations...)},
+		Backend:  genai.BackendVertexAI,
+		Project:  p.projectID,
+		Location: key,
+		HTTPOptions: genai.HTTPOptions{
+			BaseURL:    BaseURLForLocation(p.baseURL, key, p.knownLocations...),
+			APIVersion: p.apiVersion,
+		},
 	}
 }
