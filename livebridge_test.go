@@ -529,3 +529,62 @@ func encodePNGDataURL(t *testing.T, w, h int) string {
 	}
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
 }
+
+func TestClientPool_APIVersionDefaultsAndOverrides(t *testing.T) {
+	tests := []struct {
+		name           string
+		pool           *ClientPool
+		location       string
+		wantBackend    genai.Backend
+		wantAPIVersion string
+	}{
+		{
+			name:           "gemini_api_defaults_to_v1beta",
+			pool:           NewGeminiAPIClientPool("test-key", ""),
+			location:       "us-central1",
+			wantBackend:    genai.BackendGeminiAPI,
+			wantAPIVersion: DefaultGeminiAPIVersion,
+		},
+		{
+			name: "gemini_api_explicit_override",
+			pool: NewClientPoolWithOptions(ClientPoolOptions{
+				Backend:    genai.BackendGeminiAPI,
+				APIKey:     "test-key",
+				APIVersion: "v1alpha",
+			}),
+			location:       "us-central1",
+			wantBackend:    genai.BackendGeminiAPI,
+			wantAPIVersion: "v1alpha",
+		},
+		{
+			name:           "vertex_ai_keeps_sdk_default",
+			pool:           NewClientPool("my-project", ""),
+			location:       "us-central1",
+			wantBackend:    genai.BackendVertexAI,
+			wantAPIVersion: "",
+		},
+		{
+			name: "vertex_ai_explicit_override",
+			pool: NewClientPoolWithOptions(ClientPoolOptions{
+				Backend:    genai.BackendVertexAI,
+				ProjectID:  "my-project",
+				APIVersion: "v1",
+			}),
+			location:       "global",
+			wantBackend:    genai.BackendVertexAI,
+			wantAPIVersion: "v1",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.pool.clientConfig(tc.pool.cacheKey(tc.location))
+			if cfg.Backend != tc.wantBackend {
+				t.Errorf("clientConfig().Backend = %v, want %v", cfg.Backend, tc.wantBackend)
+			}
+			if cfg.HTTPOptions.APIVersion != tc.wantAPIVersion {
+				t.Errorf("clientConfig().HTTPOptions.APIVersion = %q, want %q", cfg.HTTPOptions.APIVersion, tc.wantAPIVersion)
+			}
+		})
+	}
+}

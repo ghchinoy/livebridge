@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"google.golang.org/genai"
 )
 
 // TestLiveSmoke exercises real Gemini Live Bidi streaming (both ModeAudio and
@@ -64,6 +65,9 @@ func TestLiveSmoke(t *testing.T) {
 	})
 
 	t.Run("avatar_preset", func(t *testing.T) {
+		if clients.Backend() == genai.BackendGeminiAPI {
+			t.Skip("AvatarConfig (ModeAvatar) is currently Vertex AI-only")
+		}
 		srv := httptest.NewServer(NewFixedHandler(FixedHandlerConfig{
 			Connector: clients,
 			Spec: SessionSpec{
