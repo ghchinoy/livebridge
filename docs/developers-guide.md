@@ -55,10 +55,16 @@ Before writing code, pick one option from each of the four axes below. Every com
 
 ### D. Upstream Authentication (`ClientPool`)
 
-| Credential Source | Audio (`ModeAudio`) | Tools & Search | Talking Video Avatars (`ModeAvatar`) |
-| :--- | :-: | :-: | :-: |
-| **Google Cloud ADC (`GOOGLE_CLOUD_PROJECT`)** — [Guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live) · [Model Card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live) | Yes (`us-central1`) | Yes | **Yes** (`gemini-3.8-live` in `us-central1`; custom avatars require project allowlisting) |
-| **Gemini API Key (`GEMINI_API_KEY`)** — [AI Studio Docs](https://aistudio.google.com/docs/models/gemini-3.8-live) | Yes | Yes | No (Google Cloud only) |
+| Credential Source | Default API Version | Models & Audio (`ModeAudio`) | Voices Catalog | Talking Video Avatars (`ModeAvatar`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Google Cloud ADC (`GOOGLE_CLOUD_PROJECT`)** — [Guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live) · [Model Card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live) | `v1beta1` (SDK default) | `gemini-3.8-live` (`us-central1`) | Standard prebuilt voices (`Puck`, `Kore`, etc.); rejects extended Developer API names such as `Fola` | **Yes** (`gemini-3.8-live` in `us-central1`; custom avatars require project allowlisting) |
+| **Gemini API Key (`GEMINI_API_KEY`)** — [AI Studio Docs](https://aistudio.google.com/docs/models/gemini-3.8-live) | `v1beta` (`DefaultGeminiAPIVersion`) | `gemini-4-live` & `gemini-3.8-live` (note: `v1` does **not** serve `BidiGenerateContent` and fails handshake) | Extended 2,000+ prebuilt catalog (e.g., `Fola`) via `client.Voices.List(ctx, operations.ListVoicesRequest{Type: []string{"prebuilt"}})` (up to `PageSize: 1000`; `"prompted"`/designed voices unsupported on `gemini-4-live`) | No (Google Cloud only; `AvatarConfig` returns `1007` on Developer API `v1beta`) |
+
+> [!NOTE]
+> **API Version Overrides:** `ClientPool` automatically sets `HTTPOptions.APIVersion = DefaultGeminiAPIVersion` (`"v1beta"`) for `BackendGeminiAPI` so `google.golang.org/genai` does not dial `v1`. Pass `ClientPoolOptions{APIVersion: ...}` if you need to target `v1alpha` or a future `v1` endpoint.
+
+> [!IMPORTANT]
+> **Hardened Client-Server Switchboard vs. Direct Browser Ephemeral Tokens:** `livebridge` is intentionally a **client-server hardened switchboard**, not a client-side-only convenience wrapper. Unlike direct browser-to-Gemini WebSockets authenticated with [ephemeral tokens](https://aistudio.google.com/docs/live-api/get-started-websocket), routing through the Go `Bridge` lets you: (1) authenticate with Google Cloud ADC / IAM (required for `ModeAvatar` and Vertex AI, where ephemeral tokens are not supported), (2) enforce `OriginPolicy`, payload caps, and model/location allowlists server-side, (3) execute secret-bearing server tools (`FuncRegistry`) and inject untrusted background alerts (`AlertBusOf[T]`) without exposing credentials to the browser, and (4) guarantee deterministic dual-socket teardown (`Bridge.Shutdown`) and race-free farewells (`TerminateGate`). Use direct browser ephemeral tokens only when you want a zero-proxy, client-only Gemini Developer API (`AUDIO`) app with no server-side tools or Vertex AI requirements.
 
 ---
 
