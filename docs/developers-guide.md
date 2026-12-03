@@ -17,7 +17,7 @@ Practical decision guide and architectural explanation for engineers building re
 - [4. Testing Your Application Without Spending Quota](#4-testing-your-application-without-spending-quota)
 - [5. Deploying to Cloud Run & Reverse Proxies](#5-deploying-to-cloud-run--reverse-proxies)
 - [6. Pairing `livebridge` with Gemini Managed Agents](#6-pairing-livebridge-with-gemini-managed-agents)
-- [7. Official Gemini 3.8 Live & Reference Resources](#7-official-gemini-38-live--reference-resources)
+- [7. Official Gemini Live & Reference Resources](#7-official-gemini-live--reference-resources)
 
 ---
 
@@ -226,10 +226,11 @@ Instead, pairing **`livebridge` as the thin, stateless Realtime Voice/Avatar Edg
 
 ---
 
-## 7. Official Gemini 3.8 Live & Reference Resources
+## 7. Official Gemini Live & Reference Resources
 
+- **[Gemini 4 Live & Gemini 4 Live Translate Announcement](https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-4-live-gemini-4-live-translate/)** — Unified thinking, extended prebuilt voice catalog, proactive video, and real-time translation.
+- **[Gemini Live API Documentation (Google AI Studio)](https://aistudio.google.com/docs/live-api)** — Using `gemini-4-live` and `gemini-3.8-live` with a Gemini Developer API key (`GEMINI_API_KEY`, `v1beta`).
 - **[Gemini 3.8 Live Developer Guide (Google Cloud)](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live)** — Authoritative guide to Bidi streaming, talking video avatars, custom avatar image requirements, replicated voice, and proactive audio.
 - **[Gemini 3.8 Live Model Card (Google Cloud)](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live)** — Endpoint regions, supported input/output modalities, and session caps.
-- **[Gemini 3.8 Live on Google AI Studio](https://aistudio.google.com/docs/models/gemini-3.8-live)** — Using `gemini-3.8-live` with a Gemini Developer API key (`GEMINI_API_KEY`).
 - **[Gemini Live Studio (`GoogleCloudPlatform/generative-ai`)](https://github.com/GoogleCloudPlatform/generative-ai/tree/main/gemini/multimodal-live-api/gemini-live-studio)** — Full-featured reference application showcasing `livebridge`'s switchboard and browser media architecture at scale.
 - **[`ghchinoy/livebridge-examples`](https://github.com/ghchinoy/livebridge-examples)** — External multi-framework showcase apps (Lit 3, Vanilla TS, React 19, and Zero-Node Go).
