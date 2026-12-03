@@ -4,6 +4,19 @@ All notable changes to `livebridge` (`github.com/ghchinoy/livebridge` and `@ghch
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and both the Go module and TypeScript package follow lockstep [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-03
+
+### Fixed
+
+- **Gemini Developer API `v1beta` Default (`clients.go`, PR #2 / Issue #1):**
+  - Added `DefaultGeminiAPIVersion = "v1beta"` and optional `ClientPoolOptions.APIVersion`.
+  - Defaulted `ClientPool.clientConfig` to `HTTPOptions.APIVersion = "v1beta"` for `genai.BackendGeminiAPI` so `gemini-4-live` and `gemini-3.8-live` Live Bidi sessions no longer fail handshake against `v1`, while preserving the Vertex AI SDK default (`v1beta1`) unless explicitly overridden.
+  - Added `TestClientPool_APIVersionDefaultsAndOverrides` and updated `TestLiveSmoke/avatar_preset` to skip cleanly on `BackendGeminiAPI`.
+
+### Documentation
+
+- Documented backend API version defaults (`v1beta` vs `v1beta1`), `gemini-4-live` support via `GEMINI_API_KEY`, the `client.Voices.List` extended voice catalog, and the hardened client-server switchboard vs. direct browser ephemeral-tokens distinction in `README.md` and `docs/developers-guide.md`.
+
 ## [0.1.4] - 2026-11-24
 
 ### Fixed
