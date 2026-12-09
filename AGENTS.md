@@ -29,13 +29,25 @@ bd close <id>
 - **Logging & Security:**
   - Use `log/slog` in Go; never log prompt or transcript text (log rune/byte counts only).
   - Every exit path in `Bridge` must funnel through idempotent `Bridge.Shutdown`.
+- **Avatar fMP4 Playback Invariants:**
+  - `populateBridgeConfig()` enables `BridgeConfig.EmitTurnComplete = true` automatically for `ModeAvatar` sessions, and `LiveSession` wires `onTurnComplete` to `fmp4Player.notifyTurnComplete()` so short single-fragment turns flush cleanly.
+  - Avatar `<video>` elements should use `playsinline` **without `autoplay`** so browser autoplay does not race `Fmp4Player`'s jitter pre-roll cushion (`preRollMs` / `maxPreRollWaitMs`).
+- **Non-Interactive Shell Commands:** Always pass non-interactive flags (`cp -f`, `mv -f`, `rm -f`, `rm -rf`, `cp -rf`) to avoid hanging on aliased `-i` prompts.
 
-## Quality Gates
+## Quality Gates & Release Checklist
 
 ```bash
+npm ci             # Required once on a fresh checkout before bundle/lint/test
 make bundle        # Build dist/ (NPM ESM + .d.ts) and browser/dist/livebridge.esm.js
 make check-bundle  # Verify committed browser/dist/livebridge.esm.js is up to date & Lit-free
-make lint          # gofmt -s, go vet, golangci-lint, tsc --noEmit, prettier
+make lint          # check-version, check-bundle, gofmt -s, go vet, golangci-lint, addlicense, tsc, prettier
 make test          # Go race tests + Vitest headless Chromium + all standalone examples
 make test-live     # Optional real Gemini Live API smoke test (uses quota)
 ```
+
+- **Prerequisites:** `make test` runs Vitest in headless Chromium (`npx playwright install chromium` once, or set `CHROMIUM_PATH`). `make license-check` enumerates tracked files via `git ls-files`, so `git add` newly created files before running `make lint`.
+- **Lockstep Release Checklist:**
+  1. Bump the lockstep version in `version.go`, `package.json`, and `ts/index.ts`, and move `[Unreleased]` entries in `CHANGELOG.md`.
+  2. Run `make bundle && make lint && make test` (and `make vulncheck`).
+  3. Validate `../livebridge-examples` (`make use-tarball && make verify`), publish/tag `vX.Y.Z`, then bump `examples/*/go.mod` requires and re-verify `../livebridge-examples` (`make use-npm && make verify`).
+- **Session Completion:** Before ending a session, ensure quality gates pass, update `bd` issue state, commit all changes, run `git pull --rebase && git push`, and confirm `git status` is up to date with `origin`.
