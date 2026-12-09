@@ -29,7 +29,6 @@ import (
 var (
 	allowedModels = []string{
 		livebridge.DefaultModel,
-		"gemini-3.5-flash-lite-live-preview",
 	}
 	presetAvatars = livebridge.PresetAvatars
 	presetVoices  = livebridge.PrebuiltVoices

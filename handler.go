@@ -322,6 +322,9 @@ func populateBridgeConfig(base BridgeConfig, spec SessionSpec, emitInfo bool, to
 	if emitInfo {
 		out.EmitSessionInfo = true
 	}
+	if spec.Mode == ModeAvatar {
+		out.EmitTurnComplete = true
+	}
 	if out.Tools == nil {
 		out.Tools = tools
 	}

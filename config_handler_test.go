@@ -280,6 +280,38 @@ func TestNewDynamicHandler_PreDialValidationAndAllowlists(t *testing.T) {
 		}
 	})
 
+	t.Run("avatar_mode_emits_turn_complete_by_default", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults:  SessionSpec{Mode: ModeAvatar, AvatarData: "Kira"},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial(%q) failed: %v", srv.URL, err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.WriteJSON(SessionSpec{Mode: ModeAvatar, AvatarData: "Kira"})
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+			t.Fatalf("session_info = %+v (err=%v)", info, err)
+		}
+
+		fake.recvCh <- &genai.LiveServerMessage{
+			ServerContent: &genai.LiveServerContent{TurnComplete: true},
+		}
+		var ev map[string]any
+		if err := conn.ReadJSON(&ev); err != nil || ev["type"] != "turn_complete" {
+			t.Fatalf("turn_complete event = %+v (err=%v), want type=\"turn_complete\"", ev, err)
+		}
+		close(fake.recvCh)
+	})
+
 	t.Run("propagates_upstream_1007_close_reason", func(t *testing.T) {
 		fc := &fakeConnector{
 			connectErr: errors.New(`connecting to Live model: failed to receive setup complete: websocket: close 1007 (invalid payload data): Current project is not allowlisted for customized avatar feature`),

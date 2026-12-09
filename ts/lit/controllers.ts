@@ -13,7 +13,11 @@
 // limitations under the License.
 
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
-import { Fmp4Player } from '../fmp4-player.js';
+import {
+  Fmp4Player,
+  type Fmp4PlaybackTelemetry,
+  type Fmp4PlayerCallbacks,
+} from '../fmp4-player.js';
 import {
   LiveSocketClient,
   type LiveSocketClientOptions,
@@ -120,9 +124,13 @@ export class Fmp4PlayerController implements ReactiveController {
   readonly player: Fmp4Player;
   private readonly host: ReactiveControllerHost;
 
-  constructor(host: ReactiveControllerHost) {
+  constructor(
+    host: ReactiveControllerHost,
+    options: Omit<Fmp4PlayerCallbacks, 'onFirstChunk'> = {},
+  ) {
     this.host = host;
     this.player = new Fmp4Player({
+      ...options,
       onFirstChunk: () => this.host.requestUpdate(),
     });
     host.addController(this);
@@ -130,6 +138,14 @@ export class Fmp4PlayerController implements ReactiveController {
 
   get hasReceivedVideo(): boolean {
     return this.player.hasReceivedVideo;
+  }
+
+  notifyTurnComplete(): void {
+    this.player.notifyTurnComplete();
+  }
+
+  getTelemetry(): Fmp4PlaybackTelemetry {
+    return this.player.getTelemetry();
   }
 
   hostConnected(): void {}

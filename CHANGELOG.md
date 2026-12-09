@@ -4,6 +4,15 @@ All notable changes to `livebridge` (`github.com/ghchinoy/livebridge` and `@ghch
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and both the Go module and TypeScript package follow lockstep [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Avatar fMP4 Playback Stutter (`ts/fmp4-player.ts`, `ts/live-session.ts`, `ts/lit/controllers.ts`, `handler.go`, `browser/dist/livebridge.esm.js`):**
+  - Replaced single-range `Fmp4Player` jump logic with range-aware inter-turn PTS gap recovery, configurable jitter pre-roll cushioning (`preRollMs` / `maxPreRollWaitMs`), `notifyTurnComplete()` short-turn release, Chromium rebuffer tail-drain nudging, and `getTelemetry()` / `onTelemetry` diagnostics.
+  - Wired `LiveSession` `onTurnComplete` to `fmp4Player.notifyTurnComplete()` in avatar mode, enabled `EmitTurnComplete: true` by default for `ModeAvatar` in `populateBridgeConfig()`, removed `autoplay` on `examples/02-avatar-desk` `#avatar-video` so browser autoplay does not race pre-roll buffering, and added MSE browser tests in `ts/__tests__/fmp4-player.test.ts`.
+  - Removed retired `gemini-3.5-flash-lite-live-preview` from `examples/02-avatar-desk` `allowedModels`.
+
 ## [0.1.5] - 2026-12-03
 
 ### Fixed

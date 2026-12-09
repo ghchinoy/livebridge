@@ -57,6 +57,7 @@ export interface LiveSessionConnectOptions {
   onCustomMessage?: (msg: Record<string, unknown>) => void;
   onDisconnected?: () => void;
   onFirstVideoChunk?: () => void;
+  onTurnComplete?: () => void;
 }
 
 /**
@@ -249,6 +250,12 @@ export class LiveSession extends EventTarget {
         } else {
           this.pcmPlayer.flushAndInterrupt();
         }
+      },
+      onTurnComplete: () => {
+        if (this.mode === 'avatar') {
+          this.fmp4Player.notifyTurnComplete();
+        }
+        options.onTurnComplete?.();
       },
       onProactiveAlert: (alert) => {
         if (this.mode === 'audio') {
