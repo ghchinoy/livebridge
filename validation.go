@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -132,18 +133,28 @@ func ValidRealtimeAudioMIME(s string) bool {
 	if len(s) > MaxRealtimeAudioMIMELen {
 		return false
 	}
-	base, params, _ := strings.Cut(strings.ToLower(strings.TrimSpace(s)), ";")
-	if base != "audio/pcm" {
+	base, params, _ := strings.Cut(strings.TrimSpace(s), ";")
+	if !strings.EqualFold(base, "audio/pcm") {
 		return false
 	}
-	return params == "" || ParsePCMSampleRate(s) > 0
+	return params == "" || ParsePCMSampleRate(params) > 0
 }
 
 // ParsePCMSampleRate extracts the numeric sample rate from a MIME type such as
 // "audio/pcm;rate=24000", returning 0 when absent or invalid.
 func ParsePCMSampleRate(mime string) int {
 	const marker = "rate="
-	idx := strings.Index(strings.ToLower(mime), marker)
+	idx := -1
+	for i := 0; i <= len(mime)-len(marker); i++ {
+		if mime[i]|0x20 == 'r' &&
+			mime[i+1]|0x20 == 'a' &&
+			mime[i+2]|0x20 == 't' &&
+			mime[i+3]|0x20 == 'e' &&
+			mime[i+4] == '=' {
+			idx = i
+			break
+		}
+	}
 	if idx == -1 {
 		return 0
 	}
@@ -151,8 +162,8 @@ func ParsePCMSampleRate(mime string) int {
 	if end := strings.IndexAny(rateStr, ";, "); end != -1 {
 		rateStr = rateStr[:end]
 	}
-	var rate int
-	if _, err := fmt.Sscanf(rateStr, "%d", &rate); err != nil || rate <= 0 {
+	rate, err := strconv.Atoi(rateStr)
+	if err != nil || rate <= 0 {
 		return 0
 	}
 	return rate
