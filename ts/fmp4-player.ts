@@ -69,6 +69,7 @@ const RANGE_EDGE_TOLERANCE_SEC = 0.045;
 const RANGE_TAIL_STALL_WINDOW_SEC = 0.14;
 const SEAM_MERGE_TOLERANCE_SEC = 0.05;
 const INTRA_TURN_GAP_CAP_MS = 2000;
+const DEBUG_TELEMETRY_STORAGE_KEY = 'ga_debug_fmp4';
 
 /**
  * Framework-agnostic MSE (`MediaSource` / `SourceBuffer`) fMP4 player for
@@ -109,6 +110,7 @@ export class Fmp4Player {
   private lastInterArrivalMs = 0;
   private maxInterArrivalMs = 0;
   private maxQueueDepth = 0;
+  private debugTelemetryEnabled = false;
 
   private readonly handleSourceOpen = (): void => {
     this.initSourceBuffer();
@@ -163,6 +165,18 @@ export class Fmp4Player {
     this.syncPlayheadAndPlayback();
   };
 
+  private readonly handleStorage = (e: StorageEvent): void => {
+    if (
+      !this.callbacks.debugTelemetry &&
+      (e.key === DEBUG_TELEMETRY_STORAGE_KEY || e.key === null)
+    ) {
+      this.debugTelemetryEnabled =
+        e.key === DEBUG_TELEMETRY_STORAGE_KEY
+          ? e.newValue === '1'
+          : this.readDebugTelemetryEnabled();
+    }
+  };
+
   constructor(callbacks: Fmp4PlayerCallbacks = {}) {
     this.callbacks = callbacks;
     this.preRollMs = Math.max(0, callbacks.preRollMs ?? DEFAULT_PRE_ROLL_MS);
@@ -170,12 +184,17 @@ export class Fmp4Player {
       20,
       callbacks.maxPreRollWaitMs ?? DEFAULT_MAX_PRE_ROLL_WAIT_MS,
     );
+    this.debugTelemetryEnabled = this.readDebugTelemetryEnabled();
   }
 
   attach(videoEl: HTMLVideoElement): void {
     this.destroy();
     this.hasReceivedVideo = false;
     this.resetTelemetry();
+    this.debugTelemetryEnabled = this.readDebugTelemetryEnabled();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', this.handleStorage);
+    }
     this.videoEl = videoEl;
     // Manage playback startup explicitly so pre-roll cushioning is not bypassed
     // by browser auto-start on the very first decoded sample.
@@ -345,6 +364,9 @@ export class Fmp4Player {
     this.isWaitingForData = false;
     this.playInFlight = false;
 
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', this.handleStorage);
+    }
     if (this.sourceBuffer) {
       this.sourceBuffer.removeEventListener(
         'updateend',
@@ -420,12 +442,12 @@ export class Fmp4Player {
       });
   }
 
-  private isDebugTelemetryEnabled(): boolean {
+  private readDebugTelemetryEnabled(): boolean {
     if (this.callbacks.debugTelemetry) return true;
     try {
       return (
         typeof localStorage !== 'undefined' &&
-        localStorage.getItem('ga_debug_fmp4') === '1'
+        localStorage.getItem(DEBUG_TELEMETRY_STORAGE_KEY) === '1'
       );
     } catch {
       return false;
@@ -433,7 +455,7 @@ export class Fmp4Player {
   }
 
   private emitTelemetry(event: Fmp4TelemetryEventKind): void {
-    const debug = this.isDebugTelemetryEnabled();
+    const debug = this.debugTelemetryEnabled;
     if (!this.callbacks.onTelemetry && !debug) return;
     const snapshot = this.getTelemetry();
     this.callbacks.onTelemetry?.(snapshot, event);

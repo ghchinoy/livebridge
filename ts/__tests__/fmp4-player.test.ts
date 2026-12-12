@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Fmp4Player,
   type Fmp4PlaybackTelemetry,
@@ -493,6 +493,12 @@ describe('Fmp4Player MSE buffering, jitter pre-roll, and gap recovery', () => {
   }
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    try {
+      localStorage.removeItem('ga_debug_fmp4');
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
     while (activePlayers.length > 0) {
       activePlayers.pop()?.destroy();
     }
@@ -727,5 +733,193 @@ describe('Fmp4Player MSE buffering, jitter pre-roll, and gap recovery', () => {
       () => player.getTelemetry().bufferedAheadMs <= 100,
       800,
     );
+  });
+
+  it('does not poll localStorage during appendChunk or updateend after attach', async () => {
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem');
+    const video = createTestVideo();
+    let updateEndCount = 0;
+    const player = trackPlayer(
+      new Fmp4Player({
+        preRollMs: 0,
+        onTelemetry: (_snap, kind) => {
+          if (kind === 'updateend') updateEndCount++;
+        },
+      }),
+    );
+    player.attach(video);
+
+    expect(getItemSpy).toHaveBeenCalledWith('ga_debug_fmp4');
+    getItemSpy.mockClear();
+
+    const init = buildMuxedInitSegment();
+    player.appendChunk(
+      concatBytes(
+        init,
+        buildMuxedMediaFragment({
+          sequenceNumber: 1,
+          startSec: 0,
+          frameCount: 4,
+          audioPacketCount: 4,
+        }),
+      ),
+    );
+    for (let i = 2; i <= 5; i++) {
+      player.appendChunk(
+        buildMuxedMediaFragment({
+          sequenceNumber: i,
+          startSec: ((i - 1) * 4 * VIDEO_FRAME_TICKS) / TIMESCALE,
+          audioStartTicks: (i - 1) * 4 * AUDIO_PACKET_TICKS,
+          frameCount: 4,
+          audioPacketCount: 4,
+        }),
+      );
+    }
+
+    await waitForCondition(() => updateEndCount >= 5);
+    player.notifyTurnComplete();
+    player.flushAndAbort();
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+  });
+
+  it('logs telemetry via console.debug when debugTelemetry option is true without reading localStorage', async () => {
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem');
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const video = createTestVideo();
+    let sawUpdateEnd = false;
+    const player = trackPlayer(
+      new Fmp4Player({
+        preRollMs: 0,
+        debugTelemetry: true,
+        onTelemetry: (_snap, kind) => {
+          if (kind === 'updateend') sawUpdateEnd = true;
+        },
+      }),
+    );
+    player.attach(video);
+    player.appendChunk(
+      concatBytes(
+        buildMuxedInitSegment(),
+        buildMuxedMediaFragment({
+          sequenceNumber: 1,
+          startSec: 0,
+          frameCount: 4,
+        }),
+      ),
+    );
+
+    await waitForCondition(() => sawUpdateEnd);
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(debugSpy).toHaveBeenCalledWith(
+      '[Fmp4Player] chunk',
+      expect.objectContaining({ chunksAppended: 1 }),
+    );
+    expect(debugSpy).toHaveBeenCalledWith(
+      '[Fmp4Player] updateend',
+      expect.objectContaining({ chunksAppended: 1 }),
+    );
+  });
+
+  it('refreshes ga_debug_fmp4 storage flag on attach', () => {
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const video = createTestVideo();
+    const player = trackPlayer(new Fmp4Player({ preRollMs: 0 }));
+
+    // Enable the flag after construction and verify attach() picks it up.
+    localStorage.setItem('ga_debug_fmp4', '1');
+    player.attach(video);
+    player.flushAndAbort();
+    expect(debugSpy).toHaveBeenCalledWith(
+      '[Fmp4Player] flush',
+      expect.any(Object),
+    );
+
+    // Disable the flag and verify re-attach() turns debug logging back off.
+    debugSpy.mockClear();
+    localStorage.removeItem('ga_debug_fmp4');
+    player.attach(video);
+    player.flushAndAbort();
+    expect(debugSpy).not.toHaveBeenCalled();
+  });
+
+  it('syncs cached debug flag on window storage events and cleans up on destroy', () => {
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const video = createTestVideo();
+    const player = trackPlayer(new Fmp4Player({ preRollMs: 0 }));
+    player.attach(video);
+
+    // Unrelated storage key does not enable debug logging.
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'other_key', newValue: '1' }),
+    );
+    player.flushAndAbort();
+    expect(debugSpy).not.toHaveBeenCalled();
+
+    // Enabling ga_debug_fmp4 via cross-tab storage event turns logging on.
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'ga_debug_fmp4', newValue: '1' }),
+    );
+    player.flushAndAbort();
+    expect(debugSpy).toHaveBeenCalledWith(
+      '[Fmp4Player] flush',
+      expect.any(Object),
+    );
+
+    // Clearing ga_debug_fmp4 via storage event turns logging back off.
+    debugSpy.mockClear();
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'ga_debug_fmp4', newValue: null }),
+    );
+    player.flushAndAbort();
+    expect(debugSpy).not.toHaveBeenCalled();
+
+    // Re-enable, then simulate localStorage.clear() (key === null).
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'ga_debug_fmp4', newValue: '1' }),
+    );
+    localStorage.removeItem('ga_debug_fmp4');
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    player.flushAndAbort();
+    expect(debugSpy).not.toHaveBeenCalled();
+
+    // After destroy(), storage events no longer update the player.
+    player.destroy();
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'ga_debug_fmp4', newValue: '1' }),
+    );
+    player.flushAndAbort();
+    expect(debugSpy).not.toHaveBeenCalled();
+
+    // Explicit callbacks.debugTelemetry: true is not overridden by storage events.
+    const forcedDebugPlayer = trackPlayer(
+      new Fmp4Player({ preRollMs: 0, debugTelemetry: true }),
+    );
+    forcedDebugPlayer.attach(video);
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'ga_debug_fmp4', newValue: null }),
+    );
+    forcedDebugPlayer.flushAndAbort();
+    expect(debugSpy).toHaveBeenCalledWith(
+      '[Fmp4Player] flush',
+      expect.any(Object),
+    );
+  });
+
+  it('safely defaults debug telemetry to false when localStorage throws SecurityError', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Storage access denied', 'SecurityError');
+    });
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const video = createTestVideo();
+
+    const player = trackPlayer(new Fmp4Player({ preRollMs: 0 }));
+    expect(() => {
+      player.attach(video);
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+      player.flushAndAbort();
+    }).not.toThrow();
+    expect(debugSpy).not.toHaveBeenCalled();
   });
 });
