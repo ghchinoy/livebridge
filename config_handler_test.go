@@ -18,6 +18,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -335,6 +337,126 @@ func TestNewDynamicHandler_PreDialValidationAndAllowlists(t *testing.T) {
 		if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseInvalidFramePayloadData || !strings.Contains(ce.Text, "allowlisted") {
 			t.Errorf("NewDynamicHandler(upstream 1007) closeErr = %v, want 1007 containing \"allowlisted\"", closeErr)
 		}
+	})
+}
+
+func TestNewDynamicHandler_InitialConfigReadDeadline(t *testing.T) {
+	t.Run("resolves_non_positive_timeout_to_default", func(t *testing.T) {
+		if got := resolveInitialConfigTimeout(0); got != DefaultInitialConfigTimeout {
+			t.Errorf("resolveInitialConfigTimeout(0) = %v, want %v", got, DefaultInitialConfigTimeout)
+		}
+		if got := resolveInitialConfigTimeout(-5 * time.Second); got != DefaultInitialConfigTimeout {
+			t.Errorf("resolveInitialConfigTimeout(-5s) = %v, want %v", got, DefaultInitialConfigTimeout)
+		}
+		if got := resolveInitialConfigTimeout(3 * time.Second); got != 3*time.Second {
+			t.Errorf("resolveInitialConfigTimeout(3s) = %v, want 3s", got)
+		}
+	})
+
+	t.Run("closes_idle_connection_without_dialing_upstream", func(t *testing.T) {
+		fc := &fakeConnector{session: newFakeLiveSession()}
+		mux := http.NewServeMux()
+		mux.Handle("GET /ws", NewDynamicHandler(DynamicHandlerConfig{
+			Connector:            fc,
+			Defaults:             SessionSpec{Mode: ModeAudio},
+			InitialConfigTimeout: 100 * time.Millisecond,
+		}))
+
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.Listen() failed: %v", err)
+		}
+		srv := NewHTTPServer(ln.Addr().String(), mux)
+		go func() { _ = srv.Serve(ln) }()
+		defer func() { _ = srv.Close() }()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws://"+ln.Addr().String()+"/ws", nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		// Send no initial SessionSpec frame and wait for server-initiated close.
+		readDone := make(chan error, 1)
+		go func() {
+			_, _, rerr := conn.ReadMessage()
+			readDone <- rerr
+		}()
+
+		select {
+		case closeErr := <-readDone:
+			var ce *websocket.CloseError
+			if !errors.As(closeErr, &ce) || ce.Code != websocket.ClosePolicyViolation {
+				t.Errorf("NewDynamicHandler(idle timeout) closeErr = %v, want ClosePolicyViolation (1008)", closeErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("NewDynamicHandler(idle timeout) did not close idle connection within 2s")
+		}
+
+		fc.mu.Lock()
+		hits := fc.connectHits
+		fc.mu.Unlock()
+		if hits != 0 {
+			t.Errorf("NewDynamicHandler(idle timeout) Connector.Connect calls = %d, want 0", hits)
+		}
+	})
+
+	t.Run("clears_deadline_after_valid_initial_config", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector:            fc,
+			Defaults:             SessionSpec{Mode: ModeAudio},
+			InitialConfigTimeout: 80 * time.Millisecond,
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial(%q) failed: %v", srv.URL, err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		if err := conn.WriteJSON(SessionSpec{Mode: ModeAudio}); err != nil {
+			t.Fatalf("conn.WriteJSON(initial spec) failed: %v", err)
+		}
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+			t.Fatalf("session_info = %+v (err=%v), want session_info", info, err)
+		}
+
+		// Wait longer than InitialConfigTimeout to verify the read deadline was cleared.
+		time.Sleep(160 * time.Millisecond)
+
+		if err := conn.WriteJSON(ClientMessage{Type: "ping"}); err != nil {
+			t.Fatalf("conn.WriteJSON(ping after timeout window) failed: %v", err)
+		}
+		var pong map[string]string
+		if err := conn.ReadJSON(&pong); err != nil || pong["type"] != "pong" {
+			t.Fatalf("pong after InitialConfigTimeout = %+v (err=%v), want type=\"pong\"", pong, err)
+		}
+
+		if err := conn.WriteJSON(ClientMessage{Type: "text", Data: "still alive"}); err != nil {
+			t.Fatalf("conn.WriteJSON(text after timeout window) failed: %v", err)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		forwarded := false
+		for time.Now().Before(deadline) {
+			fake.mu.Lock()
+			forwarded = len(fake.realtime) > 0 && fake.realtime[0].Text == "still alive"
+			fake.mu.Unlock()
+			if forwarded {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !forwarded {
+			t.Errorf("runtime text message after InitialConfigTimeout was not forwarded to upstream; read deadline may not have been cleared")
+		}
+		close(fake.recvCh)
 	})
 }
 

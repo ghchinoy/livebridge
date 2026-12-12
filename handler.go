@@ -16,7 +16,9 @@ package livebridge
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -133,6 +135,11 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 	})
 }
 
+// DefaultInitialConfigTimeout bounds how long NewDynamicHandler waits for the
+// browser's initial SessionSpec JSON frame after WebSocket upgrade. Matches
+// NewHTTPServer's ReadHeaderTimeout.
+const DefaultInitialConfigTimeout = 10 * time.Second
+
 // DynamicHandlerConfig configures an http.Handler that reads a 16 MiB initial
 // SessionSpec JSON frame from the browser on connect, merges it onto server
 // Defaults with model/location allowlist checks, tightens the WebSocket read
@@ -143,6 +150,11 @@ type DynamicHandlerConfig struct {
 	AllowedModels    []string
 	AllowedLocations []string
 	OriginPolicy     *OriginPolicy
+
+	// InitialConfigTimeout bounds how long the handler waits for the initial
+	// SessionSpec JSON frame after WebSocket upgrade before closing the
+	// connection. Non-positive values default to DefaultInitialConfigTimeout.
+	InitialConfigTimeout time.Duration
 
 	// TransformSpec optionally inspects or adjusts the merged SessionSpec before
 	// BuildConnectConfig runs. Returning an error closes with 1007.
@@ -174,6 +186,7 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		origins = NewOriginPolicyFromEnv()
 	}
 	upgrader := origins.Upgrader()
+	initialTimeout := resolveInitialConfigTimeout(cfg.InitialConfigTimeout)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rawConn, err := upgrader.Upgrade(w, r, nil)
@@ -185,12 +198,19 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		defer func() { _ = ws.Close() }()
 
 		ws.SetReadLimit(MaxInitialConfigBytes)
+		_ = ws.Conn().SetReadDeadline(time.Now().Add(initialTimeout))
 		var clientSpec SessionSpec
 		if err := ws.ReadJSON(&clientSpec); err != nil {
 			slog.Warn("reading initial session config", "err", err)
-			ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, "Invalid session config")
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				ws.WriteCloseAndDrain(websocket.ClosePolicyViolation, "Initial session config timeout")
+			} else {
+				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, "Invalid session config")
+			}
 			return
 		}
+		_ = ws.Conn().SetReadDeadline(time.Time{})
 		ws.SetReadLimit(MaxClientMessageBytes)
 
 		spec := MergeSessionSpec(cfg.Defaults, clientSpec, cfg.AllowedModels, cfg.AllowedLocations)
@@ -256,6 +276,13 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		defer bridge.Shutdown(0, "")
 		bridge.Run()
 	})
+}
+
+func resolveInitialConfigTimeout(d time.Duration) time.Duration {
+	if d <= 0 {
+		return DefaultInitialConfigTimeout
+	}
+	return d
 }
 
 func classifyConnectError(err error) (int, string) {
