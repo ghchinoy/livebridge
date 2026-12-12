@@ -19,10 +19,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,14 +60,29 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 		if strings.TrimSpace(rel) == "" {
 			rel = "."
 		}
-		target, err := confineToRoot(absRoot, rel)
+		cleanRel, err := cleanRelativePath(rel)
 		if err != nil {
 			return nil, err
 		}
-		entries, err := os.ReadDir(target)
+		root, err := os.OpenRoot(absRoot)
+		if err != nil {
+			return nil, fmt.Errorf("opening workspace root: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		dir, err := root.Open(cleanRel)
 		if err != nil {
 			return nil, fmt.Errorf("reading directory %q: %w", rel, err)
 		}
+		defer func() { _ = dir.Close() }()
+
+		entries, err := dir.ReadDir(-1)
+		if err != nil {
+			return nil, fmt.Errorf("reading directory %q: %w", rel, err)
+		}
+		slices.SortFunc(entries, func(a, b os.DirEntry) int {
+			return strings.Compare(a.Name(), b.Name())
+		})
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			name := e.Name()
@@ -97,17 +114,29 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 		if strings.TrimSpace(rel) == "" {
 			return nil, errors.New("path is required")
 		}
-		target, err := confineToRoot(absRoot, rel)
+		cleanRel, err := cleanRelativePath(rel)
 		if err != nil {
 			return nil, err
 		}
-		data, err := os.ReadFile(target)
+		root, err := os.OpenRoot(absRoot)
+		if err != nil {
+			return nil, fmt.Errorf("opening workspace root: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		f, err := root.Open(cleanRel)
+		if err != nil {
+			return nil, fmt.Errorf("reading file %q: %w", rel, err)
+		}
+		defer func() { _ = f.Close() }()
+
+		data, err := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("reading file %q: %w", rel, err)
 		}
 		content := string(data)
 		truncated := false
-		if len(content) > maxReadBytes {
+		if len(data) > maxReadBytes {
 			content = livebridge.TruncateRunes(content, maxReadBytes) + "\n...[truncated]"
 			truncated = true
 		}
@@ -184,15 +213,28 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 	return reg, nil
 }
 
-func confineToRoot(absRoot, requested string) (string, error) {
-	joined := filepath.Join(absRoot, requested)
-	absTarget, err := filepath.Abs(joined)
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(absRoot, absTarget)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+func cleanRelativePath(requested string) (string, error) {
+	if requested == "" {
 		return "", fmt.Errorf("path %q escapes workspace root", requested)
 	}
-	return absTarget, nil
+	if filepath.IsAbs(requested) ||
+		strings.HasPrefix(requested, "/") ||
+		strings.HasPrefix(requested, `\`) ||
+		filepath.VolumeName(requested) != "" ||
+		hasWindowsVolumePrefix(requested) {
+		return "", fmt.Errorf("path %q escapes workspace root", requested)
+	}
+	clean := filepath.Clean(requested)
+	if !filepath.IsLocal(clean) {
+		return "", fmt.Errorf("path %q escapes workspace root", requested)
+	}
+	return clean, nil
+}
+
+func hasWindowsVolumePrefix(p string) bool {
+	if len(p) < 2 || p[1] != ':' {
+		return false
+	}
+	c := p[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
