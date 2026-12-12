@@ -131,17 +131,16 @@ export class PcmPlayer {
         ? pcmData
         : pcmData.slice(0, evenByteLength);
     const int16 = new Int16Array(alignedBuffer);
-    const float32 = new Float32Array(int16.length);
-    for (let i = 0; i < int16.length; i++) {
-      float32[i] = int16[i] / 32768.0;
-    }
-
     const buffer = this.audioContext.createBuffer(
       1,
-      float32.length,
+      int16.length,
       this.sampleRate,
     );
-    buffer.getChannelData(0).set(float32);
+    const channelData = buffer.getChannelData(0);
+    for (let i = 0; i < int16.length; i++) {
+      channelData[i] = int16[i] / 32768.0;
+    }
+
     this.audioQueue.push(buffer);
     this.schedulePlayback();
   }

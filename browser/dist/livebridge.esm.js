@@ -655,10 +655,9 @@ var T = class {
 		let t = e.byteLength & -2;
 		if (t === 0 || (this.audioContext || this.init(this.sampleRate), !this.audioContext || !this.analyserNode)) return;
 		this.audioContext.state === "suspended" && this.audioContext.resume().catch(() => {}), this.hasReceivedAudio || (this.hasReceivedAudio = !0, this.callbacks.onStateChange?.());
-		let n = t === e.byteLength ? e : e.slice(0, t), r = new Int16Array(n), i = new Float32Array(r.length);
-		for (let e = 0; e < r.length; e++) i[e] = r[e] / 32768;
-		let a = this.audioContext.createBuffer(1, i.length, this.sampleRate);
-		a.getChannelData(0).set(i), this.audioQueue.push(a), this.schedulePlayback();
+		let n = t === e.byteLength ? e : e.slice(0, t), r = new Int16Array(n), i = this.audioContext.createBuffer(1, r.length, this.sampleRate), a = i.getChannelData(0);
+		for (let e = 0; e < r.length; e++) a[e] = r[e] / 32768;
+		this.audioQueue.push(i), this.schedulePlayback();
 	}
 	flushAndInterrupt() {
 		let e = this.activeSources.size > 0;
