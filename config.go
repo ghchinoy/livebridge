@@ -17,6 +17,7 @@ package livebridge
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"google.golang.org/genai"
@@ -107,9 +108,66 @@ func (s SessionSpec) EffectiveGreetingPrompt() string {
 	return ""
 }
 
-// MergeSessionSpec overlays non-zero fields from client onto base while
-// restricting Model and Location to server allowlists via ResolveAllowed.
+// ClientOverridePolicy controls which SessionSpec fields an untrusted client's
+// initial WebSocket setup frame may override on top of DynamicHandlerConfig.Defaults.
+//
+// The zero value denies all policy-sensitive overrides (safe by default) while
+// still enforcing AllowedModels and AllowedLocations via ResolveAllowed and
+// page-tool filtering via DynamicHandlerConfig.AllowPageTools and PageToolPolicy.
+type ClientOverridePolicy struct {
+	// AllowMode permits the client to switch Mode between ModeAudio and ModeAvatar.
+	AllowMode bool
+	// AllowAvatar permits the client to override AvatarType and AvatarData.
+	AllowAvatar bool
+	// AllowVoiceAndLanguage permits the client to override VoiceName,
+	// LanguageCode, and AdaptationPhrases.
+	AllowVoiceAndLanguage bool
+	// AllowSystemInstruction permits the client to override SystemInstruction.
+	AllowSystemInstruction bool
+	// AllowGroundingContext permits the client to override GroundingContext.
+	AllowGroundingContext bool
+	// AllowWelcomeMessage permits the client to override WelcomeMessage (which
+	// also clears any server-configured GreetingPrompt).
+	AllowWelcomeMessage bool
+	// AllowGoogleSearch permits the client to toggle EnableGoogleSearch.
+	AllowGoogleSearch bool
+	// AllowToolCalling permits the client to toggle EnableToolCalling.
+	AllowToolCalling bool
+	// AllowSamplingAndLimits permits the client to override Temperature, TopP,
+	// TopK, MaxOutputTokens, ContextWindowCompression, CompressionTriggerTokens,
+	// VideoBitrateBps, and AudioBitrateBps.
+	AllowSamplingAndLimits bool
+	// AllowVAD permits the client to override SilenceDurationMs, PrefixPaddingMs,
+	// StartOfSpeechSensitivity, EndOfSpeechSensitivity, and ActivityHandling.
+	AllowVAD bool
+	// AllowProactiveAudio permits the client to toggle ProactiveAudio.
+	AllowProactiveAudio bool
+	// RejectDisallowed, when true, causes NewDynamicHandler to close the
+	// WebSocket pre-dial with 1007 (CloseInvalidFramePayloadData) if the client
+	// attempts to override any disallowed field, instead of ignoring the field
+	// and logging a structured warning.
+	RejectDisallowed bool
+}
+
+// MergeSessionSpec overlays client onto base using the safe-by-default
+// zero-value ClientOverridePolicy (denying all policy-sensitive overrides while
+// enforcing Model and Location allowlists via ResolveAllowed and preserving
+// PageTools for server-side PageToolPolicy filtering).
+//
+// Use MergeSessionSpecWithPolicy to opt in to specific client override groups.
 func MergeSessionSpec(base, client SessionSpec, allowedModels, allowedLocations []string) SessionSpec {
+	spec, rejected := MergeSessionSpecWithPolicy(base, client, allowedModels, allowedLocations, ClientOverridePolicy{})
+	if len(rejected) > 0 {
+		slog.Warn("ignored disallowed client SessionSpec overrides", "fields", rejected)
+	}
+	return spec
+}
+
+// MergeSessionSpecWithPolicy overlays permitted non-zero fields from client
+// onto base according to policy while restricting Model and Location to server
+// allowlists via ResolveAllowed. Any disallowed field that client attempted to
+// change is returned in rejected (as JSON field names) without mutating out.
+func MergeSessionSpecWithPolicy(base, client SessionSpec, allowedModels, allowedLocations []string, policy ClientOverridePolicy) (spec SessionSpec, rejected []string) {
 	out := base
 	defModel := out.Model
 	if defModel == "" {
@@ -122,92 +180,212 @@ func MergeSessionSpec(base, client SessionSpec, allowedModels, allowedLocations 
 	out.Model = ResolveAllowed("live model", client.Model, defModel, allowedModels)
 	out.Location = ResolveAllowed("location", client.Location, defLoc, allowedLocations)
 
-	if client.Mode == ModeAudio || client.Mode == ModeAvatar {
-		out.Mode = client.Mode
+	effectiveMode := out.Mode
+	if effectiveMode == "" {
+		effectiveMode = ModeAudio
+	}
+	if client.Mode != "" {
+		if policy.AllowMode {
+			if client.Mode == ModeAudio || client.Mode == ModeAvatar {
+				out.Mode = client.Mode
+			}
+		} else if client.Mode != effectiveMode {
+			rejected = append(rejected, "mode")
+		}
 	}
 	if out.Mode == "" {
 		out.Mode = ModeAudio
 	}
+
 	if client.AvatarData != "" {
-		out.AvatarData = client.AvatarData
-		if client.AvatarType == "" {
-			out.AvatarType = inferAvatarType(client.AvatarData)
+		if policy.AllowAvatar {
+			out.AvatarData = client.AvatarData
+			if client.AvatarType == "" {
+				out.AvatarType = inferAvatarType(client.AvatarData)
+			}
+		} else if client.AvatarData != out.AvatarData {
+			rejected = append(rejected, "avatarData")
 		}
 	}
 	if client.AvatarType != "" {
-		out.AvatarType = client.AvatarType
+		if policy.AllowAvatar {
+			out.AvatarType = client.AvatarType
+		} else {
+			effectiveAvatarType := out.AvatarType
+			if effectiveAvatarType == "" && out.AvatarData != "" {
+				effectiveAvatarType = inferAvatarType(out.AvatarData)
+			}
+			if client.AvatarType != effectiveAvatarType {
+				rejected = append(rejected, "avatarType")
+			}
+		}
 	}
+
 	if client.VideoBitrateBps != nil {
-		out.VideoBitrateBps = client.VideoBitrateBps
+		if policy.AllowSamplingAndLimits {
+			out.VideoBitrateBps = client.VideoBitrateBps
+		} else if out.VideoBitrateBps == nil || *out.VideoBitrateBps != *client.VideoBitrateBps {
+			rejected = append(rejected, "videoBitrateBps")
+		}
 	}
 	if client.AudioBitrateBps != nil {
-		out.AudioBitrateBps = client.AudioBitrateBps
+		if policy.AllowSamplingAndLimits {
+			out.AudioBitrateBps = client.AudioBitrateBps
+		} else if out.AudioBitrateBps == nil || *out.AudioBitrateBps != *client.AudioBitrateBps {
+			rejected = append(rejected, "audioBitrateBps")
+		}
 	}
+
 	if client.VoiceName != "" {
-		out.VoiceName = client.VoiceName
+		if policy.AllowVoiceAndLanguage {
+			out.VoiceName = client.VoiceName
+		} else if client.VoiceName != out.VoiceName {
+			rejected = append(rejected, "voiceName")
+		}
 	}
 	if client.LanguageCode != "" {
-		out.LanguageCode = client.LanguageCode
-	}
-	if client.WelcomeMessage != "" {
-		out.WelcomeMessage = client.WelcomeMessage
-		out.GreetingPrompt = ""
-	}
-	if client.SystemInstruction != "" {
-		out.SystemInstruction = client.SystemInstruction
-	}
-	if client.GroundingContext != "" {
-		out.GroundingContext = client.GroundingContext
+		if policy.AllowVoiceAndLanguage {
+			out.LanguageCode = client.LanguageCode
+		} else if client.LanguageCode != out.LanguageCode {
+			rejected = append(rejected, "languageCode")
+		}
 	}
 	if len(client.AdaptationPhrases) > 0 {
-		out.AdaptationPhrases = client.AdaptationPhrases
+		if policy.AllowVoiceAndLanguage {
+			out.AdaptationPhrases = client.AdaptationPhrases
+		} else if !slices.Equal(client.AdaptationPhrases, out.AdaptationPhrases) {
+			rejected = append(rejected, "adaptationPhrases")
+		}
 	}
+
+	if client.WelcomeMessage != "" {
+		if policy.AllowWelcomeMessage {
+			out.WelcomeMessage = client.WelcomeMessage
+			out.GreetingPrompt = ""
+		} else if client.WelcomeMessage != out.WelcomeMessage || out.GreetingPrompt != "" {
+			rejected = append(rejected, "welcomeMessage")
+		}
+	}
+	if client.SystemInstruction != "" {
+		if policy.AllowSystemInstruction {
+			out.SystemInstruction = client.SystemInstruction
+		} else if client.SystemInstruction != out.SystemInstruction {
+			rejected = append(rejected, "systemInstruction")
+		}
+	}
+	if client.GroundingContext != "" {
+		if policy.AllowGroundingContext {
+			out.GroundingContext = client.GroundingContext
+		} else if client.GroundingContext != out.GroundingContext {
+			rejected = append(rejected, "groundingContext")
+		}
+	}
+
 	if client.SilenceDurationMs > 0 {
-		out.SilenceDurationMs = client.SilenceDurationMs
+		if policy.AllowVAD {
+			out.SilenceDurationMs = client.SilenceDurationMs
+		} else if client.SilenceDurationMs != out.SilenceDurationMs {
+			rejected = append(rejected, "silenceDurationMs")
+		}
 	}
 	if client.PrefixPaddingMs > 0 {
-		out.PrefixPaddingMs = client.PrefixPaddingMs
+		if policy.AllowVAD {
+			out.PrefixPaddingMs = client.PrefixPaddingMs
+		} else if client.PrefixPaddingMs != out.PrefixPaddingMs {
+			rejected = append(rejected, "prefixPaddingMs")
+		}
 	}
 	if client.StartOfSpeechSensitivity != "" {
-		out.StartOfSpeechSensitivity = client.StartOfSpeechSensitivity
+		if policy.AllowVAD {
+			out.StartOfSpeechSensitivity = client.StartOfSpeechSensitivity
+		} else if client.StartOfSpeechSensitivity != out.StartOfSpeechSensitivity {
+			rejected = append(rejected, "startOfSpeechSensitivity")
+		}
 	}
 	if client.EndOfSpeechSensitivity != "" {
-		out.EndOfSpeechSensitivity = client.EndOfSpeechSensitivity
+		if policy.AllowVAD {
+			out.EndOfSpeechSensitivity = client.EndOfSpeechSensitivity
+		} else if client.EndOfSpeechSensitivity != out.EndOfSpeechSensitivity {
+			rejected = append(rejected, "endOfSpeechSensitivity")
+		}
 	}
 	if client.ActivityHandling != "" {
-		out.ActivityHandling = client.ActivityHandling
+		if policy.AllowVAD {
+			out.ActivityHandling = client.ActivityHandling
+		} else if client.ActivityHandling != out.ActivityHandling {
+			rejected = append(rejected, "activityHandling")
+		}
 	}
+
 	if client.Temperature != nil {
-		out.Temperature = client.Temperature
+		if policy.AllowSamplingAndLimits {
+			out.Temperature = client.Temperature
+		} else if out.Temperature == nil || *out.Temperature != *client.Temperature {
+			rejected = append(rejected, "temperature")
+		}
 	}
 	if client.TopP != nil {
-		out.TopP = client.TopP
+		if policy.AllowSamplingAndLimits {
+			out.TopP = client.TopP
+		} else if out.TopP == nil || *out.TopP != *client.TopP {
+			rejected = append(rejected, "topP")
+		}
 	}
 	if client.TopK != nil {
-		out.TopK = client.TopK
+		if policy.AllowSamplingAndLimits {
+			out.TopK = client.TopK
+		} else if out.TopK == nil || *out.TopK != *client.TopK {
+			rejected = append(rejected, "topK")
+		}
 	}
 	if client.MaxOutputTokens > 0 {
-		out.MaxOutputTokens = client.MaxOutputTokens
+		if policy.AllowSamplingAndLimits {
+			out.MaxOutputTokens = client.MaxOutputTokens
+		} else if client.MaxOutputTokens != out.MaxOutputTokens {
+			rejected = append(rejected, "maxOutputTokens")
+		}
 	}
+
 	if client.EnableGoogleSearch != nil {
-		out.EnableGoogleSearch = client.EnableGoogleSearch
+		if policy.AllowGoogleSearch {
+			out.EnableGoogleSearch = client.EnableGoogleSearch
+		} else if out.EnableGoogleSearch == nil || *out.EnableGoogleSearch != *client.EnableGoogleSearch {
+			rejected = append(rejected, "enableGoogleSearch")
+		}
 	}
 	if client.EnableToolCalling != nil {
-		out.EnableToolCalling = client.EnableToolCalling
+		if policy.AllowToolCalling {
+			out.EnableToolCalling = client.EnableToolCalling
+		} else if out.EnableToolCalling == nil || *out.EnableToolCalling != *client.EnableToolCalling {
+			rejected = append(rejected, "enableToolCalling")
+		}
 	}
 	if client.ProactiveAudio != nil {
-		out.ProactiveAudio = client.ProactiveAudio
+		if policy.AllowProactiveAudio {
+			out.ProactiveAudio = client.ProactiveAudio
+		} else if out.ProactiveAudio == nil || *out.ProactiveAudio != *client.ProactiveAudio {
+			rejected = append(rejected, "proactiveAudio")
+		}
 	}
 	if client.ContextWindowCompression != nil {
-		out.ContextWindowCompression = client.ContextWindowCompression
+		if policy.AllowSamplingAndLimits {
+			out.ContextWindowCompression = client.ContextWindowCompression
+		} else if out.ContextWindowCompression == nil || *out.ContextWindowCompression != *client.ContextWindowCompression {
+			rejected = append(rejected, "contextWindowCompression")
+		}
 	}
 	if client.CompressionTriggerTokens > 0 {
-		out.CompressionTriggerTokens = client.CompressionTriggerTokens
+		if policy.AllowSamplingAndLimits {
+			out.CompressionTriggerTokens = client.CompressionTriggerTokens
+		} else if client.CompressionTriggerTokens != out.CompressionTriggerTokens {
+			rejected = append(rejected, "compressionTriggerTokens")
+		}
 	}
+
 	if len(client.PageTools) > 0 {
 		out.PageTools = client.PageTools
 	}
-	return out
+	return out, rejected
 }
 
 // BuildConnectConfig translates spec into a validated *genai.LiveConnectConfig

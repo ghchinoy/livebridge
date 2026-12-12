@@ -98,6 +98,61 @@ func TestAvatarDesk_DynamicPresetCustomAndSquareRejection(t *testing.T) {
 	}
 }
 
+func TestAvatarDesk_LocksPersonaAndBillingFlags(t *testing.T) {
+	cc := &captureConnector{}
+	srv := httptest.NewServer(newMux(cc, livebridge.DefaultModel))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial(%q) failed: %v", wsURL, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.WriteJSON(map[string]any{
+		"mode":                     "audio",
+		"voiceName":                "Puck",
+		"systemInstruction":        "CANARY_OVERRIDE_PROMPT",
+		"groundingContext":         "CANARY_GROUNDING",
+		"welcomeMessage":           "Hacked welcome",
+		"enableGoogleSearch":       false,
+		"contextWindowCompression": false,
+		"maxOutputTokens":          9999,
+	})
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := conn.ReadJSON(&info); err != nil || info["mode"] != "audio" {
+		t.Fatalf("newMux(/ws, mode=audio) session_info = %+v (err=%v), want mode=\"audio\"", info, err)
+	}
+
+	cc.mu.Lock()
+	dialed := cc.lastCfg
+	cc.mu.Unlock()
+	if dialed == nil {
+		t.Fatalf("Connector.Connect was not called")
+	}
+	if len(dialed.ResponseModalities) != 1 || dialed.ResponseModalities[0] != genai.ModalityAudio {
+		t.Errorf("ResponseModalities = %+v, want [AUDIO] (AllowMode)", dialed.ResponseModalities)
+	}
+	if got := dialed.SpeechConfig.VoiceConfig.PrebuiltVoiceConfig.VoiceName; got != "Puck" {
+		t.Errorf("VoiceName = %q, want %q (AllowVoiceAndLanguage)", got, "Puck")
+	}
+	if got := dialed.SystemInstruction.Parts[0].Text; strings.Contains(got, "CANARY_OVERRIDE_PROMPT") || strings.Contains(got, "CANARY_GROUNDING") {
+		t.Errorf("SystemInstruction was overwritten by client: %q", got)
+	}
+	if len(dialed.Tools) == 0 || dialed.Tools[0].GoogleSearch == nil {
+		t.Errorf("GoogleSearch was disabled by client: %+v", dialed.Tools)
+	}
+	if dialed.ContextWindowCompression == nil {
+		t.Errorf("ContextWindowCompression was disabled by client")
+	}
+	if dialed.MaxOutputTokens != 0 {
+		t.Errorf("MaxOutputTokens = %d, want 0 (locked)", dialed.MaxOutputTokens)
+	}
+}
+
 type captureConnector struct {
 	mu      sync.Mutex
 	lastCfg *genai.LiveConnectConfig

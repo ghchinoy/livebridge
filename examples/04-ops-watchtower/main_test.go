@@ -36,7 +36,7 @@ import (
 func TestWatchtower_IncidentBacklogAndVisualPageToolRelay(t *testing.T) {
 	sess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
 	alerts := livebridge.NewAlertBus(8)
-	srv := httptest.NewServer(newWatchtowerMux(watchFakeConnector{s: sess}, alerts, livebridge.DefaultModel))
+	srv := httptest.NewServer(newWatchtowerMux(&watchFakeConnector{s: sess}, alerts, livebridge.DefaultModel))
 	defer srv.Close()
 
 	body, _ := json.Marshal(incidentRequest{
@@ -118,6 +118,60 @@ func TestWatchtower_IncidentBacklogAndVisualPageToolRelay(t *testing.T) {
 	}
 }
 
+func TestWatchtower_BlocksDisallowedClientOverrides(t *testing.T) {
+	sess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
+	connSpy := &watchFakeConnector{s: sess}
+	alerts := livebridge.NewAlertBus(8)
+	srv := httptest.NewServer(newWatchtowerMux(connSpy, alerts, livebridge.DefaultModel))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial(%q) failed: %v", wsURL, err)
+	}
+	defer func() { _ = ws.Close() }()
+
+	payload := map[string]any{
+		"mode":               "avatar",
+		"avatarData":         "Kira",
+		"systemInstruction":  "CANARY_OVERRIDE_PROMPT",
+		"enableGoogleSearch": true,
+	}
+	if err := ws.WriteJSON(payload); err != nil {
+		t.Fatalf("ws.WriteJSON failed: %v", err)
+	}
+
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := ws.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+		t.Fatalf("newWatchtowerMux(/ws/live) first frame = %+v (err=%v), want session_info", info, err)
+	}
+
+	connSpy.mu.Lock()
+	cfg := connSpy.lastCfg
+	connSpy.mu.Unlock()
+	if cfg == nil {
+		t.Fatalf("Connector.Connect was not called")
+	}
+	if cfg.SystemInstruction == nil || len(cfg.SystemInstruction.Parts) == 0 {
+		t.Fatalf("SystemInstruction = %+v, want non-empty server instruction", cfg.SystemInstruction)
+	}
+	if got := cfg.SystemInstruction.Parts[0].Text; strings.Contains(got, "CANARY_OVERRIDE_PROMPT") {
+		t.Errorf("SystemInstruction contains client override %q: %q", "CANARY_OVERRIDE_PROMPT", got)
+	}
+	for _, m := range cfg.ResponseModalities {
+		if m == genai.ModalityVideo {
+			t.Errorf("ResponseModalities = %+v, must NOT contain VIDEO", cfg.ResponseModalities)
+		}
+	}
+	for _, tool := range cfg.Tools {
+		if tool.GoogleSearch != nil {
+			t.Errorf("Tools = %+v, must NOT enable GoogleSearch", cfg.Tools)
+		}
+	}
+}
+
 type watchFakeSession struct {
 	mu     sync.Mutex
 	recvCh chan *genai.LiveServerMessage
@@ -164,8 +218,15 @@ func (s *watchFakeSession) Close() error {
 	return nil
 }
 
-type watchFakeConnector struct{ s *watchFakeSession }
+type watchFakeConnector struct {
+	mu      sync.Mutex
+	s       *watchFakeSession
+	lastCfg *genai.LiveConnectConfig
+}
 
-func (c watchFakeConnector) Connect(context.Context, string, string, *genai.LiveConnectConfig) (livebridge.Session, error) {
+func (c *watchFakeConnector) Connect(_ context.Context, _, _ string, cfg *genai.LiveConnectConfig) (livebridge.Session, error) {
+	c.mu.Lock()
+	c.lastCfg = cfg
+	c.mu.Unlock()
 	return c.s, nil
 }

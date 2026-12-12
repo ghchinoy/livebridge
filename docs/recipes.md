@@ -47,6 +47,11 @@ Per the [Google Cloud Gemini 3.8 Live Guide](https://docs.cloud.google.com/gemin
 mux.Handle("GET /ws", livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
   Connector:     clients,
   AllowedModels: []string{livebridge.DefaultModel},
+  ClientOverridePolicy: livebridge.ClientOverridePolicy{
+    AllowMode:             true,
+    AllowAvatar:           true,
+    AllowVoiceAndLanguage: true,
+  },
   Defaults: livebridge.SessionSpec{
     Mode:       livebridge.ModeAvatar,
     AvatarType: "preset",
