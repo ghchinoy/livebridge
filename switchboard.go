@@ -578,20 +578,14 @@ func (b *Bridge) handleClientMessage(msg ClientMessage) {
 	case "video":
 		b.forwardVideoFrame(msg)
 	case "tool_response", "tool_result":
+		if b.cfg.Tools == nil {
+			return
+		}
 		payload := msg.Response
 		if payload == nil {
 			payload = msg.Result
 		}
-		if b.cfg.Tools != nil {
-			b.cfg.Tools.CompletePageCall(msg.ID, msg.Name, payload, msg.Image, msg.ExecMs, b.WriteJSON, b.SendRealtime, b.SendToolResponses, b.onUpstreamSendErr)
-			return
-		}
-		if msg.Name == "" {
-			return
-		}
-		b.Forward("tool response", func() error {
-			return b.SendToolResponses([]*genai.FunctionResponse{{ID: msg.ID, Name: msg.Name, Response: payload}})
-		})
+		b.cfg.Tools.CompletePageCall(msg.ID, msg.Name, payload, msg.Image, msg.ExecMs, b.WriteJSON, b.SendRealtime, b.SendToolResponses, b.onUpstreamSendErr)
 	default:
 		if b.cfg.OnCustomClientMessage != nil {
 			b.cfg.OnCustomClientMessage(b, msg)

@@ -293,10 +293,13 @@ func (tr *ToolRunner) Dispatch(
 	}
 }
 
-// CompletePageCall processes a browser tool_response / tool_result frame. When
-// SeeVisualResults is enabled and imageDataURL holds a PNG/JPEG data URL, the
-// decoded frame is injected via sendRealtime({Video: ...}) strictly before
-// sendResponses so the model sees the visual result before speaking.
+// CompletePageCall processes a browser tool_response / tool_result frame for
+// an active page-relayed call. It returns false without sending anything
+// upstream when AllowPageRelay is disabled or id does not match a pending page
+// call. When SeeVisualResults is enabled and imageDataURL holds a PNG/JPEG
+// data URL, the decoded frame is injected via sendRealtime({Video: ...})
+// strictly before sendResponses so the model sees the visual result before
+// speaking.
 func (tr *ToolRunner) CompletePageCall(
 	id, fallbackName string,
 	result map[string]any,
@@ -307,21 +310,21 @@ func (tr *ToolRunner) CompletePageCall(
 	sendResponses func([]*genai.FunctionResponse) error,
 	onSendErr func(what string, err error),
 ) bool {
-	if tr == nil {
+	if tr == nil || !tr.cfg.AllowPageRelay {
 		return false
 	}
 	p := tr.takePendingPage(id)
-	name := fallbackName
-	var roundTripMs int64
-	if p != nil {
-		name = p.name
-		roundTripMs = time.Since(p.started).Milliseconds()
-	} else if tr.cfg.AllowPageRelay {
+	if p == nil {
 		return false
+	}
+	name := p.name
+	if name == "" {
+		name = fallbackName
 	}
 	if name == "" {
 		return false
 	}
+	roundTripMs := time.Since(p.started).Milliseconds()
 	if result == nil {
 		result = map[string]any{}
 	}
@@ -350,7 +353,7 @@ func (tr *ToolRunner) CompletePageCall(
 		return true
 	}
 
-	if p != nil && tr.cfg.EmitTiming && writeJSON != nil {
+	if tr.cfg.EmitTiming && writeJSON != nil {
 		writeJSON(map[string]any{
 			"type":        "tool_timing",
 			"id":          id,
