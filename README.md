@@ -116,7 +116,7 @@ go run .
 
 ### Package Entry Points
 
-- **`github.com/ghchinoy/livebridge`** — `NewFixedHandler`, `NewDynamicHandler`, `SessionSpec`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `SniffMP4`, `ParseImageDimensions`.
+- **`github.com/ghchinoy/livebridge`** — `NewFixedHandler`, `NewDynamicHandler`, `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `SniffMP4`, `ParseImageDimensions`.
 - **`github.com/ghchinoy/livebridge/browser`** — `browser.Handler()` and `browser.JS()` serving the embedded `@ghchinoy/livebridge` ES module with SHA-256 `ETag` (`304 Not Modified`) caching.
 - **`@ghchinoy/livebridge`** *(0 runtime dependencies)* — `LiveSession`, `LiveSocketClient`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, `VisionCapture`, `prepareAvatarImage`, `WebmcpToolHost`, `TranscriptAssembler`, `ChimeSynth`.
 - **`@ghchinoy/livebridge/lit`** *(optional `lit ^3.0.0` peer dependency)* — `LiveSessionController`, `LiveSocketController`, `PcmMicController`, `PcmPlayerController`, `Fmp4PlayerController`, `VisionCaptureController`.
@@ -130,7 +130,8 @@ go run .
 | **`genai.Live.Connect` ignores `ctx` after dial** | `Bridge.Shutdown` (`sync.Once`) explicitly closes both the upstream session and `SafeConn` on every exit path (`session_limit_reached`, farewell `TurnComplete`, backstop, error, client disconnect). |
 | **`1007` setup errors** (`[AUDIO, VIDEO]`, square `1024x1024` avatars, `ProactiveAudio` on 3.5 Flash, zeroed VAD) | `BuildConnectConfig` requests `[VIDEO]` alone for avatars, checks PNG/JPEG dimensions (`>=704x1280` or `>=1280x704`, non-square) pre-dial, gates `ProactiveAudio` to `3.8`/`lite`, and omits empty VAD structs. |
 | **Farewell speech cut off on barge-in** | `TerminateGate` skips an interrupted turn's `TurnComplete` and closes only on the farewell turn's own `TurnComplete` (backed by a `12s` timer). |
-| **Avatar video freezes between speech turns** | `SniffMP4` extracts `avcC` codecs on the first fragment; `Fmp4Player` jumps `video.currentTime` across inter-turn PTS gaps, trims buffered future media on barge-in, and evicts old ranges on `QuotaExceededError`. |
+| **Avatar video freezes or stutters between speech turns** | `SniffMP4` extracts `avcC` codecs on the first fragment; `Fmp4Player` buffers a jitter pre-roll cushion (`preRollMs` + `notifyTurnComplete()`), performs range-aware PTS gap recovery, trims buffered future media on barge-in, and evicts old ranges on `QuotaExceededError`. |
+| **Untrusted clients overriding server persona / billing flags or pinning idle WebSockets** | `NewDynamicHandler` enforces a safe-by-default `ClientOverridePolicy` (explicit opt-ins per field group, optional `1007` rejection) and a `10s` `InitialConfigTimeout` (closing idle upgraded sockets with `1008`). |
 | **Browser tools lack visual grounding** | `WebmcpToolHost` + `ToolRunner` (`SeeVisualResults: true`) inject `<canvas>` JPEG snapshots via `SendRealtimeInput({Video})` strictly *before* `SendToolResponse`. |
 
 In [`examples/03-code-assistant`](examples/03-code-assistant/), replacing copy-pasted switchboard files and inline Web Audio/MSE scripts with `livebridge` + `livebridge/browser` reduced total application code from **~3,100+ lines (18 files) to ~360 lines (3 files)**.
@@ -149,7 +150,7 @@ Minimal, single-concept modules wired into [`go.work`](go.work) and verified on 
 | :--- | :--- | :--- |
 | **[`01-minimal-voice`](examples/01-minimal-voice/)** | `:8081` | Zero-Node Go binary (`NewFixedHandler` + `livebridge/browser` + `LiveSession`); 24 kHz PCM, `AudioWorklet` RMS meter, barge-in, farewells. |
 | **[`02-avatar-desk`](examples/02-avatar-desk/)** | `:8082` / Vite `:5174` | `NewDynamicHandler` + Vite TS (`@ghchinoy/livebridge`); preset & custom `704x1280` / `1280x704` avatars (`prepareAvatarImage`), `Fmp4Player`, 1 FPS camera & screen `VisionCapture`. |
-| **[`03-code-assistant`](examples/03-code-assistant/)** | `:8083` | `FuncRegistry` (`list_directory`, `read_file`, `generate_diagram`) + `GoogleSearch` + `livebridge/browser`; voice or `?avatar=Kira` video mode. |
+| **[`03-code-assistant`](examples/03-code-assistant/)** | `:8083` | `FuncRegistry` (`list_directory` & `read_file` confined via `os.OpenRoot`, `generate_diagram`) + `GoogleSearch` + `livebridge/browser`; voice or `?avatar=Kira` video mode. |
 | **[`04-ops-watchtower`](examples/04-ops-watchtower/)** | `:8084` / Vite `:5175` | Lit 3 (`@ghchinoy/livebridge/lit` `LiveSessionController`), `WebmcpToolHost` `<canvas>` tools (`SeeVisualResults`), `AlertBus` + `FormatUntrustedAlert` + `ChimeSynth`. |
 
 ### 2. Companion Multi-Framework Showcase ([`ghchinoy/livebridge-examples`](https://github.com/ghchinoy/livebridge-examples))
@@ -205,7 +206,7 @@ GOOGLE_CLOUD_PROJECT="your-project-id" go run .
 | :--- | :--- | :--- |
 | `GOOGLE_CLOUD_PROJECT` | — | GCP project ID for Vertex AI Live Bidi sessions (`us-central1`). |
 | `GEMINI_API_KEY` | — | Gemini Developer API key (used when `GOOGLE_CLOUD_PROJECT` is unset or `GOOGLE_GENAI_USE_VERTEXAI=false`). |
-| `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Default Live model (`gemini-3.8-live` on Google Cloud/API key, `gemini-4-live` via `GEMINI_API_KEY`, `gemini-3.5-flash-lite-live-preview`). |
+| `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Default Live model (`gemini-3.8-live` on Google Cloud/API key, `gemini-4-live` via `GEMINI_API_KEY`). |
 | `ALLOWED_ORIGINS` | *(same-origin + loopback)* | Comma-separated `scheme://host[:port]` origins allowed by `OriginPolicy`. |
 | `CHROMIUM_PATH` | *(Playwright cache)* | Optional path to a local Chrome/Chromium binary for `make test-ts`. |
 

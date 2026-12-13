@@ -4,7 +4,21 @@ All notable changes to `livebridge` (`github.com/ghchinoy/livebridge` and `@ghch
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and both the Go module and TypeScript package follow lockstep [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-12
+
+### Changed (Breaking Behavior)
+
+- **Safe-by-Default `ClientOverridePolicy` for `NewDynamicHandler` & `MergeSessionSpec` (`config.go`, `handler.go`, PR #8):**
+  - Added `ClientOverridePolicy` to `DynamicHandlerConfig` and `MergeSessionSpecWithPolicy(base, client, allowedModels, allowedLocations, policy) (SessionSpec, []string)` with explicit opt-in booleans (`AllowMode`, `AllowAvatar`, `AllowVoiceAndLanguage`, `AllowSystemInstruction`, `AllowGroundingContext`, `AllowWelcomeMessage`, `AllowGoogleSearch`, `AllowToolCalling`, `AllowSamplingAndLimits`, `AllowVAD`, `AllowProactiveAudio`, `RejectDisallowed`).
+  - Both `DynamicHandlerConfig.ClientOverridePolicy` (zero value) and `MergeSessionSpec` now deny policy-sensitive client overrides by default (logging structured warnings with field names only, or closing pre-dial with WebSocket `1007` `"Disallowed session override"` when `RejectDisallowed: true`) while preserving `AllowedModels`, `AllowedLocations`, and `AllowPageTools` / `PageToolPolicy`.
+  - **Migration:** Apps using `NewDynamicHandler` (or `MergeSessionSpec` directly) whose browsers send `mode`, `avatarData`, `voiceName`, `languageCode`, `systemInstruction`, `welcomeMessage`, or VAD overrides must opt in explicitly via `DynamicHandlerConfig.ClientOverridePolicy` or `MergeSessionSpecWithPolicy`.
+
+### Security
+
+- **Initial Config Read Deadline in `NewDynamicHandler` (`handler.go`, PR #6):**
+  - Added `DefaultInitialConfigTimeout` (`10s`) and `DynamicHandlerConfig.InitialConfigTimeout`, bounding the wait for the initial `SessionSpec` JSON frame after WebSocket upgrade and closing idle sockets with RFC 6455 `1008` (`"Initial session config timeout"`) before clearing the deadline for long-lived streams.
+- **Symlink-Safe Workspace Confinement in `03-code-assistant` (`examples/03-code-assistant/tools.go`, PR #5):**
+  - Replaced lexical `confineToRoot` with Go `os.OpenRoot`, `filepath.IsLocal` validation, and `io.LimitReader(f, maxReadBytes+1)` to block symlink traversal, TOCTOU escapes, and unbounded file reads.
 
 ### Fixed
 
@@ -12,6 +26,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Replaced single-range `Fmp4Player` jump logic with range-aware inter-turn PTS gap recovery, configurable jitter pre-roll cushioning (`preRollMs` / `maxPreRollWaitMs`), `notifyTurnComplete()` short-turn release, Chromium rebuffer tail-drain nudging, and `getTelemetry()` / `onTelemetry` diagnostics.
   - Wired `LiveSession` `onTurnComplete` to `fmp4Player.notifyTurnComplete()` in avatar mode, enabled `EmitTurnComplete: true` by default for `ModeAvatar` in `populateBridgeConfig()`, removed `autoplay` on `examples/02-avatar-desk` `#avatar-video` so browser autoplay does not race pre-roll buffering, and added MSE browser tests in `ts/__tests__/fmp4-player.test.ts`.
   - Removed retired `gemini-3.5-flash-lite-live-preview` from `examples/02-avatar-desk` `allowedModels`.
+
+### Performance
+
+- **Zero-Allocation Audio MIME Parsing (`validation.go`, PR #3):**
+  - Replaced `strings.ToLower` + `fmt.Sscanf` in `ValidRealtimeAudioMIME` and `ParsePCMSampleRate` with UTF-8-safe ASCII scanning and `strconv.Atoi` (`1710 ns` / `4 allocs` → `83 ns` / `0 allocs` per inbound audio frame).
+- **Direct `AudioBuffer` PCM Writes (`ts/pcm-player.ts`, PR #4):**
+  - Eliminated the temporary per-chunk `Float32Array` allocation and `.set()` copy in `PcmPlayer.feed`, writing converted `Int16` samples directly into `buffer.getChannelData(0)` (-34% runtime, -50% `Float32Array` allocations).
+- **Cached `Fmp4Player` Debug Telemetry Flag (`ts/fmp4-player.ts`, PR #7):**
+  - Cached `localStorage.getItem('ga_debug_fmp4')` on construction/`attach()` and synced cross-tab changes via the `window` `storage` event (cleaned up in `destroy()`), removing synchronous storage polling from the video fragment hot path.
 
 ## [0.1.5] - 2026-12-03
 

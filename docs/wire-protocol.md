@@ -17,6 +17,7 @@ Specification for the WebSocket wire protocol shared between **`github.com/ghchi
 | :--- | :--- | :--- |
 | Origin check | `OriginPolicy` (`ALLOWED_ORIGINS` + loopback dev) | Blocks cross-site HTTP & WebSocket upgrades (`403 Forbidden`) while allowing local Vite dev (`localhost:5173 -> localhost:8080`) |
 | Setup frame cap | `16 MiB` (`MaxInitialConfigBytes`) | Accommodates a 2K `9:16` base64 custom avatar data URL + persona/grounding text in `NewDynamicHandler` |
+| Setup read timeout | `10s` (`DefaultInitialConfigTimeout`) | Bounds how long `NewDynamicHandler` waits for the initial `SessionSpec` JSON frame before closing idle connections with `1008`; cleared immediately once received |
 | Runtime frame cap | `8 MiB` (`MaxClientMessageBytes`) | Bounds 16 kHz PCM chunks, 1 FPS JPEG vision frames, and browser tool results |
 | Session cap | `9m55s` (`DefaultSessionCap`) + `2s` grace | Emits `session_limit_reached` status and closes cleanly with `1000` before the 10-minute upstream cap |
 | Goodbye backstop | `12s` (`DefaultGoodbyeBackstop`) | Bounds graceful farewell turns if `TurnComplete` never arrives |
@@ -30,6 +31,8 @@ Specification for the WebSocket wire protocol shared between **`github.com/ghchi
 | `1000` | `"Session terminated"` | Clean user-requested end of session (`TerminateGate` farewell complete or backstop) |
 | `1000` | `"Session limit reached"` | Proactive `9m55s` session cap reached |
 | `1007` | `"Invalid session config"` | Malformed setup JSON, unknown avatar preset, or square/undersized custom avatar (closed pre-dial) |
+| `1007` | `"Disallowed session override"` | Client attempted to override a field disallowed by `ClientOverridePolicy` when `RejectDisallowed: true` (closed pre-dial) |
+| `1008` | `"Initial session config timeout"` | Upgraded `NewDynamicHandler` WebSocket did not send its initial `SessionSpec` JSON frame within `InitialConfigTimeout` (default `10s`) |
 | `1009` | *(message too big)* | Frame exceeded `SetReadLimit` (`16 MiB` setup / `8 MiB` runtime) |
 | `1011` | `"Failed to connect"` / `"Session disconnected"` | Upstream Gemini Live API dial or stream error |
 

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Lockstep semantic version shared with Go livebridge.Version.
-export const VERSION = '0.1.5';
+export const VERSION = '0.2.0';
 
 export * from './avatar-image.js';
 export * from './chime-synth.js';
