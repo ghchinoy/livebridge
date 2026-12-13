@@ -129,10 +129,10 @@ See [`examples/03-code-assistant/`](../examples/03-code-assistant/).
 
 ## 4. Browser WebMCP Page Tools with Visual Snapshots + Lit 3
 
-When tools mutate browser UI state (such as an HTML5 `<canvas>`) or register on Chrome's `document.modelContext` WebMCP API, attach a `WebmcpToolHost` to `LiveSession` / `LiveSessionController` and enable `AllowPageTools` + `SeeVisualResults` on `NewDynamicHandler`:
+When tools mutate browser UI state (such as an HTML5 `<canvas>`) or register on the W3C [WebMCP](https://webmachinelearning.github.io/webmcp/) `document.modelContext` API (supported in Chrome Origin Trial 149+, Edge Origin Trial 150+, Opera AI / Neon Chat, Brave Leo AI 1.102.2, ChatGPT Desktop, and Meta Ray-Ban Display, with an official [`@w3c/webmcp-polyfill`](https://www.npmjs.com/package/@w3c/webmcp-polyfill) and [`webmcp-types`](https://www.npmjs.com/package/webmcp-types)), attach a `WebmcpToolHost` to `LiveSession` / `LiveSessionController` and enable `AllowPageTools` + `SeeVisualResults` on `NewDynamicHandler`:
 
 ```ts
-import { WebmcpToolHost } from '@ghchinoy/livebridge';
+import { WebmcpToolError, WebmcpToolHost } from '@ghchinoy/livebridge';
 import { LiveSessionController } from '@ghchinoy/livebridge/lit';
 import { LitElement, html } from 'lit';
 
@@ -143,24 +143,52 @@ export class StudioElement extends LitElement {
     toolHost: this.toolHost,
   });
 
-  override async connectedCallback(): Promise<void> {
+  override connectedCallback(): void {
     super.connectedCallback();
-    await this.toolHost.register([
+    // Signal async tool registration readiness to browser agents (WebMCP PR #373/#400):
+    const ready = this.toolHost.register([
       {
         name: 'paint_badge',
-        description: 'Draws a status badge on the canvas.',
+        title: 'Paint status badge',
+        description: 'Draws a status badge on the canvas and returns a visual snapshot.',
         inputSchema: {
           type: 'object',
-          properties: { label: { type: 'string' } },
+          properties: {
+            label: {
+              type: 'string',
+              description: 'Short status text to render inside the badge.',
+            },
+          },
           required: ['label'],
         },
+        outputSchema: {
+          type: 'object',
+          properties: {
+            drawn: { type: 'string', description: 'Label rendered on the canvas.' },
+          },
+          required: ['drawn'],
+        },
         coalesceInFlight: true,
-        execute: async (args) => ({
-          result: { drawn: args.label },
-          imageDataUrl: this.drawAndCaptureCanvasJpeg(String(args.label)),
-        }),
+        execute: async (args) => {
+          const label = String(args.label ?? '').trim();
+          if (!label) {
+            throw new WebmcpToolError('label is required; pass a short status string.');
+          }
+          return {
+            result: { drawn: label },
+            imageDataUrl: this.drawAndCaptureCanvasJpeg(label),
+          };
+        },
       },
     ]);
+    this.toolHost.waitForToolsUntil(ready);
+    void ready;
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    // Always abort registration signals on teardown to avoid stale tools/collisions:
+    this.toolHost.unregisterAll();
   }
 
   private start() {
@@ -175,6 +203,17 @@ export class StudioElement extends LitElement {
   }
 }
 ```
+
+### WebMCP Best Practices Checklist
+
+Aligned with the [W3C WebMCP Best Practices](https://github.com/webmachinelearning/webmcp#best-practices) and [Chrome WebMCP Best Practices](https://developer.chrome.com/docs/ai/webmcp/best-practices):
+
+- **Keep tools atomic and budgeted:** Aim for single-responsibility tools well under ~40 per page; register statically on simple pages or dynamically via `AbortSignal` / `unregister()` on multi-view apps.
+- **Signal async setup & clean up on teardown:** Call `toolHost.waitForToolsUntil(initPromise)` when tools register after async setup (IndexedDB, config fetch) and call `toolHost.unregisterAll()` in `disconnectedCallback()`.
+- **Provide `title`, `outputSchema`, and per-parameter `description`s:** Browser agent UIs display `title`, and models rely on parameter descriptions to format arguments without redundant type/enum repetition.
+- **Keep tool descriptions agent-agnostic:** Put voice-specific pacing ("tell the user it will take a few seconds") in your server `SystemInstruction`, not in shared WebMCP tool descriptions seen by text-based browser agents.
+- **Return actionable errors as data:** Per WebMCP PR #339, rejected `execute()` callbacks reach callers as a bare `OperationError` (dropping the message across origins; Chrome 154 used `UnknownError`). Throw `WebmcpToolError` inside `WebmcpToolHost` handlers so the model receives `{ error: "..." }` and can self-correct.
+- **Annotate and harden:** Mark side-effect-free tools `readOnly: true`, destructive actions `consequential: true`, user/model-text responses `untrusted: true`, and developer-only tools `debugging: true`. Pair server-side `PageToolPolicy{AllowedNames: ...}` with `Permissions-Policy: tools=(self)` and a strict CSP so foreign scripts or cross-origin frames cannot hijack tools.
 
 ---
 

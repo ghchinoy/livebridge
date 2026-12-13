@@ -1012,7 +1012,8 @@ function H(e) {
 	let t = {
 		...e.readOnly ? { readOnlyHint: !0 } : {},
 		...e.consequential ? { consequentialHint: !0 } : {},
-		...e.untrusted ? { untrustedContentHint: !0 } : {}
+		...e.untrusted ? { untrustedContentHint: !0 } : {},
+		...e.debugging ? { debugging: !0 } : {}
 	};
 	return Object.keys(t).length ? t : void 0;
 }
@@ -1039,6 +1040,13 @@ var K = class extends EventTarget {
 			conflicts: []
 		}, this.defs = /* @__PURE__ */ new Map(), this.registrations = /* @__PURE__ */ new Map(), this.pendingOwn = /* @__PURE__ */ new Map(), this.inFlight = /* @__PURE__ */ new Map(), this.lastImageByTool = /* @__PURE__ */ new Map(), this.mc = t, this.mode = t ? "webmcp" : "fallback", this.makeContext = e, t?.addEventListener("toolchange", () => this.dispatchEvent(new Event("change")));
 	}
+	waitForToolsUntil(e) {
+		try {
+			this.mc?.waitForToolsUntil?.(e);
+		} catch (e) {
+			console.warn("waitForToolsUntil failed", e);
+		}
+	}
 	async register(e) {
 		for (let t of e) {
 			if (this.registrations.has(t.name)) continue;
@@ -1046,14 +1054,19 @@ var K = class extends EventTarget {
 			if (this.defs.set(t.name, t), this.registrations.set(t.name, e), this.mc) try {
 				await this.mc.registerTool({
 					name: t.name,
+					...t.title === void 0 ? {} : { title: t.title },
 					description: t.description,
 					inputSchema: t.inputSchema,
+					...t.outputSchema === void 0 ? {} : { outputSchema: t.outputSchema },
 					annotations: H(t),
 					execute: async (e, n) => {
 						let r = await this.run(t, e == null ? {} : U(e) ?? e, n?.signal ?? new AbortController().signal, this.pendingOwn.get(t.name)?.shift()?.caller ?? "external");
 						return r.imageDataUrl && this.lastImageByTool.set(t.name, r.imageDataUrl), r.result;
 					}
-				}, { signal: e.signal }), this.diagnostics.conflicts = this.diagnostics.conflicts.filter((e) => !e.startsWith(`${t.name}:`));
+				}, {
+					signal: e.signal,
+					...t.exposedTo?.length ? { exposedTo: t.exposedTo } : {}
+				}), this.diagnostics.conflicts = this.diagnostics.conflicts.filter((e) => !e.startsWith(`${t.name}:`));
 			} catch (e) {
 				this.registrations.delete(t.name), this.defs.delete(t.name);
 				let n = e instanceof Error ? e.message || e.name : String(e);
@@ -1066,13 +1079,19 @@ var K = class extends EventTarget {
 		for (let t of e) this.registrations.get(t)?.abort(), this.registrations.delete(t), this.defs.delete(t);
 		this.mc || this.dispatchEvent(new Event("change"));
 	}
+	unregisterAll() {
+		this.unregister([...this.registrations.keys()]);
+	}
 	isRegistered(e) {
 		return this.registrations.has(e);
 	}
 	async list() {
 		if (this.mc) {
 			let e = typeof window < "u" ? window : void 0, t = (await this.mc.getTools()).filter((t) => G(t, e));
-			t.length && (this.diagnostics.schemaType = t[0].inputSchema === null ? "null" : typeof t[0].inputSchema);
+			if (t.length) {
+				let e = t.find((e) => e.inputSchema !== null && e.inputSchema !== void 0)?.inputSchema ?? t[0].inputSchema;
+				this.diagnostics.schemaType = e === null ? "null" : typeof e;
+			}
 			let n = [];
 			this.diagnostics.dropped = [];
 			for (let e of t) {
@@ -1129,7 +1148,12 @@ var K = class extends EventTarget {
 	}
 	isOurs(e, t) {
 		let n = this.defs.get(e.name);
-		return !!n && n.description === e.description && V(n.inputSchema ?? null) === V(t ?? null);
+		if (!n || n.description !== e.description || V(n.inputSchema ?? null) !== V(t ?? null)) return !1;
+		if (e.outputSchema !== void 0) {
+			let t = e.outputSchema === null || e.outputSchema === "" ? null : U(e.outputSchema);
+			if (V(n.outputSchema ?? null) !== V(t ?? null)) return !1;
+		}
+		return !0;
 	}
 	async executeViaModelContext(e, t, n) {
 		let r = this.mc, i = this.diagnostics, a = i.argsForm ?? (typeof e.inputSchema == "string" ? "string" : "object"), o = (i) => r.executeTool(e, i === "string" ? JSON.stringify(t) : t, { signal: n });

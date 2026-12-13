@@ -156,14 +156,48 @@ export class OpsWatchtowerApp extends LitElement {
   private lastTiming = '';
   private lastAlert = '';
 
-  override async connectedCallback(): Promise<void> {
+  override connectedCallback(): void {
     super.connectedCallback();
+    const ready = this.registerTools();
+    this.toolHost.waitForToolsUntil(ready);
+    void ready;
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.toolHost.unregisterAll();
+  }
+
+  private async registerTools(): Promise<void> {
     await this.toolHost.register([
       {
         name: 'inspect_topology',
+        title: 'Inspect service topology',
         description:
           'Returns current health status of all services on the topology canvas and captures a visual snapshot.',
         inputSchema: { type: 'object', properties: {} },
+        outputSchema: {
+          type: 'object',
+          properties: {
+            nodes: {
+              type: 'array',
+              description: 'Current status of each service node on the board.',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string', description: 'Service node ID.' },
+                  status: {
+                    type: 'string',
+                    enum: ['healthy', 'degraded', 'down'],
+                    description: 'Current health state of the service node.',
+                  },
+                },
+                required: ['id', 'status'],
+              },
+            },
+          },
+          required: ['nodes'],
+        },
         readOnly: true,
         execute: async () => ({
           result: {
@@ -174,28 +208,50 @@ export class OpsWatchtowerApp extends LitElement {
       },
       {
         name: 'set_node_status',
+        title: 'Update service node status',
         description:
-          'Updates a service node status on the topology canvas (healthy, degraded, or down) and captures a visual snapshot.',
+          'Updates a service node status on the topology canvas and captures a visual snapshot.',
         inputSchema: {
           type: 'object',
           properties: {
-            node: { type: 'string', description: 'Service node ID' },
+            node: {
+              type: 'string',
+              description:
+                'Service node identifier (for example, payments-db, api-gateway, auth-service, or live-relay).',
+            },
             status: {
               type: 'string',
               enum: ['healthy', 'degraded', 'down'],
+              description: 'Target health state to apply to the service node.',
             },
           },
           required: ['node', 'status'],
+        },
+        outputSchema: {
+          type: 'object',
+          properties: {
+            updated: { type: 'string', description: 'Updated node ID.' },
+            status: {
+              type: 'string',
+              enum: ['healthy', 'degraded', 'down'],
+              description: 'New health state applied to the node.',
+            },
+          },
+          required: ['updated', 'status'],
         },
         execute: async (args) => {
           const id = String(args.node ?? '').trim();
           const st = String(args.status ?? '') as NodeHealth;
           const target = this.nodes.find((n) => n.id === id);
           if (!target) {
-            throw new WebmcpToolError(`Unknown node "${id}"`);
+            throw new WebmcpToolError(
+              `Unknown node "${id}". Call inspect_topology to list valid node IDs.`,
+            );
           }
           if (!COLORS[st]) {
-            throw new WebmcpToolError(`Invalid status "${st}"`);
+            throw new WebmcpToolError(
+              `Invalid status "${st}". Use healthy, degraded, or down.`,
+            );
           }
           target.status = st;
           const snapshot = this.renderCanvasSnapshot();
@@ -207,6 +263,9 @@ export class OpsWatchtowerApp extends LitElement {
         },
       },
     ]);
+    if (!this.isConnected) {
+      this.toolHost.unregisterAll();
+    }
   }
 
   protected override firstUpdated(): void {

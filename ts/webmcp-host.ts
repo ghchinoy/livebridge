@@ -30,26 +30,32 @@ export interface WebmcpAnnotations {
   readOnlyHint?: boolean;
   consequentialHint?: boolean;
   untrustedContentHint?: boolean;
+  debugging?: boolean;
 }
 
 export interface ModelContextLike extends EventTarget {
   registerTool(
     tool: {
       name: string;
+      title?: string;
       description: string;
       inputSchema?: Record<string, unknown>;
+      outputSchema?: Record<string, unknown>;
       annotations?: WebmcpAnnotations;
       execute: (
         input: Record<string, unknown> | string,
         options?: { signal?: AbortSignal },
       ) => Promise<unknown>;
     },
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; exposedTo?: string[] },
   ): Promise<void> | void;
-  getTools(): Promise<WebmcpRegisteredTool[]>;
+  waitForToolsUntil?(promise: Promise<unknown>): void;
+  getTools(options?: {
+    fromOrigins?: string[];
+  }): Promise<WebmcpRegisteredTool[]>;
   executeTool(
     tool: WebmcpRegisteredTool,
-    input: Record<string, unknown> | string,
+    input?: Record<string, unknown> | string,
     options?: { signal?: AbortSignal },
   ): Promise<string | null>;
 }
@@ -89,11 +95,17 @@ export interface WebmcpToolExecutionOutput {
 
 export interface WebmcpToolDefinition<TCtx = { signal: AbortSignal }> {
   name: string;
+  /** Human-readable, localized label for browser agent UIs (ModelContextTool.title). */
+  title?: string;
   description: string;
   inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
   readOnly?: boolean;
   consequential?: boolean;
   untrusted?: boolean;
+  debugging?: boolean;
+  /** Optional secure origins permitted to discover/call this tool cross-origin. */
+  exposedTo?: string[];
   coalesceInFlight?: boolean;
   execute: (
     args: Record<string, unknown>,
@@ -158,13 +170,14 @@ export function canonicalJSON(value: unknown): string {
 export function annotationsFor(
   def: Pick<
     WebmcpToolDefinition<unknown>,
-    'readOnly' | 'consequential' | 'untrusted'
+    'readOnly' | 'consequential' | 'untrusted' | 'debugging'
   >,
 ): WebmcpAnnotations | undefined {
   const a: WebmcpAnnotations = {
     ...(def.readOnly ? { readOnlyHint: true } : {}),
     ...(def.consequential ? { consequentialHint: true } : {}),
     ...(def.untrusted ? { untrustedContentHint: true } : {}),
+    ...(def.debugging ? { debugging: true } : {}),
   };
   return Object.keys(a).length ? a : undefined;
 }
@@ -242,6 +255,19 @@ export class WebmcpToolHost<
     );
   }
 
+  /**
+   * Signals to browser agents that the page is asynchronously registering or
+   * updating tools until `promise` settles (`document.modelContext.waitForToolsUntil`).
+   * Safe no-op in fallback mode or browsers predating WebMCP PR #373.
+   */
+  waitForToolsUntil(promise: Promise<unknown>): void {
+    try {
+      this.mc?.waitForToolsUntil?.(promise);
+    } catch (err) {
+      console.warn('waitForToolsUntil failed', err);
+    }
+  }
+
   async register(defs: readonly WebmcpToolDefinition<TCtx>[]): Promise<void> {
     for (const def of defs) {
       if (this.registrations.has(def.name)) continue;
@@ -253,8 +279,12 @@ export class WebmcpToolHost<
           await this.mc.registerTool(
             {
               name: def.name,
+              ...(def.title !== undefined ? { title: def.title } : {}),
               description: def.description,
               inputSchema: def.inputSchema,
+              ...(def.outputSchema !== undefined
+                ? { outputSchema: def.outputSchema }
+                : {}),
               annotations: annotationsFor(def),
               execute: async (input, options) => {
                 const out = await this.run(
@@ -271,7 +301,10 @@ export class WebmcpToolHost<
                 return out.result;
               },
             },
-            { signal: ac.signal },
+            {
+              signal: ac.signal,
+              ...(def.exposedTo?.length ? { exposedTo: def.exposedTo } : {}),
+            },
           );
           this.diagnostics.conflicts = this.diagnostics.conflicts.filter(
             (c) => !c.startsWith(`${def.name}:`),
@@ -300,6 +333,10 @@ export class WebmcpToolHost<
     if (!this.mc) this.dispatchEvent(new Event('change'));
   }
 
+  unregisterAll(): void {
+    this.unregister([...this.registrations.keys()]);
+  }
+
   isRegistered(name: string): boolean {
     return this.registrations.has(name);
   }
@@ -311,8 +348,11 @@ export class WebmcpToolHost<
         isFromCurrentWindow(t, currentWindow),
       );
       if (tools.length) {
-        this.diagnostics.schemaType =
-          tools[0].inputSchema === null ? 'null' : typeof tools[0].inputSchema;
+        const sample =
+          tools.find(
+            (t) => t.inputSchema !== null && t.inputSchema !== undefined,
+          )?.inputSchema ?? tools[0].inputSchema;
+        this.diagnostics.schemaType = sample === null ? 'null' : typeof sample;
       }
       const out: WebmcpToolInfo[] = [];
       this.diagnostics.dropped = [];
@@ -429,11 +469,26 @@ export class WebmcpToolHost<
     schema: Record<string, unknown> | undefined,
   ): boolean {
     const def = this.defs.get(t.name);
-    return (
-      !!def &&
-      def.description === t.description &&
-      canonicalJSON(def.inputSchema ?? null) === canonicalJSON(schema ?? null)
-    );
+    if (
+      !def ||
+      def.description !== t.description ||
+      canonicalJSON(def.inputSchema ?? null) !== canonicalJSON(schema ?? null)
+    ) {
+      return false;
+    }
+    if (t.outputSchema !== undefined) {
+      const outSchema =
+        t.outputSchema === null || t.outputSchema === ''
+          ? null
+          : asObject(t.outputSchema);
+      if (
+        canonicalJSON(def.outputSchema ?? null) !==
+        canonicalJSON(outSchema ?? null)
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private async executeViaModelContext(

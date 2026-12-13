@@ -4,6 +4,15 @@ All notable changes to `livebridge` (`github.com/ghchinoy/livebridge` and `@ghch
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and both the Go module and TypeScript package follow lockstep [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Dec 2026 W3C WebMCP CG Draft Parity (`ts/webmcp-host.ts`, `browser/dist/livebridge.esm.js`):**
+  - Added `WebmcpToolHost.waitForToolsUntil(promise)` (WebMCP PRs #373/#395/#400) for signaling async tool-registration readiness to browser agents.
+  - Added `title`, `outputSchema` (PR #254, verified in `isOurs()` when exposed by the browser), `annotations.debugging`, `exposedTo` (PR #404), `fromOrigins` on `ModelContextLike`, and `WebmcpToolHost.unregisterAll()` for component teardown cleanup.
+  - Upgraded `examples/04-ops-watchtower` and `docs/recipes.md` / `docs/developers-guide.md` to current WebMCP Best Practices (`waitForToolsUntil`, `disconnectedCallback` teardown, `title`, `outputSchema`, per-parameter descriptions, `OperationError` handling per PR #339, and multi-browser support).
+
 ## [0.2.0] - 2026-12-12
 
 ### Changed (Breaking Behavior)

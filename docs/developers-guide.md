@@ -54,7 +54,7 @@ Before writing code, pick one option from each of the four axes below. Every com
 | Pattern | How It Works | Best For |
 | :--- | :--- | :--- |
 | **Server Tools (`FuncRegistry`)** | Go functions run asynchronously off `Session.Receive()` with a per-call `context.Context` that cancels automatically if the user barges in. | Database queries, local filesystem/CLI tools, authenticated internal RPCs, secret-bearing APIs. |
-| **Browser / WebMCP Tools (`WebmcpToolHost` + `AllowPageTools: true`)** | Browser advertises JSON Schema tools on connect (and optionally registers them on Chrome's `document.modelContext`). When `SeeVisualResults: true`, any returned `imageDataUrl` (`canvas.toDataURL('image/jpeg')`) is sent upstream as a `{Video}` frame *before* `SendToolResponse`. | Editing an HTML5 `<canvas>`, inspecting DOM state, opening a file picker (`coalesceInFlight: true`), interactive visual workspaces. |
+| **Browser / WebMCP Tools (`WebmcpToolHost` + `AllowPageTools: true`)** | Browser advertises JSON Schema tools on connect and registers them on the browser's W3C WebMCP `document.modelContext` (supporting `waitForToolsUntil`, `title`, `outputSchema`, `Tool` WebIDL handles, and Chrome 154 string-schema compat). When `SeeVisualResults: true`, any returned `imageDataUrl` (`canvas.toDataURL('image/jpeg')`) is sent upstream as a `{Video}` frame *before* `SendToolResponse`. | Editing an HTML5 `<canvas>`, inspecting DOM state, opening a file picker (`coalesceInFlight: true`), interactive visual workspaces. |
 
 ### D. Upstream Authentication (`ClientPool`)
 
@@ -141,7 +141,7 @@ To switch from raw 24 kHz PCM audio to a talking video avatar:
 ### Step 5: Add Tools or Background Alerts
 
 - **Server Go tools:** Create `reg := livebridge.NewFuncRegistry()`, call `reg.Register(decl, handlerFn)`, and pass `Registry: reg` to `FixedHandlerConfig` or `DynamicHandlerConfig`.
-- **Browser WebMCP tools:** Create `const toolHost = new WebmcpToolHost()`, register tools with `await toolHost.register([...])`, pass `toolHost` to `new LiveSession({ toolHost })`, connect with `advertisePageTools: true`, and enable `AllowPageTools: true` (plus `PageToolPolicy{AllowedNames: ...}` and `SeeVisualResults: true`) on `DynamicHandlerConfig`.
+- **Browser WebMCP tools:** Create `const toolHost = new WebmcpToolHost()`, register tools with `const ready = toolHost.register([...]); toolHost.waitForToolsUntil(ready);` (cleaning up with `toolHost.unregisterAll()` on teardown), pass `toolHost` to `new LiveSession({ toolHost })`, connect with `advertisePageTools: true`, and enable `AllowPageTools: true` (plus `PageToolPolicy{AllowedNames: ...}` and `SeeVisualResults: true`) on `DynamicHandlerConfig`. See [Recipe §4 (WebMCP Best Practices)](recipes.md#4-browser-webmcp-page-tools-with-visual-snapshots--lit-3).
 - **Background operational alerts:** Create `alerts := livebridge.NewAlertBus(16)`, pass `AlertBus: alerts` + `FormatAlert` (using `livebridge.FormatUntrustedAlert(...)`) to your handler config, and call `alerts.Publish(...)` from any webhook or background goroutine.
 
 ---
@@ -235,5 +235,6 @@ Instead, pairing **`livebridge` as the thin, stateless Realtime Voice/Avatar Edg
 - **[Gemini Live API Documentation (Google AI Studio)](https://aistudio.google.com/docs/live-api)** — Using `gemini-4-live` and `gemini-3.8-live` with a Gemini Developer API key (`GEMINI_API_KEY`, `v1beta`).
 - **[Gemini 3.8 Live Developer Guide (Google Cloud)](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live)** — Authoritative guide to Bidi streaming, talking video avatars, custom avatar image requirements, replicated voice, and proactive audio.
 - **[Gemini 3.8 Live Model Card (Google Cloud)](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live)** — Endpoint regions, supported input/output modalities, and session caps.
+- **[W3C WebMCP Specification & Best Practices](https://github.com/webmachinelearning/webmcp)** — Imperative `document.modelContext` tool registration (`Tool`, `waitForToolsUntil`, `outputSchema`, annotations, security model) and [implementation status](https://github.com/webmachinelearning/webmcp/blob/main/implementation-status.md).
 - **[Gemini Live Studio (`GoogleCloudPlatform/generative-ai`)](https://github.com/GoogleCloudPlatform/generative-ai/tree/main/gemini/multimodal-live-api/gemini-live-studio)** — Full-featured reference application showcasing `livebridge`'s switchboard and browser media architecture at scale.
 - **[`ghchinoy/livebridge-examples`](https://github.com/ghchinoy/livebridge-examples)** — External multi-framework showcase apps (Lit 3, Vanilla TS, React 19, and Zero-Node Go).
