@@ -66,11 +66,34 @@ export async function createPcmCaptureContext(): Promise<AudioContext> {
   return audioContext;
 }
 
+const IS_LITTLE_ENDIAN =
+  new Uint8Array(new Uint16Array([0x0102]).buffer)[0] === 0x02;
+
+const BASE64_CHUNK_SIZE = 8192;
+
+interface Uint8ArrayWithToBase64 extends Uint8Array {
+  toBase64(): string;
+}
+
+function hasNativeToBase64(bytes: Uint8Array): bytes is Uint8ArrayWithToBase64 {
+  return (
+    typeof (bytes as Partial<Uint8ArrayWithToBase64>).toBase64 === 'function'
+  );
+}
+
 /**
  * Converts an Int16Array chunk into little-endian PCM bytes.
+ *
+ * On little-endian hosts, returns a zero-copy Uint8Array view over the source
+ * ArrayBuffer rather than allocating a copied buffer. On big-endian hosts,
+ * falls back to DataView.setInt16 so the output byte order remains strictly
+ * little-endian.
  */
 export function int16ArrayToLittleEndianBytes(int16: Int16Array): Uint8Array {
-  const buffer = new ArrayBuffer(int16.length * 2);
+  if (IS_LITTLE_ENDIAN) {
+    return new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
+  }
+  const buffer = new ArrayBuffer(int16.byteLength);
   const view = new DataView(buffer);
   for (let i = 0; i < int16.length; i++) {
     view.setInt16(i * 2, int16[i], true);
@@ -82,12 +105,25 @@ export function int16ArrayToLittleEndianBytes(int16: Int16Array): Uint8Array {
  * Encodes a Uint8Array into a standard Base64 string.
  */
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = '';
   const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  if (len === 0) return '';
+  if (hasNativeToBase64(bytes)) {
+    return bytes.toBase64();
   }
-  return btoa(binary);
+  if (len <= BASE64_CHUNK_SIZE) {
+    return btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
+  }
+  const chunks: string[] = [];
+  for (let offset = 0; offset < len; offset += BASE64_CHUNK_SIZE) {
+    const end = Math.min(offset + BASE64_CHUNK_SIZE, len);
+    chunks.push(
+      String.fromCharCode.apply(
+        null,
+        bytes.subarray(offset, end) as unknown as number[],
+      ),
+    );
+  }
+  return btoa(chunks.join(''));
 }
 
 /**
