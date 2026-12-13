@@ -15,12 +15,15 @@
 package livebridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -458,6 +461,342 @@ func TestNewDynamicHandler_InitialConfigReadDeadline(t *testing.T) {
 		}
 		close(fake.recvCh)
 	})
+}
+
+func TestMergeSessionSpec_DefaultDenyPolicy(t *testing.T) {
+	base := SessionSpec{
+		Mode:                     ModeAudio,
+		Model:                    DefaultModel,
+		Location:                 DefaultLocation,
+		AvatarType:               "preset",
+		AvatarData:               "Kira",
+		VideoBitrateBps:          Int32(800_000),
+		AudioBitrateBps:          Int32(64_000),
+		VoiceName:                "Charon",
+		LanguageCode:             "en-US",
+		AdaptationPhrases:        []string{"livebridge"},
+		WelcomeMessage:           "Server welcome",
+		GreetingPrompt:           "Server-only greeting prompt",
+		SystemInstruction:        "Server system instruction",
+		GroundingContext:         "Server grounding",
+		SilenceDurationMs:        500,
+		PrefixPaddingMs:          100,
+		StartOfSpeechSensitivity: string(genai.StartSensitivityLow),
+		EndOfSpeechSensitivity:   string(genai.EndSensitivityLow),
+		ActivityHandling:         string(genai.ActivityHandlingStartOfActivityInterrupts),
+		Temperature:              Float32(0.4),
+		TopP:                     Float32(0.8),
+		TopK:                     Float32(20),
+		MaxOutputTokens:          512,
+		EnableGoogleSearch:       Bool(false),
+		EnableToolCalling:        Bool(true),
+		ProactiveAudio:           Bool(true),
+		ContextWindowCompression: Bool(true),
+		CompressionTriggerTokens: 20000,
+	}
+
+	client := SessionSpec{
+		Mode:                     ModeAvatar,
+		Model:                    "gemini-4-live",
+		Location:                 "global",
+		AvatarType:               "custom",
+		AvatarData:               "data:image/png;base64,AAAA",
+		VideoBitrateBps:          Int32(4_000_000),
+		AudioBitrateBps:          Int32(256_000),
+		VoiceName:                "Puck",
+		LanguageCode:             "es-US",
+		AdaptationPhrases:        []string{"override"},
+		WelcomeMessage:           "Client welcome",
+		SystemInstruction:        "CANARY_OVERRIDE_PROMPT",
+		GroundingContext:         "CANARY_GROUNDING",
+		SilenceDurationMs:        1200,
+		PrefixPaddingMs:          300,
+		StartOfSpeechSensitivity: string(genai.StartSensitivityHigh),
+		EndOfSpeechSensitivity:   string(genai.EndSensitivityHigh),
+		ActivityHandling:         string(genai.ActivityHandlingNoInterruption),
+		Temperature:              Float32(1.8),
+		TopP:                     Float32(0.99),
+		TopK:                     Float32(100),
+		MaxOutputTokens:          8192,
+		EnableGoogleSearch:       Bool(true),
+		EnableToolCalling:        Bool(false),
+		ProactiveAudio:           Bool(false),
+		ContextWindowCompression: Bool(false),
+		CompressionTriggerTokens: 99999,
+		PageTools: []PageTool{{
+			Name:        "inspect_canvas",
+			Description: "Inspect canvas",
+			InputSchema: json.RawMessage(`{"type":"object"}`),
+		}},
+	}
+
+	got, rejected := MergeSessionSpecWithPolicy(
+		base,
+		client,
+		[]string{DefaultModel, "gemini-4-live"},
+		[]string{DefaultLocation, "global"},
+		ClientOverridePolicy{},
+	)
+
+	// Allowlisted Model/Location and PageTools still apply.
+	if got.Model != "gemini-4-live" {
+		t.Errorf("Model = %q, want %q", got.Model, "gemini-4-live")
+	}
+	if got.Location != "global" {
+		t.Errorf("Location = %q, want %q", got.Location, "global")
+	}
+	if len(got.PageTools) != 1 || got.PageTools[0].Name != "inspect_canvas" {
+		t.Errorf("PageTools = %+v, want [inspect_canvas]", got.PageTools)
+	}
+
+	// All policy-sensitive fields must remain locked to server defaults.
+	if got.Mode != ModeAudio {
+		t.Errorf("Mode = %q, want %q", got.Mode, ModeAudio)
+	}
+	if got.AvatarType != "preset" || got.AvatarData != "Kira" {
+		t.Errorf("Avatar = (%q, %q), want (preset, Kira)", got.AvatarType, got.AvatarData)
+	}
+	if *got.VideoBitrateBps != 800_000 || *got.AudioBitrateBps != 64_000 {
+		t.Errorf("Bitrates = (%d, %d), want (800000, 64000)", *got.VideoBitrateBps, *got.AudioBitrateBps)
+	}
+	if got.VoiceName != "Charon" || got.LanguageCode != "en-US" || !slices.Equal(got.AdaptationPhrases, []string{"livebridge"}) {
+		t.Errorf("Voice/Lang = (%q, %q, %v), want server defaults", got.VoiceName, got.LanguageCode, got.AdaptationPhrases)
+	}
+	if got.WelcomeMessage != "Server welcome" || got.GreetingPrompt != "Server-only greeting prompt" {
+		t.Errorf("Welcome/Greeting = (%q, %q), want server defaults preserved", got.WelcomeMessage, got.GreetingPrompt)
+	}
+	if got.SystemInstruction != "Server system instruction" || got.GroundingContext != "Server grounding" {
+		t.Errorf("Persona = (%q, %q), want server defaults", got.SystemInstruction, got.GroundingContext)
+	}
+	if got.SilenceDurationMs != 500 || got.PrefixPaddingMs != 100 ||
+		got.StartOfSpeechSensitivity != string(genai.StartSensitivityLow) ||
+		got.EndOfSpeechSensitivity != string(genai.EndSensitivityLow) ||
+		got.ActivityHandling != string(genai.ActivityHandlingStartOfActivityInterrupts) {
+		t.Errorf("VAD fields unexpectedly modified: %+v", got)
+	}
+	if *got.Temperature != 0.4 || *got.TopP != 0.8 || *got.TopK != 20 || got.MaxOutputTokens != 512 {
+		t.Errorf("Sampling/MaxOutputTokens unexpectedly modified: temp=%v topP=%v topK=%v max=%d", *got.Temperature, *got.TopP, *got.TopK, got.MaxOutputTokens)
+	}
+	if *got.EnableGoogleSearch || !*got.EnableToolCalling || !*got.ProactiveAudio || !*got.ContextWindowCompression || got.CompressionTriggerTokens != 20000 {
+		t.Errorf("Tool/Proactive/Compression flags unexpectedly modified: %+v", got)
+	}
+
+	for _, wantField := range []string{
+		"mode", "avatarData", "avatarType", "videoBitrateBps", "audioBitrateBps",
+		"voiceName", "languageCode", "adaptationPhrases", "welcomeMessage",
+		"systemInstruction", "groundingContext", "silenceDurationMs", "prefixPaddingMs",
+		"startOfSpeechSensitivity", "endOfSpeechSensitivity", "activityHandling",
+		"temperature", "topP", "topK", "maxOutputTokens", "enableGoogleSearch",
+		"enableToolCalling", "proactiveAudio", "contextWindowCompression", "compressionTriggerTokens",
+	} {
+		if !slices.Contains(rejected, wantField) {
+			t.Errorf("rejected = %v, missing %q", rejected, wantField)
+		}
+	}
+
+	// MergeSessionSpec preserves backward-compatible signature and enforces default-deny.
+	compat := MergeSessionSpec(base, client, []string{DefaultModel}, []string{DefaultLocation})
+	if compat.SystemInstruction != base.SystemInstruction || compat.Mode != ModeAudio || *compat.EnableGoogleSearch {
+		t.Errorf("MergeSessionSpec did not enforce default-deny policy: %+v", compat)
+	}
+
+	// Echoing server defaults should not report any rejected fields.
+	_, echoRejected := MergeSessionSpecWithPolicy(
+		base,
+		SessionSpec{
+			Mode:         ModeAudio,
+			AvatarData:   "Kira",
+			AvatarType:   "preset",
+			VoiceName:    "Charon",
+			LanguageCode: "en-US",
+		},
+		[]string{DefaultModel},
+		[]string{DefaultLocation},
+		ClientOverridePolicy{},
+	)
+	if len(echoRejected) != 0 {
+		t.Errorf("echoing server defaults reported rejected fields = %v, want empty", echoRejected)
+	}
+}
+
+func TestMergeSessionSpecWithPolicy_ExplicitOptIns(t *testing.T) {
+	base := SessionSpec{
+		Mode:                     ModeAudio,
+		AvatarData:               "Kira",
+		VoiceName:                "Charon",
+		GreetingPrompt:           "Server greeting",
+		SystemInstruction:        "Server prompt",
+		GroundingContext:         "Server context",
+		EnableGoogleSearch:       Bool(false),
+		EnableToolCalling:        Bool(true),
+		ContextWindowCompression: Bool(true),
+		MaxOutputTokens:          512,
+	}
+
+	client := SessionSpec{
+		Mode:                     ModeAvatar,
+		AvatarData:               "Jay",
+		VoiceName:                "Puck",
+		LanguageCode:             "ja-JP",
+		WelcomeMessage:           "Client hello",
+		SystemInstruction:        "Client prompt",
+		GroundingContext:         "Client context",
+		EnableGoogleSearch:       Bool(true),
+		EnableToolCalling:        Bool(false),
+		ContextWindowCompression: Bool(false),
+		MaxOutputTokens:          2048,
+	}
+
+	// Opt in only to mode, avatar, and voice/language (like 02-avatar-desk).
+	spec, rejected := MergeSessionSpecWithPolicy(base, client, nil, nil, ClientOverridePolicy{
+		AllowMode:             true,
+		AllowAvatar:           true,
+		AllowVoiceAndLanguage: true,
+	})
+	if spec.Mode != ModeAvatar || spec.AvatarData != "Jay" || spec.AvatarType != "preset" || spec.VoiceName != "Puck" || spec.LanguageCode != "ja-JP" {
+		t.Errorf("opted-in fields not applied: mode=%q avatar=%q/%q voice=%q lang=%q", spec.Mode, spec.AvatarType, spec.AvatarData, spec.VoiceName, spec.LanguageCode)
+	}
+	if spec.SystemInstruction != "Server prompt" || spec.GroundingContext != "Server context" || spec.GreetingPrompt != "Server greeting" || *spec.EnableGoogleSearch || !*spec.EnableToolCalling || !*spec.ContextWindowCompression || spec.MaxOutputTokens != 512 {
+		t.Errorf("non-opted-in fields were unexpectedly overwritten: %+v", spec)
+	}
+	if len(rejected) != 7 {
+		t.Errorf("rejected = %v (len=%d), want 7 disallowed fields", rejected, len(rejected))
+	}
+
+	// Opting into AllowWelcomeMessage overrides WelcomeMessage and clears GreetingPrompt.
+	welcomeSpec, welcomeRejected := MergeSessionSpecWithPolicy(base, SessionSpec{
+		WelcomeMessage: "Custom welcome",
+	}, nil, nil, ClientOverridePolicy{
+		AllowWelcomeMessage: true,
+	})
+	if len(welcomeRejected) != 0 {
+		t.Errorf("AllowWelcomeMessage rejected = %v, want empty", welcomeRejected)
+	}
+	if welcomeSpec.WelcomeMessage != "Custom welcome" || welcomeSpec.GreetingPrompt != "" {
+		t.Errorf("AllowWelcomeMessage = (welcome=%q, greeting=%q), want (Custom welcome, \"\")", welcomeSpec.WelcomeMessage, welcomeSpec.GreetingPrompt)
+	}
+}
+
+func TestNewDynamicHandler_ClientOverridePolicy(t *testing.T) {
+	t.Run("default_deny_ignores_overrides_and_logs_warning_without_prompt_text", func(t *testing.T) {
+		logBuf := &syncBuffer{}
+		logger := slog.New(slog.NewJSONHandler(logBuf, nil))
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults: SessionSpec{
+				Mode:              ModeAudio,
+				VoiceName:         "Charon",
+				SystemInstruction: "Locked server persona.",
+				GreetingPrompt:    "Locked server greeting.",
+			},
+			Bridge: BridgeConfig{Logger: logger},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial(%q) failed: %v", srv.URL, err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.WriteJSON(map[string]any{
+			"mode":               "avatar",
+			"avatarData":         "Kira",
+			"systemInstruction":  "CANARY_SECRET_PROMPT",
+			"welcomeMessage":     "Hacked welcome",
+			"enableGoogleSearch": true,
+		})
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["mode"] != string(ModeAudio) {
+			t.Fatalf("session_info = %+v (err=%v), want mode=%q", info, err, ModeAudio)
+		}
+		close(fake.recvCh)
+
+		fc.mu.Lock()
+		dialed := fc.lastCfg
+		fc.mu.Unlock()
+		if dialed == nil {
+			t.Fatalf("Connector.Connect was not called")
+		}
+		if diff := cmp.Diff([]genai.Modality{genai.ModalityAudio}, dialed.ResponseModalities); diff != "" {
+			t.Errorf("ResponseModalities diff (-want +got):\n%s", diff)
+		}
+		if got := dialed.SystemInstruction.Parts[0].Text; strings.Contains(got, "CANARY_SECRET_PROMPT") || !strings.Contains(got, "Locked server persona.") {
+			t.Errorf("SystemInstruction = %q, want server persona without canary", got)
+		}
+		for _, tool := range dialed.Tools {
+			if tool.GoogleSearch != nil {
+				t.Errorf("Tools unexpectedly enabled GoogleSearch: %+v", dialed.Tools)
+			}
+		}
+
+		logged := logBuf.String()
+		if !strings.Contains(logged, "systemInstruction") || !strings.Contains(logged, "enableGoogleSearch") {
+			t.Errorf("warning log missing disallowed field names: %s", logged)
+		}
+		if strings.Contains(logged, "CANARY_SECRET_PROMPT") {
+			t.Errorf("warning log must never include client prompt text: %s", logged)
+		}
+	})
+
+	t.Run("strict_reject_closes_with_1007_pre_dial", func(t *testing.T) {
+		fc := &fakeConnector{session: newFakeLiveSession()}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults: SessionSpec{
+				Mode:              ModeAudio,
+				SystemInstruction: "Locked server persona.",
+			},
+			ClientOverridePolicy: ClientOverridePolicy{
+				AllowVoiceAndLanguage: true,
+				RejectDisallowed:      true,
+			},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial(%q) failed: %v", srv.URL, err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.WriteJSON(map[string]any{
+			"voiceName":         "Puck",
+			"systemInstruction": "CANARY_OVERRIDE_PROMPT",
+		})
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, closeErr := conn.ReadMessage()
+		var ce *websocket.CloseError
+		if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseInvalidFramePayloadData {
+			t.Errorf("RejectDisallowed closeErr = %v, want CloseInvalidFramePayloadData (1007)", closeErr)
+		}
+		if fc.connectHits != 0 {
+			t.Errorf("RejectDisallowed Connector.Connect calls = %d, want 0", fc.connectHits)
+		}
+	})
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 type fakeConnector struct {

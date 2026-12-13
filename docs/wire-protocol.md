@@ -39,7 +39,9 @@ Specification for the WebSocket wire protocol shared between **`github.com/ghchi
 
 ### Initial Setup Frame (`NewDynamicHandler` only)
 
-When connecting to an endpoint backed by `NewDynamicHandler`, the client sends one JSON `SessionSpec` object on `WebSocket.onopen` (handled automatically via `LiveSession.connect({ initialPayload, advertisePageTools })`):
+When connecting to an endpoint backed by `NewDynamicHandler`, the client sends one JSON `SessionSpec` object on `WebSocket.onopen` (handled automatically via `LiveSession.connect({ initialPayload, advertisePageTools })`).
+
+By default, `DynamicHandlerConfig.ClientOverridePolicy` denies all policy-sensitive overrides on top of server `Defaults`—only `liveModel` / `liveLocation` (validated via `AllowedModels` / `AllowedLocations`) and `tools` (when `AllowPageTools: true`, filtered by `PageToolPolicy`) are honored unless the server explicitly opts in to specific override groups (`AllowMode`, `AllowAvatar`, `AllowVoiceAndLanguage`, `AllowSystemInstruction`, `AllowGroundingContext`, `AllowWelcomeMessage`, `AllowGoogleSearch`, `AllowToolCalling`, `AllowSamplingAndLimits`, `AllowVAD`, `AllowProactiveAudio`). Disallowed overrides are logged as structured warnings and ignored, or rejected pre-dial with WebSocket `1007` when `ClientOverridePolicy.RejectDisallowed` is enabled:
 
 ```json
 {

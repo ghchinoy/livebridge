@@ -141,15 +141,17 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 const DefaultInitialConfigTimeout = 10 * time.Second
 
 // DynamicHandlerConfig configures an http.Handler that reads a 16 MiB initial
-// SessionSpec JSON frame from the browser on connect, merges it onto server
-// Defaults with model/location allowlist checks, tightens the WebSocket read
-// limit to 8 MiB, and bridges the session.
+// SessionSpec JSON frame from the browser on connect, merges permitted fields
+// onto server Defaults according to ClientOverridePolicy (safe default-deny)
+// with model/location allowlist checks, tightens the WebSocket read limit to
+// 8 MiB, and bridges the session.
 type DynamicHandlerConfig struct {
-	Connector        Connector
-	Defaults         SessionSpec
-	AllowedModels    []string
-	AllowedLocations []string
-	OriginPolicy     *OriginPolicy
+	Connector            Connector
+	Defaults             SessionSpec
+	AllowedModels        []string
+	AllowedLocations     []string
+	OriginPolicy         *OriginPolicy
+	ClientOverridePolicy ClientOverridePolicy
 
 	// InitialConfigTimeout bounds how long the handler waits for the initial
 	// SessionSpec JSON frame after WebSocket upgrade before closing the
@@ -213,7 +215,22 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		_ = ws.Conn().SetReadDeadline(time.Time{})
 		ws.SetReadLimit(MaxClientMessageBytes)
 
-		spec := MergeSessionSpec(cfg.Defaults, clientSpec, cfg.AllowedModels, cfg.AllowedLocations)
+		logger := cfg.Bridge.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+
+		spec, rejectedOverrides := MergeSessionSpecWithPolicy(cfg.Defaults, clientSpec, cfg.AllowedModels, cfg.AllowedLocations, cfg.ClientOverridePolicy)
+		if len(rejectedOverrides) > 0 {
+			logger.Warn("client attempted to override disallowed SessionSpec fields",
+				"fields", rejectedOverrides,
+				"reject", cfg.ClientOverridePolicy.RejectDisallowed,
+			)
+			if cfg.ClientOverridePolicy.RejectDisallowed {
+				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, "Disallowed session override")
+				return
+			}
+		}
 		if cfg.Registry != nil && len(spec.ServerDeclarations) == 0 {
 			spec.ServerDeclarations = cfg.Registry.Declarations()
 		}
@@ -226,16 +243,12 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		if cfg.TransformSpec != nil {
 			spec, err = cfg.TransformSpec(r, spec)
 			if err != nil {
-				slog.Warn("transforming session config", "err", err)
+				logger.Warn("transforming session config", "err", err)
 				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, sanitizeCloseReason(err.Error(), "Invalid session config"))
 				return
 			}
 		}
 
-		logger := cfg.Bridge.Logger
-		if logger == nil {
-			logger = slog.Default()
-		}
 		logger = logger.With("mode", spec.Mode, "model", spec.Model, "location", spec.Location)
 
 		liveCfg, err := BuildConnectConfig(spec)

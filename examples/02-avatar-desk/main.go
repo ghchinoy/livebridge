@@ -67,6 +67,11 @@ func newMux(connector livebridge.Connector, defaultModel string) *http.ServeMux 
 		OriginPolicy:     origins,
 		AllowedModels:    allowedModels,
 		AllowedLocations: []string{livebridge.DefaultLocation},
+		ClientOverridePolicy: livebridge.ClientOverridePolicy{
+			AllowMode:             true,
+			AllowAvatar:           true,
+			AllowVoiceAndLanguage: true,
+		},
 		Defaults: livebridge.SessionSpec{
 			Mode:                     livebridge.ModeAvatar,
 			Model:                    defaultModel,
