@@ -162,11 +162,153 @@ describe('PCM, Chime & AvatarImage helpers', () => {
     const samples = new Int16Array([0, 16384, -16384]);
     const bytes = int16ArrayToLittleEndianBytes(samples);
     expect(bytes.byteLength).toBe(6);
-    expect(uint8ArrayToBase64(bytes).length).toBeGreaterThan(0);
+    expect(Array.from(bytes)).toEqual([0x00, 0x00, 0x00, 0x40, 0x00, 0xc0]);
+    expect(uint8ArrayToBase64(bytes)).toBe('AAAAQADA');
 
     const rms = computeInt16Rms(samples);
     expect(rms).toBeGreaterThan(0.35);
     expect(rms).toBeLessThan(0.5);
+  });
+
+  it('handles empty arrays, Int16 boundaries, and non-zero byteOffset subarrays', () => {
+    const decodeBase64 = (b64: string): number[] =>
+      Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+
+    // Empty inputs
+    const emptyBytes = int16ArrayToLittleEndianBytes(new Int16Array(0));
+    expect(emptyBytes.byteLength).toBe(0);
+    expect(uint8ArrayToBase64(emptyBytes)).toBe('');
+    expect(uint8ArrayToBase64(new Uint8Array(0))).toBe('');
+
+    // Int16 boundary values verified against little-endian byte order
+    const boundaries = new Int16Array([
+      -32768, -1, 0, 1, 256, 32767, 0x1234, -0x1234,
+    ]);
+    const expectedBoundaryBytes = [
+      0x00, 0x80, 0xff, 0xff, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0xff, 0x7f,
+      0x34, 0x12, 0xcc, 0xed,
+    ];
+    const boundaryBytes = int16ArrayToLittleEndianBytes(boundaries);
+    expect(Array.from(boundaryBytes)).toEqual(expectedBoundaryBytes);
+    expect(decodeBase64(uint8ArrayToBase64(boundaryBytes))).toEqual(
+      expectedBoundaryBytes,
+    );
+
+    // Non-zero byteOffset Int16Array and Uint8Array subarrays
+    const backing = new Int16Array([0x7777, -32768, 0x1234, 32767, 0x5555]);
+    const slicedInt16 = backing.subarray(1, 4);
+    expect(slicedInt16.byteOffset).toBe(2);
+    expect(slicedInt16.byteLength).toBe(6);
+
+    const slicedBytes = int16ArrayToLittleEndianBytes(slicedInt16);
+    const expectedSlicedBytes = [0x00, 0x80, 0x34, 0x12, 0xff, 0x7f];
+    expect(Array.from(slicedBytes)).toEqual(expectedSlicedBytes);
+    expect(decodeBase64(uint8ArrayToBase64(slicedBytes))).toEqual(
+      expectedSlicedBytes,
+    );
+
+    const u8Backing = new Uint8Array([
+      0xaa, 0xbb, 0x01, 0x02, 0xfe, 0xff, 0xcc,
+    ]);
+    const u8Slice = u8Backing.subarray(2, 6);
+    expect(u8Slice.byteOffset).toBe(2);
+    expect(decodeBase64(uint8ArrayToBase64(u8Slice))).toEqual([
+      0x01, 0x02, 0xfe, 0xff,
+    ]);
+  });
+
+  it('encodes 2048-sample mic chunks and multi-chunk buffers over 8192 bytes', () => {
+    const decodeBase64 = (b64: string): Uint8Array =>
+      Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+
+    const withoutNativeToBase64 = (bytes: Uint8Array): Uint8Array => {
+      const view = new Uint8Array(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength,
+      );
+      Object.defineProperty(view, 'toBase64', {
+        value: undefined,
+        configurable: true,
+      });
+      return view;
+    };
+
+    // Standard 2048-sample (4096-byte) AudioWorklet mic chunk
+    const micChunk = new Int16Array(2048);
+    for (let i = 0; i < micChunk.length; i++) {
+      micChunk[i] = ((i * 137) % 65536) - 32768;
+    }
+    const micBytes = int16ArrayToLittleEndianBytes(micChunk);
+    expect(micBytes.byteLength).toBe(4096);
+    const micB64 = uint8ArrayToBase64(micBytes);
+    const micFallbackB64 = uint8ArrayToBase64(withoutNativeToBase64(micBytes));
+    expect(micB64).toBe(micFallbackB64);
+    expect(decodeBase64(micB64)).toEqual(micBytes);
+
+    // Multi-chunk buffers exceeding the 8192-byte chunk boundary (including sliced views)
+    for (const byteLen of [8193, 20000]) {
+      const raw = new Uint8Array(byteLen + 7);
+      for (let i = 0; i < raw.length; i++) {
+        raw[i] = (i * 31 + 17) & 0xff;
+      }
+      const sub = raw.subarray(3, 3 + byteLen);
+      const b64 = uint8ArrayToBase64(sub);
+      const fallbackB64 = uint8ArrayToBase64(withoutNativeToBase64(sub));
+      expect(b64).toBe(fallbackB64);
+      expect(decodeBase64(b64)).toEqual(sub);
+    }
+  });
+
+  it('produces identical little-endian bytes on the big-endian DataView fallback path', async () => {
+    const RealUint16Array = globalThis.Uint16Array;
+    class BigEndianProbeUint16Array extends RealUint16Array {
+      constructor(...args: unknown[]) {
+        super(...(args as [ArrayBuffer, number?, number?]));
+        if (
+          args.length === 1 &&
+          Array.isArray(args[0]) &&
+          args[0].length === 1 &&
+          args[0][0] === 0x0102
+        ) {
+          new Uint8Array(this.buffer, this.byteOffset, 2).set([0x01, 0x02]);
+        }
+      }
+    }
+
+    (
+      globalThis as unknown as { Uint16Array: typeof BigEndianProbeUint16Array }
+    ).Uint16Array = BigEndianProbeUint16Array;
+
+    try {
+      const moduleUrl = new URL(
+        '../pcm-mic.ts?big-endian-probe',
+        import.meta.url,
+      ).href;
+      const bigEndianMod = (await import(
+        /* @vite-ignore */ moduleUrl
+      )) as typeof import('../pcm-mic.js');
+      const backing = new Int16Array([
+        0x1111, -32768, -1, 0, 1, 0x1234, 32767, 0x2222,
+      ]);
+      const samples = backing.subarray(1, 7);
+
+      const expected = int16ArrayToLittleEndianBytes(samples);
+      const actual = bigEndianMod.int16ArrayToLittleEndianBytes(samples);
+
+      // Big-endian path allocates a fresh little-endian ArrayBuffer rather than aliasing
+      expect(actual.buffer).not.toBe(samples.buffer);
+      expect(Array.from(actual)).toEqual(Array.from(expected));
+      expect(Array.from(actual)).toEqual([
+        0x00, 0x80, 0xff, 0xff, 0x00, 0x00, 0x01, 0x00, 0x34, 0x12, 0xff, 0x7f,
+      ]);
+      expect(
+        bigEndianMod.int16ArrayToLittleEndianBytes(new Int16Array(0))
+          .byteLength,
+      ).toBe(0);
+    } finally {
+      globalThis.Uint16Array = RealUint16Array;
+    }
   });
 
   it('normalizes and cycles chime presets', () => {
