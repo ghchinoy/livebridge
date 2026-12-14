@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"google.golang.org/genai"
 )
 
 // FixedHandlerConfig configures an http.Handler that dials Gemini Live
@@ -107,6 +108,9 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 			logger.Warn("invalid session config", "err", err)
 			ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, sanitizeCloseReason(err.Error(), "Invalid session config"))
 			return
+		}
+		if voice := resolvedVoiceName(liveCfg); voice != "" {
+			logger = logger.With("voice", voice)
 		}
 
 		ctx, cancel := context.WithCancel(r.Context())
@@ -257,6 +261,9 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 			ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, sanitizeCloseReason(err.Error(), "Invalid session config"))
 			return
 		}
+		if voice := resolvedVoiceName(liveCfg); voice != "" {
+			logger = logger.With("voice", voice)
+		}
 
 		if len(rejectedTools) > 0 {
 			_ = ws.WriteJSON(map[string]any{
@@ -349,6 +356,19 @@ func buildDynamicToolRunner(cfg DynamicHandlerConfig, r *http.Request, spec Sess
 		})
 	}
 	return nil
+}
+
+func resolvedVoiceName(cfg *genai.LiveConnectConfig) string {
+	if cfg == nil || cfg.SpeechConfig == nil || cfg.SpeechConfig.VoiceConfig == nil {
+		return ""
+	}
+	if cfg.SpeechConfig.VoiceConfig.PrebuiltVoiceConfig != nil {
+		return cfg.SpeechConfig.VoiceConfig.PrebuiltVoiceConfig.VoiceName
+	}
+	if cfg.SpeechConfig.VoiceConfig.ReplicatedVoiceConfig != nil {
+		return "replicated"
+	}
+	return ""
 }
 
 func populateBridgeConfig(base BridgeConfig, spec SessionSpec, emitInfo bool, tools *ToolRunner, logger *slog.Logger) BridgeConfig {

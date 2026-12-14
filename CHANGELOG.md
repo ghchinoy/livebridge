@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Per-Turn Audio Telemetry, Mid-Session MIME Drift Guard, & Thought-Part Filtering (`switchboard.go`, `handler.go`):**
+  - `Bridge` now tracks upstream `ModeAudio` `InlineData.MIMEType` across chunks, logging a `WARN` and re-emitting `media_config`/`audio_config` if the PCM rate/MIME ever shifts mid-session.
+  - Added `slog.LevelDebug` per-turn audio telemetry (`chunks`, `bytes`, `mimeType`, `sampleRate`, `approxMs`, `interrupted`) on `TurnComplete` and `Interrupted`, and added `voice` to structured session logs in `NewFixedHandler` and `NewDynamicHandler`.
+  - Filtered `part.Thought == true` parts in `Bridge.handleServerContent` so Gemini 4 Live reasoning text never leaks into spoken transcript frames.
+
 ## [0.2.2] - 2026-12-13
 
 ### Security

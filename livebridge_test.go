@@ -19,10 +19,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/png"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -1445,5 +1447,113 @@ func TestNewWebmcpHeadersFromEnv(t *testing.T) {
 	wantTokens := []string{"tokPrimary==", "tokSecondary=="}
 	if diff := cmp.Diff(wantTokens, cfg.OriginTrialTokens); diff != "" {
 		t.Errorf("OriginTrialTokens mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestBridge_AudioTelemetryMimeDriftAndThoughtFilter(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	fake := newFakeLiveSession()
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		upgrader := websocket.Upgrader{}
+		raw, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		b := NewBridge(r.Context(), NewSafeConn(raw), fake, BridgeConfig{
+			Mode:                 ModeAudio,
+			Model:                "gemini-4-live",
+			EmitTurnComplete:     true,
+			AudioConfigEventType: "audio_config",
+			Logger:               logger,
+		})
+		b.Run()
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Turn 1: thought part (must be dropped) + 24 kHz audio + TurnComplete.
+	fake.recvCh <- &genai.LiveServerMessage{
+		ServerContent: &genai.LiveServerContent{
+			ModelTurn: &genai.Content{
+				Parts: []*genai.Part{
+					{Thought: true, Text: "internal reasoning must not leak"},
+					{InlineData: &genai.Blob{MIMEType: "audio/pcm;rate=24000", Data: make([]byte, 4800)}},
+				},
+			},
+			TurnComplete: true,
+		},
+	}
+	// Turn 2: upstream audio MIME changes mid-session to 16 kHz (must warn & re-emit audio_config).
+	fake.recvCh <- &genai.LiveServerMessage{
+		ServerContent: &genai.LiveServerContent{
+			ModelTurn: &genai.Content{
+				Parts: []*genai.Part{
+					{InlineData: &genai.Blob{MIMEType: "audio/pcm;rate=16000", Data: make([]byte, 3200)}},
+				},
+			},
+			TurnComplete: true,
+		},
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var audioConfigs []map[string]any
+	var binaryCount, turnCompletes int
+	for turnCompletes < 2 {
+		mt, data, readErr := conn.ReadMessage()
+		if readErr != nil {
+			t.Fatalf("ReadMessage failed after %d turns: %v", turnCompletes, readErr)
+		}
+		if mt == websocket.BinaryMessage {
+			binaryCount++
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatalf("Unmarshal frame: %v", err)
+		}
+		switch m["type"] {
+		case "transcript":
+			t.Fatalf("unexpected transcript frame from thought part: %+v", m)
+		case "audio_config":
+			audioConfigs = append(audioConfigs, m)
+		case "turn_complete":
+			turnCompletes++
+		}
+	}
+
+	if binaryCount != 2 {
+		t.Errorf("binary audio frames = %d, want 2", binaryCount)
+	}
+	if len(audioConfigs) != 2 {
+		t.Fatalf("audio_config events = %d (%+v), want 2 (initial + MIME drift)", len(audioConfigs), audioConfigs)
+	}
+	if audioConfigs[0]["sampleRate"] != float64(24000) || audioConfigs[1]["sampleRate"] != float64(16000) {
+		t.Errorf("audio_config sampleRates = [%v, %v], want [24000, 16000]", audioConfigs[0]["sampleRate"], audioConfigs[1]["sampleRate"])
+	}
+
+	_ = conn.Close()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Bridge.Run() did not exit after client close")
+	}
+	logs := logBuf.String()
+	for _, want := range []string{
+		"upstream audio MIME type changed mid-session",
+		"model audio turn complete",
+		"approxMs=100",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("logs missing %q:\n%s", want, logs)
+		}
 	}
 }
