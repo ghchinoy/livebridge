@@ -588,3 +588,134 @@ func TestClientPool_APIVersionDefaultsAndOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestParseOriginTrialTokens(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{name: "empty", raw: "", want: nil},
+		{name: "whitespace_and_commas_only", raw: " , \t\n , ", want: nil},
+		{name: "single_token", raw: "  tokA==  ", want: []string{"tokA=="}},
+		{name: "comma_separated", raw: "tokA==,tokB==,tokC==", want: []string{"tokA==", "tokB==", "tokC=="}},
+		{name: "mixed_comma_and_whitespace", raw: "tokA==, tokB==\ntokC==\t tokD==", want: []string{"tokA==", "tokB==", "tokC==", "tokD=="}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseOriginTrialTokens(tc.raw)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("ParseOriginTrialTokens(%q) mismatch (-want +got):\n%s", tc.raw, diff)
+			}
+		})
+	}
+}
+
+func TestWebmcpHeaders(t *testing.T) {
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	tests := []struct {
+		name          string
+		cfg           WebmcpHeadersConfig
+		preExistingPP string
+		wantPP        string
+		wantOT        []string
+	}{
+		{
+			name:   "defaults_permissions_policy_only",
+			cfg:    WebmcpHeadersConfig{},
+			wantPP: DefaultWebmcpPermissionsPolicy,
+			wantOT: nil,
+		},
+		{
+			name: "multi_origin_tokens_and_default_policy",
+			cfg: WebmcpHeadersConfig{
+				OriginTrialTokens: []string{"tokRunApp==", "tokCustomDomain=="},
+			},
+			wantPP: DefaultWebmcpPermissionsPolicy,
+			wantOT: []string{"tokRunApp==", "tokCustomDomain=="},
+		},
+		{
+			name:          "appends_to_existing_outer_permissions_policy",
+			cfg:           WebmcpHeadersConfig{},
+			preExistingPP: "microphone=(self)",
+			wantPP:        "microphone=(self), tools=(self)",
+			wantOT:        nil,
+		},
+		{
+			name:          "does_not_duplicate_existing_policy",
+			cfg:           WebmcpHeadersConfig{},
+			preExistingPP: "microphone=(self), tools=(self)",
+			wantPP:        "microphone=(self), tools=(self)",
+			wantOT:        nil,
+		},
+		{
+			name: "custom_policy_and_sanitizes_tokens",
+			cfg: WebmcpHeadersConfig{
+				PermissionsPolicy: "tools=(self \"https://trusted.example\")",
+				OriginTrialTokens: []string{"", "  tokValid==  ", "bad\r\ntoken", "bad\ntoken"},
+			},
+			wantPP: "tools=(self \"https://trusted.example\")",
+			wantOT: []string{"tokValid=="},
+		},
+		{
+			name: "disable_permissions_policy_tokens_only",
+			cfg: WebmcpHeadersConfig{
+				DisablePermissionsPolicy: true,
+				OriginTrialTokens:        []string{"tokOnly=="},
+			},
+			wantPP: "",
+			wantOT: []string{"tokOnly=="},
+		},
+		{
+			name: "noop_passthrough_when_disabled_and_no_tokens",
+			cfg: WebmcpHeadersConfig{
+				DisablePermissionsPolicy: true,
+			},
+			wantPP: "",
+			wantOT: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := WebmcpHeaders(tc.cfg, okHandler)
+			if tc.preExistingPP != "" {
+				inner := h
+				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Permissions-Policy", tc.preExistingPP)
+					inner.ServeHTTP(w, r)
+				})
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			resp := rec.Result()
+			defer func() { _ = resp.Body.Close() }()
+
+			if got := resp.Header.Get("Permissions-Policy"); got != tc.wantPP {
+				t.Errorf("Permissions-Policy = %q, want %q", got, tc.wantPP)
+			}
+			if diff := cmp.Diff(tc.wantOT, resp.Header.Values("Origin-Trial")); diff != "" {
+				t.Errorf("Origin-Trial headers mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestNewWebmcpHeadersFromEnv(t *testing.T) {
+	t.Setenv("WEBMCP_OT_TOKEN", "tokPrimary==, tokSecondary==")
+	cfg := NewWebmcpHeadersFromEnv()
+	if cfg.PermissionsPolicy != DefaultWebmcpPermissionsPolicy {
+		t.Errorf("PermissionsPolicy = %q, want %q", cfg.PermissionsPolicy, DefaultWebmcpPermissionsPolicy)
+	}
+	wantTokens := []string{"tokPrimary==", "tokSecondary=="}
+	if diff := cmp.Diff(wantTokens, cfg.OriginTrialTokens); diff != "" {
+		t.Errorf("OriginTrialTokens mismatch (-want +got):\n%s", diff)
+	}
+}

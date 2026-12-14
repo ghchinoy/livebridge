@@ -213,7 +213,7 @@ Aligned with the [W3C WebMCP Best Practices](https://github.com/webmachinelearni
 - **Provide `title`, `outputSchema`, and per-parameter `description`s:** Browser agent UIs display `title`, and models rely on parameter descriptions to format arguments without redundant type/enum repetition.
 - **Keep tool descriptions agent-agnostic:** Put voice-specific pacing ("tell the user it will take a few seconds") in your server `SystemInstruction`, not in shared WebMCP tool descriptions seen by text-based browser agents.
 - **Return actionable errors as data:** Per WebMCP PR #339, rejected `execute()` callbacks reach callers as a bare `OperationError` (dropping the message across origins; Chrome 154 used `UnknownError`). Throw `WebmcpToolError` inside `WebmcpToolHost` handlers so the model receives `{ error: "..." }` and can self-correct.
-- **Annotate and harden:** Mark side-effect-free tools `readOnly: true`, destructive actions `consequential: true`, user/model-text responses `untrusted: true`, and developer-only tools `debugging: true`. Pair server-side `PageToolPolicy{AllowedNames: ...}` with `Permissions-Policy: tools=(self)` and a strict CSP so foreign scripts or cross-origin frames cannot hijack tools.
+- **Annotate and harden:** Mark side-effect-free tools `readOnly: true`, destructive actions `consequential: true`, user/model-text responses `untrusted: true`, and developer-only tools `debugging: true`. Pair server-side `PageToolPolicy{AllowedNames: ...}` with `livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux)` (sets `Permissions-Policy: tools=(self)` and multi-origin `Origin-Trial` headers from `WEBMCP_OT_TOKEN`) plus a strict CSP so foreign scripts or cross-origin frames cannot hijack tools.
 
 ---
 

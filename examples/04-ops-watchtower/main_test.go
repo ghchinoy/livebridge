@@ -52,6 +52,9 @@ func TestWatchtower_IncidentBacklogAndVisualPageToolRelay(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("newWatchtowerMux(POST /api/incident) status = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
+	if got := resp.Header.Get("Permissions-Policy"); got != livebridge.DefaultWebmcpPermissionsPolicy {
+		t.Errorf("newWatchtowerMux(POST /api/incident) Permissions-Policy = %q, want %q", got, livebridge.DefaultWebmcpPermissionsPolicy)
+	}
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)

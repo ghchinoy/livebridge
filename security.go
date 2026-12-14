@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gorilla/websocket"
 )
@@ -167,6 +168,94 @@ func AllowedValues(def string, registry []string) []string {
 		return slices.Clone(registry)
 	}
 	return append([]string{def}, registry...)
+}
+
+// DefaultWebmcpPermissionsPolicy restricts WebMCP's document.modelContext API
+// to same-origin documents so cross-origin iframes cannot register or invoke
+// page tools (W3C WebMCP §4.5 and §6.4.1).
+const DefaultWebmcpPermissionsPolicy = "tools=(self)"
+
+// WebmcpHeadersConfig configures HTTP response headers added by WebmcpHeaders.
+type WebmcpHeadersConfig struct {
+	// PermissionsPolicy sets the Permissions-Policy header value. When empty
+	// and DisablePermissionsPolicy is false, defaults to
+	// DefaultWebmcpPermissionsPolicy ("tools=(self)").
+	PermissionsPolicy string
+
+	// DisablePermissionsPolicy disables setting Permissions-Policy (for example
+	// when an outer proxy or middleware owns the full Permissions-Policy header).
+	DisablePermissionsPolicy bool
+
+	// OriginTrialTokens lists Chrome/Edge WebMCP Origin Trial tokens. Each
+	// token is sent as its own Origin-Trial header so multi-origin deployments
+	// (such as a Cloud Run *.run.app URL plus a custom domain) work without
+	// hardcoding tokens into HTML.
+	OriginTrialTokens []string
+}
+
+// ParseOriginTrialTokens splits comma- or whitespace-separated Origin Trial
+// tokens (for example from the WEBMCP_OT_TOKEN environment variable). Base64
+// Origin Trial tokens contain neither commas nor whitespace.
+func ParseOriginTrialTokens(raw string) []string {
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
+	if len(tokens) == 0 {
+		return nil
+	}
+	return tokens
+}
+
+// NewWebmcpHeadersFromEnv constructs a WebmcpHeadersConfig with
+// DefaultWebmcpPermissionsPolicy and Origin Trial tokens parsed from
+// WEBMCP_OT_TOKEN.
+func NewWebmcpHeadersFromEnv() WebmcpHeadersConfig {
+	return WebmcpHeadersConfig{
+		PermissionsPolicy: DefaultWebmcpPermissionsPolicy,
+		OriginTrialTokens: ParseOriginTrialTokens(os.Getenv("WEBMCP_OT_TOKEN")),
+	}
+}
+
+// WebmcpHeaders wraps next to emit WebMCP security and Origin Trial headers
+// (Permissions-Policy: tools=(self) and one Origin-Trial header per configured
+// token). If an outer middleware has already set Permissions-Policy, the
+// configured directive is appended rather than overwriting existing directives.
+func WebmcpHeaders(cfg WebmcpHeadersConfig, next http.Handler) http.Handler {
+	var policy string
+	if !cfg.DisablePermissionsPolicy {
+		policy = strings.TrimSpace(cfg.PermissionsPolicy)
+		if policy == "" {
+			policy = DefaultWebmcpPermissionsPolicy
+		}
+	}
+
+	var tokens []string
+	for _, raw := range cfg.OriginTrialTokens {
+		tok := strings.TrimSpace(raw)
+		if tok == "" || strings.ContainsAny(tok, "\r\n") {
+			continue
+		}
+		tokens = append(tokens, tok)
+	}
+
+	if policy == "" && len(tokens) == 0 {
+		return next
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		if policy != "" {
+			if existing := h.Get("Permissions-Policy"); existing == "" {
+				h.Set("Permissions-Policy", policy)
+			} else if !strings.Contains(existing, policy) {
+				h.Set("Permissions-Policy", existing+", "+policy)
+			}
+		}
+		for _, tok := range tokens {
+			h.Add("Origin-Trial", tok)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ResolveAllowed returns requested if it equals def or appears in registry,

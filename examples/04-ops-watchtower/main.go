@@ -56,7 +56,7 @@ func main() {
 	log.Fatal(livebridge.NewHTTPServer(addr, newWatchtowerMux(clients, alerts, model)).ListenAndServe())
 }
 
-func newWatchtowerMux(connector livebridge.Connector, alerts *livebridge.AlertBus, defaultModel string) *http.ServeMux {
+func newWatchtowerMux(connector livebridge.Connector, alerts *livebridge.AlertBus, defaultModel string) http.Handler {
 	origins := livebridge.NewOriginPolicyFromEnv()
 	mux := http.NewServeMux()
 
@@ -127,7 +127,7 @@ func newWatchtowerMux(connector livebridge.Connector, alerts *livebridge.AlertBu
 	if _, err := os.Stat("frontend/dist"); err == nil {
 		mux.Handle("/", http.FileServer(http.Dir("frontend/dist")))
 	}
-	return mux
+	return livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux)
 }
 
 func envOr(key, fallback string) string {
