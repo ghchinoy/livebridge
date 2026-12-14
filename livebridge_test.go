@@ -23,8 +23,10 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -857,6 +859,280 @@ func TestSniffMP4AndAvatarDimensions(t *testing.T) {
 			err := ValidateCustomAvatarDimensions(tc.w, tc.h)
 			if (err != nil) != tc.wantErr {
 				t.Errorf("ValidateCustomAvatarDimensions(%d, %d) error = %v, wantErr %v", tc.w, tc.h, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func makeMP4Box(boxType string, payload []byte) []byte {
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.BigEndian, uint32(8+len(payload)))
+	buf.WriteString(boxType)
+	buf.Write(payload)
+	return buf.Bytes()
+}
+
+func makeExtendedMP4Box(boxType string, payload []byte) []byte {
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.BigEndian, uint32(1))
+	buf.WriteString(boxType)
+	_ = binary.Write(&buf, binary.BigEndian, uint64(16+len(payload)))
+	buf.Write(payload)
+	return buf.Bytes()
+}
+
+func makeToEOFMP4Box(boxType string, payload []byte) []byte {
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.BigEndian, uint32(0))
+	buf.WriteString(boxType)
+	buf.Write(payload)
+	return buf.Bytes()
+}
+
+func makeTestMoovPayload(width, height uint16) []byte {
+	var moovPayload bytes.Buffer
+	moovPayload.WriteString("avc1")
+	moovPayload.Write(make([]byte, 6+2+2+2+12))
+	_ = binary.Write(&moovPayload, binary.BigEndian, width)
+	_ = binary.Write(&moovPayload, binary.BigEndian, height)
+	moovPayload.WriteString("avcC")
+	moovPayload.Write([]byte{0x01, 0x64, 0x00, 0x1F})
+	moovPayload.WriteString("mp4a")
+	return moovPayload.Bytes()
+}
+
+func makeTestFMP4Chunk(mdatSize int) []byte {
+	var fmp4 bytes.Buffer
+	ftypPayload := []byte("iso5\x00\x00\x00\x00iso5mp41")
+	fmp4.Write(makeMP4Box("ftyp", ftypPayload))
+	fmp4.Write(makeMP4Box("moov", makeTestMoovPayload(704, 1280)))
+	fmp4.Write(makeMP4Box("moof", make([]byte, 256)))
+	fmp4.Write(makeMP4Box("mdat", make([]byte, mdatSize)))
+	return fmp4.Bytes()
+}
+
+func TestSniffMP4_EdgeCases(t *testing.T) {
+	ftypPayload := []byte("iso5\x00\x00\x00\x00iso5mp41")
+	moovPayload := makeTestMoovPayload(1280, 704)
+
+	cases := []struct {
+		name string
+		data []byte
+		want SniffedMediaInfo
+	}{
+		{
+			name: "ftyp_moov_moof_mdat",
+			data: makeTestFMP4Chunk(1024),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				Codecs:           []string{"avc1.64001F", "mp4a.40.2"},
+				SuggestedMime:    `video/mp4; codecs="avc1.64001F, mp4a.40.2"`,
+				Width:            704,
+				Height:           1280,
+			},
+		},
+		{
+			name: "extended_box_size_1_moov_and_mdat",
+			data: bytes.Join([][]byte{
+				makeMP4Box("ftyp", ftypPayload),
+				makeExtendedMP4Box("moov", moovPayload),
+				makeExtendedMP4Box("mdat", make([]byte, 512)),
+			}, nil),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				Codecs:           []string{"avc1.64001F", "mp4a.40.2"},
+				SuggestedMime:    `video/mp4; codecs="avc1.64001F, mp4a.40.2"`,
+				Width:            1280,
+				Height:           704,
+			},
+		},
+		{
+			name: "to_eof_box_size_0_moov",
+			data: bytes.Join([][]byte{
+				makeMP4Box("ftyp", ftypPayload),
+				makeToEOFMP4Box("moov", moovPayload),
+			}, nil),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				Codecs:           []string{"avc1.64001F", "mp4a.40.2"},
+				SuggestedMime:    `video/mp4; codecs="avc1.64001F, mp4a.40.2"`,
+				Width:            1280,
+				Height:           704,
+			},
+		},
+		{
+			name: "to_eof_box_size_0_mdat",
+			data: bytes.Join([][]byte{
+				makeMP4Box("ftyp", ftypPayload),
+				makeToEOFMP4Box("mdat", make([]byte, 128)),
+			}, nil),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				SuggestedMime:    "video/mp4",
+			},
+		},
+		{
+			name: "nil_input",
+			data: nil,
+			want: SniffedMediaInfo{},
+		},
+		{
+			name: "short_input_under_8_bytes",
+			data: []byte{0x00, 0x00, 0x00, 0x08, 'f', 't', 'y'},
+			want: SniffedMediaInfo{},
+		},
+		{
+			name: "malformed_box_size_between_2_and_7",
+			data: bytes.Join([][]byte{
+				makeMP4Box("ftyp", ftypPayload),
+				{0x00, 0x00, 0x00, 0x04, 'm', 'o', 'o', 'v', 0x00, 0x00},
+			}, nil),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				SuggestedMime:    "video/mp4",
+			},
+		},
+		{
+			name: "truncated_payload_exceeds_remaining",
+			data: bytes.Join([][]byte{
+				makeMP4Box("ftyp", ftypPayload),
+				{0x00, 0x00, 0x10, 0x00, 'm', 'o', 'o', 'v', 'a', 'v', 'c', '1'},
+			}, nil),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				SuggestedMime:    "video/mp4",
+			},
+		},
+		{
+			name: "extended_box_fewer_than_16_bytes_remaining",
+			data: bytes.Join([][]byte{
+				makeMP4Box("ftyp", ftypPayload),
+				{0x00, 0x00, 0x00, 0x01, 'm', 'o', 'o', 'v', 0x00, 0x00, 0x00, 0x00},
+			}, nil),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				SuggestedMime:    "video/mp4",
+			},
+		},
+		{
+			name: "extended_box_extsize_under_16",
+			data: func() []byte {
+				var buf bytes.Buffer
+				buf.Write(makeMP4Box("ftyp", ftypPayload))
+				_ = binary.Write(&buf, binary.BigEndian, uint32(1))
+				buf.WriteString("moov")
+				_ = binary.Write(&buf, binary.BigEndian, uint64(12))
+				return buf.Bytes()
+			}(),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				SuggestedMime:    "video/mp4",
+			},
+		},
+		{
+			name: "extended_box_extsize_uint64_overflow",
+			data: func() []byte {
+				var buf bytes.Buffer
+				buf.Write(makeMP4Box("ftyp", ftypPayload))
+				_ = binary.Write(&buf, binary.BigEndian, uint32(1))
+				buf.WriteString("mdat")
+				_ = binary.Write(&buf, binary.BigEndian, uint64(math.MaxUint64))
+				return buf.Bytes()
+			}(),
+			want: SniffedMediaInfo{
+				MajorBrand:       "iso5",
+				CompatibleBrands: []string{"iso5", "mp41"},
+				SuggestedMime:    "video/mp4",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := bytes.Clone(tc.data)
+			got := SniffMP4(tc.data)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("SniffMP4(%s) diff (-want +got):\n%s", tc.name, diff)
+			}
+			if !bytes.Equal(tc.data, orig) {
+				t.Errorf("SniffMP4(%s) mutated input slice", tc.name)
+			}
+		})
+	}
+}
+
+func TestSniffMP4_ConstantAllocations(t *testing.T) {
+	small := makeTestFMP4Chunk(64 * 1024)
+	large := makeTestFMP4Chunk(4 * 1024 * 1024)
+
+	// Warm up any one-time runtime/race state before counting allocations.
+	_ = SniffMP4(small)
+	_ = SniffMP4(large)
+
+	allocsSmall := testing.AllocsPerRun(50, func() {
+		info := SniffMP4(small)
+		if info.MajorBrand != "iso5" || len(info.Codecs) != 2 {
+			t.Fatalf("unexpected SniffMP4(small) = %+v", info)
+		}
+	})
+	allocsLarge := testing.AllocsPerRun(50, func() {
+		info := SniffMP4(large)
+		if info.MajorBrand != "iso5" || len(info.Codecs) != 2 {
+			t.Fatalf("unexpected SniffMP4(large) = %+v", info)
+		}
+	})
+	if allocsSmall > 16 || allocsLarge > 16 {
+		t.Errorf("SniffMP4 allocs/op not O(1): 64KiB=%.0f, 4MiB=%.0f (want <= 16)", allocsSmall, allocsLarge)
+	}
+
+	measureBytesPerOp := func(chunk []byte) uint64 {
+		const runs = 100
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range runs {
+			_ = SniffMP4(chunk)
+		}
+		runtime.ReadMemStats(&after)
+		return (after.TotalAlloc - before.TotalAlloc) / runs
+	}
+	bytesSmall := measureBytesPerOp(small)
+	bytesLarge := measureBytesPerOp(large)
+	if bytesLarge > 1024 {
+		t.Errorf("SniffMP4(4MiB) allocated %d B/op, want O(1) <= 1024 B/op (64KiB=%d B/op)", bytesLarge, bytesSmall)
+	}
+	if bytesSmall > 1024 {
+		t.Errorf("SniffMP4(64KiB) allocated %d B/op, want O(1) <= 1024 B/op", bytesSmall)
+	}
+}
+
+func BenchmarkSniffMP4(b *testing.B) {
+	sizes := []struct {
+		name string
+		size int
+	}{
+		{name: "64KiB", size: 64 * 1024},
+		{name: "256KiB", size: 256 * 1024},
+		{name: "1MiB", size: 1024 * 1024},
+		{name: "4MiB", size: 4 * 1024 * 1024},
+	}
+	for _, tc := range sizes {
+		chunk := makeTestFMP4Chunk(tc.size)
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				info := SniffMP4(chunk)
+				if info.MajorBrand != "iso5" {
+					b.Fatalf("unexpected MajorBrand %q", info.MajorBrand)
+				}
 			}
 		})
 	}

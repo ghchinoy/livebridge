@@ -53,46 +53,41 @@ func SniffMP4(data []byte) SniffedMediaInfo {
 		return info
 	}
 
-	buf := bytes.NewReader(data)
-	for buf.Len() >= 8 {
-		var boxSize uint32
-		var boxType [4]byte
+	for offset := 0; len(data)-offset >= 8; {
+		rem := len(data) - offset
+		boxSize := binary.BigEndian.Uint32(data[offset : offset+4])
+		boxType := data[offset+4 : offset+8]
 
-		if err := binary.Read(buf, binary.BigEndian, &boxSize); err != nil {
-			break
-		}
-		if err := binary.Read(buf, binary.BigEndian, &boxType); err != nil {
-			break
-		}
+		payloadStart := offset + 8
+		var nextOffset int
 
-		typeStr := string(boxType[:])
-		payloadSize := int(boxSize) - 8
-		switch boxSize {
-		case 1:
-			var extSize uint64
-			if err := binary.Read(buf, binary.BigEndian, &extSize); err != nil {
+		if boxSize == 0 {
+			nextOffset = len(data)
+		} else if boxSize == 1 {
+			if rem < 16 {
 				break
 			}
-			payloadSize = int(extSize) - 16
-		case 0:
-			payloadSize = buf.Len()
+			extSize := binary.BigEndian.Uint64(data[offset+8 : offset+16])
+			if extSize < 16 || extSize > uint64(rem) {
+				break
+			}
+			payloadStart = offset + 16
+			nextOffset = offset + int(extSize)
+		} else {
+			if boxSize < 8 || uint64(boxSize) > uint64(rem) {
+				break
+			}
+			nextOffset = offset + int(boxSize)
 		}
 
-		if payloadSize < 0 || payloadSize > buf.Len() {
-			break
-		}
-
-		boxPayload := make([]byte, payloadSize)
-		if n, _ := buf.Read(boxPayload); n < payloadSize {
-			break
-		}
-
-		switch typeStr {
+		switch string(boxType) {
 		case "ftyp":
-			parseFtyp(boxPayload, &info)
+			parseFtyp(data[payloadStart:nextOffset], &info)
 		case "moov", "trak", "mdia", "minf", "stbl", "stsd":
-			parseRecursiveBoxes(boxPayload, &info)
+			parseRecursiveBoxes(data[payloadStart:nextOffset], &info)
 		}
+
+		offset = nextOffset
 	}
 
 	if len(info.Codecs) > 0 {
