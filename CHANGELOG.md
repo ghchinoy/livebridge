@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-13
+
+### Security
+
+- **Strict Client Tool Result Trust Boundary (`switchboard.go`, `tools.go`, PR #10):**
+  - `Bridge.handleClientMessage` and `ToolRunner.CompletePageCall` now require an active `ToolRunner` with `AllowPageRelay: true` and a matching in-flight pending page call before forwarding any browser-supplied `tool_result` / `tool_response` frame (or `SeeVisualResults` image payload) upstream. Unsolicited, unknown, or duplicate frames are dropped without closing the WebSocket.
+- **Randomized Delimiters & Field Isolation in `FormatUntrustedAlert` (`alerts.go`, PR #9):**
+  - Confines sorted alert metadata `fields` inside the untrusted payload block alongside `untrustedBody`, embeds per-call 16-byte `crypto/rand` hex nonces in `--- BEGIN/END UNTRUSTED PAYLOAD <nonce> ---`, strips control and Unicode line-break characters from field keys/values (capped at 200 UTF-8 runes), and neutralizes static and dynamic delimiter markers.
+
+### Performance
+
+- **Zero-Copy MP4 Box Slicing in `SniffMP4` (`media.go`, PR #12):**
+  - Replaced `bytes.NewReader` + per-box `make([]byte, payloadSize)` copies with an overflow-checked offset cursor, reducing 4 MiB fMP4 chunk inspection from `4.19 MB/op` (`4.1 ms`) to `210 B/op` (`1.7 µs`).
+- **Faster Mic PCM Byte & Base64 Encoding (`ts/pcm-mic.ts`, `browser/dist/livebridge.esm.js`, PR #11):**
+  - `int16ArrayToLittleEndianBytes` now returns a zero-copy `Uint8Array` view on little-endian hosts (retaining the `DataView` fallback on big-endian hosts), and `uint8ArrayToBase64` uses native `Uint8Array.prototype.toBase64()` when available with an 8 KiB chunked `String.fromCharCode.apply` fallback (~3.2× faster mic hot path).
+
 ## [0.2.1] - 2026-12-13
 
 ### Added
@@ -120,6 +136,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.2.2]: https://github.com/ghchinoy/livebridge/releases/tag/v0.2.2
 [0.2.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.2.0
 [0.1.5]: https://github.com/ghchinoy/livebridge/releases/tag/v0.1.5

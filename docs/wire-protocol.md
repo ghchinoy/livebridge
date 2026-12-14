@@ -74,7 +74,7 @@ By default, `DynamicHandlerConfig.ClientOverridePolicy` denies all policy-sensit
 | `"video"` | `mimeType` (`"image/jpeg"` \| `"image/png"`), `data` (base64) | Validates MIME, decodes base64, calls `SendRealtimeInput({Video: Blob})` |
 | `"text"` | `data` (UTF-8 string) | Optional rune cap (`MaxClientTextRunes`), calls `SendRealtimeInput({Text})` |
 | `"control"` | `action: "terminate"` | Arms `TerminateGate`, sends `GoodbyePrompt`, starts `GoodbyeBackstop` timer |
-| `"tool_result"` / `"tool_response"` | `id`, `name`, `result` / `response`, optional `image` (PNG/JPEG data URL), `execMs` | Injects `{Video: Blob}` when `SeeVisualResults: true`, then calls `SendToolResponse` |
+| `"tool_result"` / `"tool_response"` | `id`, `name`, `result` / `response`, optional `image` (PNG/JPEG data URL), `execMs` | Requires an active `ToolRunner` with `AllowPageRelay: true` and a matching in-flight pending page call (unsolicited/duplicate frames are dropped); injects `{Video: Blob}` when `SeeVisualResults: true`, then calls `SendToolResponse` |
 | `"ping"` | — | Replies `{"type": "pong"}` |
 
 ---
