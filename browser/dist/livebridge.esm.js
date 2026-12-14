@@ -1209,5 +1209,5 @@ function q(e) {
 	}
 }
 // ts/index.ts
-var J = "0.2.0";
+var J = "0.2.1";
 export { t as AVATAR_LANDSCAPE, e as AVATAR_PORTRAIT, o as CHIME_PRESETS, c as ChimeSynth, g as Fmp4Player, k as LiveSession, x as LiveSocketClient, M as PREBUILT_VOICES, j as PRESET_AVATARS, N as PRESET_AVATAR_VOICES, E as PcmMic, D as PcmPlayer, v as TranscriptAssembler, J as VERSION, O as VisionCapture, B as WebmcpCallEvent, z as WebmcpToolError, K as WebmcpToolHost, H as annotationsFor, U as asObject, b as base64ToArrayBuffer, V as canonicalJSON, T as computeInt16Rms, S as createPcmCaptureContext, I as defaultVoiceForAvatar, y as describeCloseEvent, C as int16ArrayToLittleEndianBytes, F as isPrebuiltVoice, P as isPresetAvatar, R as nativeModelContext, s as normalizeChimePreset, _ as parseToolCallItem, n as pickAvatarTarget, r as prepareAvatarImage, L as presetAvatarImageUrl, i as resizeAndCropImage, a as resizeToMaxDimension, w as uint8ArrayToBase64 };

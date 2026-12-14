@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-13
+
 ### Added
 
 - **Dec 2026 W3C WebMCP CG Draft Parity (`ts/webmcp-host.ts`, `browser/dist/livebridge.esm.js`):**
@@ -118,6 +120,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.2.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.2.1
+[0.2.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.2.0
+[0.1.5]: https://github.com/ghchinoy/livebridge/releases/tag/v0.1.5
 [0.1.4]: https://github.com/ghchinoy/livebridge/releases/tag/v0.1.4
 [0.1.3]: https://github.com/ghchinoy/livebridge/releases/tag/v0.1.3
 [0.1.2]: https://github.com/ghchinoy/livebridge/releases/tag/v0.1.2
