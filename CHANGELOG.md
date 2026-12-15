@@ -8,10 +8,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Gemini 4 Live (`v1beta`) `ThinkingConfig` & Thought Stream (`config.go`, `switchboard.go`, `ts/live-socket.ts`, `ts/live-session.ts`, `docs/wire-protocol.md`, `docs/developers-guide.md`):**
+  - Added `SessionSpec.{ThinkingBudget, ThinkingLevel, IncludeThoughts}`, `ClientOverridePolicy.AllowThinking`, `IsDeepThinking`, and pre-dial validation in `BuildConnectConfig` (mutual exclusion of `ThinkingBudget` and `ThinkingLevel`, non-negative budget, case-insensitive `MINIMAL`/`LOW`/`MEDIUM`/`HIGH` normalization).
+  - Emits `part.Thought == true` parts as dedicated `"thought"` frames, surfaced in TypeScript via `ThinkingLevel`, `LiveSocketClientOptions.onThought`, and `LiveSession` `onThought` / `thought` events.
+- **Async `NON_BLOCKING` Tools, `Scheduling`, & `WillContinue` (`tools.go`, `switchboard.go`, `ts/webmcp-host.ts`, `ts/live-socket.ts`, `ts/live-session.ts`):**
+  - Added `FuncSpec`, `ToolResponseMeta`, `ToolFuncWithMeta`, `FuncRegistry.{RegisterSpec, RegisterWithMeta, ExecuteWithMeta}`, `PageTool.Behavior`, `PageCallOptions`, and `ToolRunner.CompletePageCallWithOptions`.
+  - Added `FunctionBehavior`, `PageToolSpec`, `FunctionResponseScheduling`, `InteractionStatus`, `SendToolResultOptions`, `WebmcpToolDefinition.behavior`, and `WebmcpToolExecutionOutput.{scheduling, willContinue}`, plus `"interaction_status"` and `"generation_complete"` frames on `LiveSocketClient` and `LiveSession`.
+- **Session Resumption & `GoAway` Lifecycle (`config.go`, `switchboard.go`, `ts/live-socket.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`, `ts/lit/controllers.ts`):**
+  - Added `SessionSpec.{SessionResumption, ResumptionHandle, ResumptionTransparent}` and `ClientOverridePolicy.AllowSessionResumption` (active on Gemini Developer API `v1beta`).
+  - Added `"session_resumption_update"` and `"go_away"` frames, `SessionResumptionUpdate`, `LiveSession.{resumptionHandle, resumable, onSessionResumptionUpdate, onGoAway}`, and corresponding Lit controller properties.
+- **Mid-Session `context_update` (`switchboard.go`, `ts/live-socket.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`, `ts/lit/controllers.ts`):**
+  - Added `ContextUpdatePayload`, `LiveSocketClient.sendContextUpdate`, and `LiveSession.updateContext` / `LiveSessionController.updateContext` sending `"context_update"` frames (`systemInstruction`, `tools`) to `Bridge.SendContextUpdate`, gated by `ClientOverridePolicy.AllowSystemInstruction` and `AllowPageTools` + `PageToolPolicy` while preserving server tools and Google Search.
 - **Per-Turn Audio Telemetry, Mid-Session MIME Drift Guard, & Thought-Part Filtering (`switchboard.go`, `handler.go`):**
   - `Bridge` now tracks upstream `ModeAudio` `InlineData.MIMEType` across chunks, logging a `WARN` and re-emitting `media_config`/`audio_config` if the PCM rate/MIME ever shifts mid-session.
   - Added `slog.LevelDebug` per-turn audio telemetry (`chunks`, `bytes`, `mimeType`, `sampleRate`, `approxMs`, `interrupted`) on `TurnComplete` and `Interrupted`, and added `voice` to structured session logs in `NewFixedHandler` and `NewDynamicHandler`.
   - Filtered `part.Thought == true` parts in `Bridge.handleServerContent` so Gemini 4 Live reasoning text never leaks into spoken transcript frames.
+
+### Fixed
+
+- **Deep-Thinking `FunctionResponse.Scheduling` Guard (`config.go`, `tools.go`, `switchboard.go`):**
+  - Added `ToolRunnerConfig.OmitScheduling` (enabled automatically when `IsDeepThinking(spec)` is true) so `FunctionResponse.Scheduling` is omitted when deep thinking is active on `gemini-4-live`.
+- **Thought Isolation in `TranscriptAssembler` (`ts/live-socket.ts`, `ts/live-session.ts`):**
+  - Isolated `"thought"` frames from `TranscriptAssembler` so model reasoning never mixes into assistant spoken/text transcript turns.
 
 ## [0.2.2] - 2026-12-13
 
