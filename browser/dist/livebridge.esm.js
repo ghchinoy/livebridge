@@ -423,7 +423,7 @@ function b(e) {
 }
 var x = class {
 	constructor() {
-		this.status = "Idle", this.isTerminating = !1, this.sessionMode = "", this.sessionModel = "", this.sessionLocation = "", this.transcriptAssembler = new v(), this.ws = null, this.options = null, this.terminateTimeoutId = null, this.hasNotifiedDisconnect = !1, this.limitReached = !1, this.hadErrorEvent = !1, this.upstreamReady = !1;
+		this.status = "Idle", this.isTerminating = !1, this.sessionMode = "", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.transcriptAssembler = new v(), this.ws = null, this.options = null, this.terminateTimeoutId = null, this.hasNotifiedDisconnect = !1, this.limitReached = !1, this.hadErrorEvent = !1, this.upstreamReady = !1;
 	}
 	get isConnected() {
 		return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
@@ -432,7 +432,7 @@ var x = class {
 		return this.transcriptAssembler.entries;
 	}
 	connect(e) {
-		this.cleanup(), this.options = e, this.status = "Connecting...", this.transcriptAssembler.reset(), this.isTerminating = !1, this.sessionMode = "", this.sessionModel = "", this.sessionLocation = "", this.hasNotifiedDisconnect = !1, this.limitReached = !1, this.hadErrorEvent = !1, this.upstreamReady = e.gateRealtimeMediaOnReady === !1, this.options.onStateChange?.();
+		this.cleanup(), this.options = e, this.status = "Connecting...", this.transcriptAssembler.reset(), this.isTerminating = !1, this.sessionMode = "", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.hasNotifiedDisconnect = !1, this.limitReached = !1, this.hadErrorEvent = !1, this.upstreamReady = e.gateRealtimeMediaOnReady === !1, this.options.onStateChange?.();
 		let t = e.url ?? this.resolveEndpointUrl(e.endpoint), n = new WebSocket(t);
 		n.binaryType = "arraybuffer", this.ws = n, n.onopen = () => {
 			this.ws === n && (this.status = "Connected", this.options?.onStateChange?.(), e.initialPayload !== void 0 && n.send(JSON.stringify(e.initialPayload)));
@@ -490,8 +490,17 @@ var x = class {
 			name: t,
 			result: n,
 			...r?.imageDataUrl ? { image: r.imageDataUrl } : {},
-			...r?.execMs === void 0 ? {} : { execMs: r.execMs }
+			...r?.execMs === void 0 ? {} : { execMs: r.execMs },
+			...r?.scheduling === void 0 ? {} : { scheduling: r.scheduling },
+			...r?.willContinue === void 0 ? {} : { willContinue: r.willContinue }
 		});
+	}
+	sendContextUpdate(e) {
+		return !this.ws || this.ws.readyState !== WebSocket.OPEN || e.systemInstruction === void 0 && e.tools === void 0 ? !1 : (this.sendPayload({
+			type: "context_update",
+			...e.systemInstruction === void 0 ? {} : { systemInstruction: e.systemInstruction },
+			...e.tools === void 0 ? {} : { tools: e.tools }
+		}), !0);
 	}
 	terminate() {
 		if (this.isTerminating) return;
@@ -534,7 +543,24 @@ var x = class {
 		else if (t === "tool_call_cancellation" && Array.isArray(e.ids)) {
 			let t = e.ids.filter((e) => typeof e == "string");
 			this.transcriptAssembler.cancelToolCalls(t), this.options?.onToolCallCancellation?.(t, e), this.options?.onStateChange?.();
-		} else t === "interrupted" ? (this.options?.onInterrupted?.(), this.transcriptAssembler.markInterrupted() && this.options?.onStateChange?.()) : t === "turn_complete" ? (this.transcriptAssembler.sealActiveTurns() && this.options?.onStateChange?.(), this.options?.onTurnComplete?.()) : t === "proactive_alert" ? this.options?.onProactiveAlert?.(e) : t === "status" && (e.error === "session_limit_reached" || e.message === "session_limit_reached") ? (this.limitReached = !0, this.status = "10m Session Limit Reached", this.options?.onWarning?.("10-minute session limit reached."), this.options?.onStateChange?.()) : this.options?.onCustomMessage?.(e);
+		} else if (t === "interrupted") this.options?.onInterrupted?.(), this.transcriptAssembler.markInterrupted() && this.options?.onStateChange?.();
+		else if (t === "turn_complete") this.transcriptAssembler.sealActiveTurns() && this.options?.onStateChange?.(), this.options?.onTurnComplete?.();
+		else if (t === "thought") {
+			let t = typeof e.text == "string" ? e.text : "";
+			this.options?.onThought?.(t);
+		} else if (t === "interaction_status" && typeof e.status == "string") this.interactionStatus = e.status, this.options?.onInteractionStatus?.(e.status), this.options?.onStateChange?.();
+		else if (t === "generation_complete") this.options?.onGenerationComplete?.();
+		else if (t === "session_resumption_update") {
+			let t = {
+				resumable: e.resumable === !0,
+				...typeof e.newHandle == "string" && e.newHandle ? { newHandle: e.newHandle } : {},
+				...typeof e.lastConsumedClientMessageIndex == "number" ? { lastConsumedClientMessageIndex: e.lastConsumedClientMessageIndex } : {}
+			};
+			this.resumable = t.resumable, t.newHandle !== void 0 && (this.resumptionHandle = t.newHandle), this.options?.onSessionResumptionUpdate?.(t), this.options?.onStateChange?.();
+		} else if (t === "go_away") {
+			let t = typeof e.timeLeftMs == "number" && Number.isFinite(e.timeLeftMs) ? e.timeLeftMs : 0;
+			this.options?.onGoAway?.(t);
+		} else t === "proactive_alert" ? this.options?.onProactiveAlert?.(e) : t === "status" && (e.error === "session_limit_reached" || e.message === "session_limit_reached") ? (this.limitReached = !0, this.status = "10m Session Limit Reached", this.options?.onWarning?.("10-minute session limit reached."), this.options?.onStateChange?.()) : this.options?.onCustomMessage?.(e);
 	}
 	notifyDisconnect() {
 		this.hasNotifiedDisconnect || (this.hasNotifiedDisconnect = !0, this.options?.onDisconnected?.());
@@ -832,6 +858,15 @@ var k = class {
 	get sessionLocation() {
 		return this.socket.sessionLocation;
 	}
+	get interactionStatus() {
+		return this.socket.interactionStatus;
+	}
+	get resumptionHandle() {
+		return this.socket.resumptionHandle;
+	}
+	get resumable() {
+		return this.socket.resumable;
+	}
 	get isRecording() {
 		return this.mic.isRecording;
 	}
@@ -849,19 +884,24 @@ var k = class {
 	}
 	async connect(e = {}) {
 		this.abortInFlightTools(), e.mode && (this.mode = e.mode), this.onFirstVideoChunkCb = e.onFirstVideoChunk, e.videoElement !== void 0 && this.attachVideoElement(e.videoElement), this.mode === "audio" && this.pcmPlayer.init(24e3);
-		let t = e.initialPayload;
+		let t = {};
+		e.thinkingBudget !== void 0 && (t.thinkingBudget = e.thinkingBudget), e.thinkingLevel !== void 0 && (t.thinkingLevel = e.thinkingLevel), e.includeThoughts !== void 0 && (t.includeThoughts = e.includeThoughts), e.sessionResumption !== void 0 && (t.sessionResumption = e.sessionResumption), e.resumptionHandle !== void 0 && (t.resumptionHandle = e.resumptionHandle), e.resumptionTransparent !== void 0 && (t.resumptionTransparent = e.resumptionTransparent);
+		let n = e.initialPayload || Object.keys(t).length > 0 ? {
+			...e.initialPayload ?? {},
+			...t
+		} : void 0;
 		if (e.advertisePageTools && this.toolHost) {
-			let n = await this.toolHost.list();
-			t = {
-				...e.initialPayload ?? {},
-				tools: n
+			let e = await this.toolHost.list();
+			n = {
+				...n ?? {},
+				tools: e
 			};
 		}
-		let n = this.mode === "avatar" ? "/ws" : "/ws/live";
+		let r = this.mode === "avatar" ? "/ws" : "/ws/live";
 		this.socket.connect({
 			url: e.url,
-			endpoint: e.endpoint ?? n,
-			initialPayload: t,
+			endpoint: e.endpoint ?? r,
+			initialPayload: n,
 			terminateTimeoutMs: e.terminateTimeoutMs,
 			onMediaConfig: (e) => {
 				if (e.mimeType === "video/mp4") this.mode = "avatar", typeof e.codecs == "string" && this.fmp4Player.setCodec(e.codecs);
@@ -886,6 +926,21 @@ var k = class {
 			},
 			onTurnComplete: () => {
 				this.mode === "avatar" && this.fmp4Player.notifyTurnComplete(), e.onTurnComplete?.();
+			},
+			onThought: (t) => {
+				e.onThought?.(t), this.dispatchEvent(new CustomEvent("thought", { detail: t }));
+			},
+			onInteractionStatus: (t) => {
+				e.onInteractionStatus?.(t), this.dispatchEvent(new CustomEvent("interactionstatus", { detail: t }));
+			},
+			onGenerationComplete: () => {
+				e.onGenerationComplete?.(), this.dispatchEvent(new Event("generationcomplete"));
+			},
+			onSessionResumptionUpdate: (t) => {
+				e.onSessionResumptionUpdate?.(t), this.dispatchEvent(new CustomEvent("sessionresumptionupdate", { detail: t }));
+			},
+			onGoAway: (t) => {
+				e.onGoAway?.(t), this.dispatchEvent(new CustomEvent("goaway", { detail: t }));
 			},
 			onProactiveAlert: (t) => {
 				if (this.mode === "audio" && (this.pcmPlayer.init(24e3), this.pcmPlayer.context)) {
@@ -939,6 +994,9 @@ var k = class {
 	sendPayload(e) {
 		this.socket.sendPayload(e);
 	}
+	updateContext(e) {
+		return this.socket.sendContextUpdate(e);
+	}
 	terminate() {
 		this.socket.terminate();
 	}
@@ -954,7 +1012,9 @@ var k = class {
 		let a = performance.now(), o = await this.toolHost.callWithOutput(n, r, i.signal, "live");
 		i.signal.aborted || (!t || this.inFlightPageTools.delete(t)) && this.socket.sendToolResult(t, n, o.result, {
 			imageDataUrl: o.imageDataUrl,
-			execMs: Math.round(performance.now() - a)
+			execMs: Math.round(performance.now() - a),
+			...o.scheduling === void 0 ? {} : { scheduling: o.scheduling },
+			...o.willContinue === void 0 ? {} : { willContinue: o.willContinue }
 		});
 	}
 	abortInFlightTools() {
@@ -1050,7 +1110,7 @@ var Y = class extends EventTarget {
 			firstError: "",
 			dropped: [],
 			conflicts: []
-		}, this.defs = /* @__PURE__ */ new Map(), this.registrations = /* @__PURE__ */ new Map(), this.pendingOwn = /* @__PURE__ */ new Map(), this.inFlight = /* @__PURE__ */ new Map(), this.lastImageByTool = /* @__PURE__ */ new Map(), this.mc = t, this.mode = t ? "webmcp" : "fallback", this.makeContext = e, t?.addEventListener("toolchange", () => this.dispatchEvent(new Event("change")));
+		}, this.defs = /* @__PURE__ */ new Map(), this.registrations = /* @__PURE__ */ new Map(), this.pendingOwn = /* @__PURE__ */ new Map(), this.inFlight = /* @__PURE__ */ new Map(), this.lastOutputMetaByTool = /* @__PURE__ */ new Map(), this.mc = t, this.mode = t ? "webmcp" : "fallback", this.makeContext = e, t?.addEventListener("toolchange", () => this.dispatchEvent(new Event("change")));
 	}
 	waitForToolsUntil(e) {
 		try {
@@ -1073,7 +1133,11 @@ var Y = class extends EventTarget {
 					annotations: G(t),
 					execute: async (e, n) => {
 						let r = await this.run(t, e == null ? {} : K(e) ?? e, n?.signal ?? new AbortController().signal, this.pendingOwn.get(t.name)?.shift()?.caller ?? "external");
-						return r.imageDataUrl && this.lastImageByTool.set(t.name, r.imageDataUrl), r.result;
+						return (r.imageDataUrl !== void 0 || r.scheduling !== void 0 || r.willContinue !== void 0) && this.lastOutputMetaByTool.set(t.name, {
+							...r.imageDataUrl === void 0 ? {} : { imageDataUrl: r.imageDataUrl },
+							...r.scheduling === void 0 ? {} : { scheduling: r.scheduling },
+							...r.willContinue === void 0 ? {} : { willContinue: r.willContinue }
+						}), r.result;
 					}
 				}, {
 					signal: e.signal,
@@ -1119,14 +1183,20 @@ var Y = class extends EventTarget {
 					}
 					t.inputSchema = n;
 				}
-				this.isOurs(e, t.inputSchema) ? n.push(t) : this.diagnostics.dropped.push(`${e.name}: not registered by this app${this.defs.has(e.name) ? " (description or schema differs)" : ""}`);
+				if (!this.isOurs(e, t.inputSchema)) {
+					this.diagnostics.dropped.push(`${e.name}: not registered by this app${this.defs.has(e.name) ? " (description or schema differs)" : ""}`);
+					continue;
+				}
+				let r = this.defs.get(e.name);
+				r?.behavior !== void 0 && (t.behavior = r.behavior), n.push(t);
 			}
 			return n;
 		}
 		return [...this.defs.values()].map((e) => ({
 			name: e.name,
 			description: e.description,
-			inputSchema: e.inputSchema
+			inputSchema: e.inputSchema,
+			...e.behavior === void 0 ? {} : { behavior: e.behavior }
 		})).sort((e, t) => e.name.localeCompare(t.name));
 	}
 	async call(e, t, n, r = "app") {
@@ -1140,13 +1210,13 @@ var Y = class extends EventTarget {
 				if (!a) return { result: { error: `Tool ${e} is not available right now.` } };
 				let o = a.inputSchema === void 0 || a.inputSchema === null || a.inputSchema === "" ? void 0 : K(a.inputSchema) ?? void 0;
 				if (!this.isOurs(a, o)) return { result: { error: `Tool ${e} on this page was not registered by this app; refusing to run it.` } };
-				this.lastImageByTool.delete(e);
+				this.lastOutputMetaByTool.delete(e);
 				let s = this.pendingOwn.get(e) ?? [];
 				s.push(i), this.pendingOwn.set(e, s);
-				let c = await this.executeViaModelContext(a, t, n), l = this.lastImageByTool.get(e);
-				return this.lastImageByTool.delete(e), {
+				let c = await this.executeViaModelContext(a, t, n), l = this.lastOutputMetaByTool.get(e);
+				return this.lastOutputMetaByTool.delete(e), {
 					result: X(c),
-					imageDataUrl: l
+					...l
 				};
 			}
 			let a = this.defs.get(e);
@@ -1193,11 +1263,11 @@ var Y = class extends EventTarget {
 	}
 	async runSingle(e, t, n, r) {
 		this.running.add(e.name), this.dispatchEvent(new Event("running")), r === "external" && this.externalCalls++;
-		let i = performance.now(), a, o;
+		let i = performance.now(), a, o, s, c;
 		try {
 			if (typeof t != "object" || !t || Array.isArray(t)) throw new H("Arguments must be a JSON object.");
 			let r = await e.execute(t, this.makeContext(n));
-			n.aborted ? a = { error: "cancelled" } : (a = r.result, o = r.imageDataUrl);
+			n.aborted ? a = { error: "cancelled" } : (a = r.result, o = r.imageDataUrl, s = r.scheduling, c = r.willContinue);
 		} catch (t) {
 			n.aborted ? a = { error: "cancelled" } : t instanceof H ? a = { error: t.message } : (console.error(`tool ${e.name}`, t), a = { error: `Internal error in ${e.name}: ${t.message}` });
 		} finally {
@@ -1205,7 +1275,9 @@ var Y = class extends EventTarget {
 		}
 		return this.dispatchEvent(new U(r, e.name, t, a, Math.round(performance.now() - i), o)), {
 			result: a,
-			imageDataUrl: o
+			imageDataUrl: o,
+			...s === void 0 ? {} : { scheduling: s },
+			...c === void 0 ? {} : { willContinue: c }
 		};
 	}
 };
