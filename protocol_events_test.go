@@ -665,9 +665,9 @@ func TestBridge_ContextUpdatePermissionsAndToolPreservation(t *testing.T) {
 		if rejFrame["type"] != "tools_rejected" {
 			t.Fatalf("expected tools_rejected frame, got %+v", rejFrame)
 		}
-		rejectedList, _ := rejFrame["rejected"].([]any)
+		rejectedList, _ := rejFrame["tools"].([]any)
 		if len(rejectedList) != 1 || !strings.Contains(rejectedList[0].(string), "evil_tool") {
-			t.Errorf("tools_rejected.rejected = %+v, want [evil_tool: ...]", rejFrame["rejected"])
+			t.Errorf("tools_rejected.tools = %+v, want [evil_tool: ...]", rejFrame["tools"])
 		}
 
 		select {
@@ -810,6 +810,61 @@ func TestBridge_ContextUpdatePermissionsAndToolPreservation(t *testing.T) {
 
 		if got := fake.updates(); len(got) != 0 {
 			t.Errorf("FixedHandler forwarded %d context_updates, want 0", len(got))
+		}
+	})
+
+	t.Run("dynamic_handler_denies_tool_update_when_enable_tool_calling_false", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		fake := newFakeContextUpdateSession()
+		handler := NewDynamicHandler(DynamicHandlerConfig{
+			Connector: &stubConnector{session: fake},
+			Defaults: SessionSpec{
+				Mode:              ModeAudio,
+				Model:             "gemini-4-live",
+				EnableToolCalling: Bool(false),
+			},
+			AllowedModels:  []string{"gemini-4-live"},
+			AllowPageTools: true,
+			Bridge:         BridgeConfig{Logger: logger},
+		})
+		srv := httptest.NewServer(handler)
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		if err := conn.WriteJSON(map[string]any{"liveModel": "gemini-4-live"}); err != nil {
+			t.Fatalf("WriteJSON(setup) failed: %v", err)
+		}
+		if info := readJSONFrame(t, conn); info["type"] != "session_info" {
+			t.Fatalf("first frame = %+v, want session_info", info)
+		}
+		if err := conn.WriteJSON(map[string]any{
+			"type": "context_update",
+			"tools": []map[string]any{
+				{"name": "page_tool", "description": "blocked because EnableToolCalling=false"},
+			},
+		}); err != nil {
+			t.Fatalf("WriteJSON(context_update) failed: %v", err)
+		}
+		if err := conn.WriteJSON(map[string]string{"type": "ping"}); err != nil {
+			t.Fatalf("WriteJSON(ping) failed: %v", err)
+		}
+		if pong := readJSONFrame(t, conn); pong["type"] != "pong" {
+			t.Fatalf("expected pong, got %+v", pong)
+		}
+		_ = conn.Close()
+
+		if got := fake.updates(); len(got) != 0 {
+			t.Errorf("DynamicHandler(EnableToolCalling=false) forwarded %d context_updates, want 0", len(got))
+		}
+		if !strings.Contains(logBuf.String(), "ignoring disallowed client context_update tools") {
+			t.Errorf("logs missing disallowed tools warning:\n%s", logBuf.String())
 		}
 	})
 }

@@ -816,8 +816,8 @@ func (b *Bridge) handleContextUpdate(msg ClientMessage) {
 			pageDecls, rejected := DeclarationsFromPageTools(*msg.Tools, b.cfg.PageToolPolicy)
 			if len(rejected) > 0 {
 				b.WriteJSON(map[string]any{
-					"type":     "tools_rejected",
-					"rejected": rejected,
+					"type":  "tools_rejected",
+					"tools": rejected,
 				})
 			}
 			var decls []*genai.FunctionDeclaration
