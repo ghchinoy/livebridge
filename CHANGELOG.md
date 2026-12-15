@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Session Resumption & `GoAway` Lifecycle (`config.go`, `switchboard.go`, `ts/live-socket.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`, `ts/lit/controllers.ts`):**
   - Added `SessionSpec.{SessionResumption, ResumptionHandle, ResumptionTransparent}` and `ClientOverridePolicy.AllowSessionResumption` (active on Gemini Developer API `v1beta`).
   - Added `"session_resumption_update"` and `"go_away"` frames, `SessionResumptionUpdate`, `LiveSession.{resumptionHandle, resumable, onSessionResumptionUpdate, onGoAway}`, and corresponding Lit controller properties.
-- **Mid-Session `context_update` (`switchboard.go`, `ts/live-socket.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`, `ts/lit/controllers.ts`):**
+- **Mid-Session `context_update` (`switchboard.go`, `handler.go`, `ts/live-socket.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`, `ts/lit/controllers.ts`):**
   - Added `ContextUpdatePayload`, `LiveSocketClient.sendContextUpdate`, and `LiveSession.updateContext` / `LiveSessionController.updateContext` sending `"context_update"` frames (`systemInstruction`, `tools`) to `Bridge.SendContextUpdate`, gated by `ClientOverridePolicy.AllowSystemInstruction` and `AllowPageTools` + `PageToolPolicy` while preserving server tools and Google Search.
 - **Per-Turn Audio Telemetry, Mid-Session MIME Drift Guard, & Thought-Part Filtering (`switchboard.go`, `handler.go`):**
   - `Bridge` now tracks upstream `ModeAudio` `InlineData.MIMEType` across chunks, logging a `WARN` and re-emitting `media_config`/`audio_config` if the PCM rate/MIME ever shifts mid-session.
@@ -26,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **Deep-Thinking `FunctionResponse.Scheduling` Guard (`config.go`, `tools.go`, `switchboard.go`):**
+- **Deep-Thinking `FunctionResponse.Scheduling` Guard (`config.go`, `tools.go`, `handler.go`):**
   - Added `ToolRunnerConfig.OmitScheduling` (enabled automatically when `IsDeepThinking(spec)` is true) so `FunctionResponse.Scheduling` is omitted when deep thinking is active on `gemini-4-live`.
 - **Thought Isolation in `TranscriptAssembler` (`ts/live-socket.ts`, `ts/live-session.ts`):**
   - Isolated `"thought"` frames from `TranscriptAssembler` so model reasoning never mixes into assistant spoken/text transcript turns.

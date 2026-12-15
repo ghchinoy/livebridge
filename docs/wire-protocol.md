@@ -91,7 +91,7 @@ Additional Gemini 4 Live (`v1beta`) `SessionSpec` fields:
 | `"text"` | `data` (UTF-8 string) | Optional rune cap (`MaxClientTextRunes`), calls `SendRealtimeInput({Text})` |
 | `"control"` | `action: "terminate"` | Arms `TerminateGate`, sends `GoodbyePrompt`, starts `GoodbyeBackstop` timer |
 | `"tool_result"` / `"tool_response"` | `id`, `name`, `result` / `response`, optional `image` (PNG/JPEG data URL), `execMs`, `scheduling` (`"WHEN_IDLE"` \| `"INTERRUPT"` \| `"SILENT"`), `willContinue` (`bool`) | Requires an active `ToolRunner` with `AllowPageRelay: true` and a matching in-flight pending page call (unsolicited/duplicate frames are dropped); injects `{Video: Blob}` when `SeeVisualResults: true`, then calls `SendToolResponse`. `scheduling` is automatically omitted when deep thinking (`IsDeepThinking`) is active on `gemini-4-live`; `willContinue: true` keeps the pending call active for streaming tool responses. |
-| `"context_update"` | optional `systemInstruction` (`string`), optional `tools` (`PageTool[]`) | Mid-session `SendRealtimeInput` / tool-declaration update enforced by `ClientOverridePolicy.AllowSystemInstruction` and `AllowPageTools` + `PageToolPolicy`, preserving server-registered tools and Google Search. |
+| `"context_update"` | optional `systemInstruction` (`string`), optional `tools` (`PageTool[]`) | Mid-session `Bridge.SendContextUpdate` (`ContextUpdateSession.SendContextUpdate(genai.LiveClientContextUpdate)`) update enforced by `ClientOverridePolicy.AllowSystemInstruction` and `AllowPageTools` + `PageToolPolicy`, preserving server-registered tools and Google Search (explicit `tools: []` clears browser page tools; omitted `tools` leaves existing tools unchanged). |
 | `"ping"` | — | Replies `{"type": "pong"}` |
 
 ---
