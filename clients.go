@@ -51,6 +51,14 @@ type Connector interface {
 	Connect(ctx context.Context, model, location string, config *genai.LiveConnectConfig) (Session, error)
 }
 
+// BackendReporter is an optional interface implemented by Connectors (including
+// *ClientPool) so handlers can populate SessionSpec.Backend for backend-specific
+// connect-config guardrails (such as omitting TurnCoverage values rejected on
+// Vertex AI v1beta1).
+type BackendReporter interface {
+	Backend() genai.Backend
+}
+
 // ClientPoolOptions configures a ClientPool for either Google Cloud (Vertex AI)
 // or the Gemini Developer API (API key).
 type ClientPoolOptions struct {

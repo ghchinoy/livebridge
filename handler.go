@@ -101,6 +101,12 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 		if logger == nil {
 			logger = slog.Default()
 		}
+		if spec.Backend == genai.BackendUnspecified {
+			if br, ok := cfg.Connector.(BackendReporter); ok {
+				spec.Backend = br.Backend()
+			}
+		}
+
 		logger = logger.With("mode", spec.Mode, "model", spec.Model, "location", spec.Location)
 
 		liveCfg, err := BuildConnectConfig(spec)
@@ -253,6 +259,12 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 				logger.Warn("transforming session config", "err", err)
 				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, sanitizeCloseReason(err.Error(), "Invalid session config"))
 				return
+			}
+		}
+
+		if spec.Backend == genai.BackendUnspecified {
+			if br, ok := cfg.Connector.(BackendReporter); ok {
+				spec.Backend = br.Backend()
 			}
 		}
 

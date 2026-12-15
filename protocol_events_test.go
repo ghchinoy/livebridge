@@ -934,3 +934,74 @@ func TestBridge_ContextUpdateUnsupportedSessionFailsGracefully(t *testing.T) {
 		t.Errorf("upstream session not closed after unsupported context_update failure")
 	}
 }
+
+func TestBridge_AudioStreamEndForwardedAndSkippedDuringTerminate(t *testing.T) {
+	fake := newFakeLiveSession()
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		b := NewBridge(r.Context(), NewSafeConn(c), fake, BridgeConfig{
+			Mode: ModeAudio,
+		})
+		defer b.Shutdown(0, "")
+		b.Run()
+		close(done)
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial() failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// 1. Active session forwards {"type": "audio_stream_end"} -> AudioStreamEnd: true.
+	if err := conn.WriteJSON(map[string]string{"type": "audio_stream_end"}); err != nil {
+		t.Fatalf("WriteJSON(audio_stream_end) failed: %v", err)
+	}
+	if err := conn.WriteJSON(map[string]string{"type": "ping"}); err != nil {
+		t.Fatalf("WriteJSON(ping) failed: %v", err)
+	}
+	if pong := readJSONFrame(t, conn); pong["type"] != "pong" {
+		t.Fatalf("expected pong, got %+v", pong)
+	}
+
+	countAudioStreamEnd := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		n := 0
+		for _, rt := range fake.realtime {
+			if rt.AudioStreamEnd {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countAudioStreamEnd(); got != 1 {
+		t.Fatalf("AudioStreamEnd upstream count before terminate = %d, want 1", got)
+	}
+
+	// 2. After control:terminate arms TerminateGate, audio_stream_end is ignored.
+	if err := conn.WriteJSON(map[string]string{"type": "control", "action": "terminate"}); err != nil {
+		t.Fatalf("WriteJSON(terminate) failed: %v", err)
+	}
+	if err := conn.WriteJSON(map[string]string{"type": "audio_stream_end"}); err != nil {
+		t.Fatalf("WriteJSON(audio_stream_end during terminate) failed: %v", err)
+	}
+	if err := conn.WriteJSON(map[string]string{"type": "ping"}); err != nil {
+		t.Fatalf("WriteJSON(ping 2) failed: %v", err)
+	}
+	if pong := readJSONFrame(t, conn); pong["type"] != "pong" {
+		t.Fatalf("expected second pong, got %+v", pong)
+	}
+	if got := countAudioStreamEnd(); got != 1 {
+		t.Errorf("AudioStreamEnd upstream count after terminate = %d, want 1 (skipped during terminate)", got)
+	}
+
+	_ = conn.Close()
+	<-done
+}

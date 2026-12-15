@@ -143,6 +143,22 @@ export interface PcmMicCallbacks {
   onStateChange?: (recording: boolean) => void;
   onError?: (err: unknown) => void;
   onRmsLevel?: (rms: number) => void;
+  /**
+   * Called once when an actively streaming microphone stops or transitions to
+   * soft-muted so callers can flush server-side VAD via `audio_stream_end`.
+   * Not called when `stop({ emitAudioStreamEnd: false })` is used during
+   * session termination or teardown.
+   */
+  onAudioStreamEnd?: () => void;
+}
+
+export interface PcmMicStopOptions {
+  /**
+   * When true (default), invokes `onAudioStreamEnd` if the microphone was
+   * actively streaming (recording and not soft-muted). Pass `false` during
+   * terminate/teardown to avoid flushing VAD on disconnect.
+   */
+  emitAudioStreamEnd?: boolean;
 }
 
 /**
@@ -165,10 +181,17 @@ export class PcmMic {
 
   /**
    * Soft-mutes outbound PCM chunks without releasing the hardware microphone
-   * stream (used when gating mic input during assistant speech).
+   * stream (used when gating mic input during assistant speech). Fires
+   * `onAudioStreamEnd` once when transitioning an actively recording mic from
+   * unmuted to muted so server-side VAD flushes immediately.
    */
   setSoftMuted(muted: boolean): void {
+    const wasStreaming = this.isRecording && !this.isSoftMuted;
     this.isSoftMuted = muted;
+    if (muted && wasStreaming) {
+      this.callbacks.onRmsLevel?.(0);
+      this.callbacks.onAudioStreamEnd?.();
+    }
   }
 
   async toggle(onBase64PcmChunk: (base64: string) => void): Promise<void> {
@@ -198,7 +221,7 @@ export class PcmMic {
         const ctx = await createPcmCaptureContext();
         if (token !== this.startToken) {
           ctx.close().catch(() => {});
-          this.stop();
+          this.stop({ emitAudioStreamEnd: false });
           return;
         }
         this.audioContext = ctx;
@@ -207,7 +230,7 @@ export class PcmMic {
       if (this.audioContext.state === 'suspended') {
         await this.audioContext.resume();
         if (token !== this.startToken || !this.audioContext) {
-          this.stop();
+          this.stop({ emitAudioStreamEnd: false });
           return;
         }
       }
@@ -236,12 +259,13 @@ export class PcmMic {
       this.isRecording = true;
       this.callbacks.onStateChange?.(true);
     } catch (err) {
-      this.stop();
+      this.stop({ emitAudioStreamEnd: false });
       this.callbacks.onError?.(err);
     }
   }
 
-  stop(): void {
+  stop(options?: PcmMicStopOptions): void {
+    const wasStreaming = this.isRecording && !this.isSoftMuted;
     this.startToken++;
     if (this.audioWorkletNode) {
       this.audioWorkletNode.port.onmessage = null;
@@ -259,6 +283,9 @@ export class PcmMic {
     if (this.isRecording) {
       this.isRecording = false;
       this.callbacks.onStateChange?.(false);
+    }
+    if (wasStreaming && options?.emitAudioStreamEnd !== false) {
+      this.callbacks.onAudioStreamEnd?.();
     }
   }
 }

@@ -766,6 +766,13 @@ func (b *Bridge) handleClientMessage(msg ClientMessage) {
 		})
 	case "audio":
 		b.forwardAudio(msg)
+	case "audio_stream_end":
+		if b.gate.IsTerminating() {
+			return
+		}
+		b.Forward("audio stream end", func() error {
+			return b.SendRealtime(genai.LiveSendRealtimeInputParameters{AudioStreamEnd: true})
+		})
 	case "video":
 		b.forwardVideoFrame(msg)
 	case "tool_response", "tool_result":

@@ -18,8 +18,10 @@ import {
   LiveSocketClient,
   type ContextUpdatePayload,
   type InteractionStatus,
+  type MediaResolution,
   type SessionResumptionUpdate,
   type ThinkingLevel,
+  type TurnCoverage,
 } from './live-socket.js';
 import { PcmMic } from './pcm-mic.js';
 import { PcmPlayer } from './pcm-player.js';
@@ -64,6 +66,8 @@ export interface LiveSessionConnectOptions {
   sessionResumption?: boolean;
   resumptionHandle?: string;
   resumptionTransparent?: boolean;
+  turnCoverage?: TurnCoverage;
+  mediaResolution?: MediaResolution;
   onProactiveAlert?: (alert: Record<string, unknown>) => void;
   onToolCall?: (msg: Record<string, unknown>) => void;
   onCustomMessage?: (msg: Record<string, unknown>) => void;
@@ -125,6 +129,11 @@ export class LiveSession extends EventTarget {
       },
       onError: (err) => {
         this.initOpts.onError?.('mic', err);
+      },
+      onAudioStreamEnd: () => {
+        if (this.socket.isConnected && !this.socket.isTerminating) {
+          this.socket.sendAudioStreamEnd();
+        }
       },
     });
 
@@ -243,6 +252,12 @@ export class LiveSession extends EventTarget {
     if (options.resumptionTransparent !== undefined) {
       setupFields.resumptionTransparent = options.resumptionTransparent;
     }
+    if (options.turnCoverage !== undefined) {
+      setupFields.turnCoverage = options.turnCoverage;
+    }
+    if (options.mediaResolution !== undefined) {
+      setupFields.mediaResolution = options.mediaResolution;
+    }
 
     let initialPayload: Record<string, unknown> | undefined =
       options.initialPayload || Object.keys(setupFields).length > 0
@@ -357,7 +372,7 @@ export class LiveSession extends EventTarget {
       },
       onCustomMessage: options.onCustomMessage,
       onBeforeTerminate: () => {
-        this.mic.stop();
+        this.mic.stop({ emitAudioStreamEnd: false });
         this.vision.stopAll();
         this.abortInFlightTools();
       },
@@ -379,7 +394,7 @@ export class LiveSession extends EventTarget {
         this.emitChange();
       },
       onDisconnected: () => {
-        this.mic.stop();
+        this.mic.stop({ emitAudioStreamEnd: false });
         this.vision.stopAll();
         this.abortInFlightTools();
         this.pcmPlayer.destroy();
@@ -449,6 +464,10 @@ export class LiveSession extends EventTarget {
 
   updateContext(update: ContextUpdatePayload): boolean {
     return this.socket.sendContextUpdate(update);
+  }
+
+  sendAudioStreamEnd(): boolean {
+    return this.socket.sendAudioStreamEnd();
   }
 
   terminate(): void {

@@ -17,15 +17,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   LiveSession,
   LiveSocketClient,
+  PcmMic,
   WebmcpToolHost,
   type ContextUpdatePayload,
   type FunctionBehavior,
   type FunctionResponseScheduling,
   type InteractionStatus,
+  type MediaResolution,
   type ModelContextLike,
   type PageToolSpec,
   type SessionResumptionUpdate,
   type ThinkingLevel,
+  type TurnCoverage,
   type WebmcpRegisteredTool,
 } from '../index.js';
 import { LiveSessionController, LiveSocketController } from '../lit/index.js';
@@ -530,5 +533,76 @@ describe('Gemini 4 Live & WebMCP protocol extensions', () => {
     });
 
     el.remove();
+  });
+
+  it('merges turnCoverage and mediaResolution into setup payload and wires hybrid VAD audio_stream_end', async () => {
+    installMockWebSocket();
+
+    const session = new LiveSession({ mode: 'audio', chimePreset: 'off' });
+    const turnCoverage: TurnCoverage = 'TURN_INCLUDES_ALL_INPUT';
+    const mediaResolution: MediaResolution = 'MEDIA_RESOLUTION_HIGH';
+
+    await session.connect({
+      url: 'ws://localhost/ws/live',
+      autoStartMic: false,
+      turnCoverage,
+      mediaResolution,
+    });
+
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    expect(JSON.parse(ws.sent[0])).toEqual({
+      turnCoverage: 'TURN_INCLUDES_ALL_INPUT',
+      mediaResolution: 'MEDIA_RESOLUTION_HIGH',
+    });
+
+    // sendAudioStreamEnd gates on upstreamReady before first server frame.
+    expect(session.sendAudioStreamEnd()).toBe(false);
+    expect(ws.sent.length).toBe(1);
+
+    ws.emitJson({
+      type: 'session_info',
+      mode: 'audio',
+      model: 'gemini-4-live',
+    });
+
+    // Simulate actively recording mic -> soft-mute flushes once; subsequent stop does not double-fire.
+    session.mic.isRecording = true;
+    session.mic.setSoftMuted(true);
+    expect(ws.sent.length).toBe(2);
+    expect(JSON.parse(ws.sent[1])).toEqual({ type: 'audio_stream_end' });
+
+    session.mic.stop();
+    expect(ws.sent.length).toBe(2);
+
+    // Unmuted recording stop flushes once.
+    session.mic.isSoftMuted = false;
+    session.mic.isRecording = true;
+    session.stopMic();
+    expect(ws.sent.length).toBe(3);
+    expect(JSON.parse(ws.sent[2])).toEqual({ type: 'audio_stream_end' });
+
+    // Terminate skips audio_stream_end even if mic is actively recording.
+    session.mic.isRecording = true;
+    session.terminate();
+    const sentAfterTerminate = ws.sent.slice(3).map((s) => JSON.parse(s));
+    expect(sentAfterTerminate).toEqual([
+      { type: 'control', action: 'terminate' },
+    ]);
+    expect(session.sendAudioStreamEnd()).toBe(false);
+
+    // Standalone PcmMic stop({ emitAudioStreamEnd: false }) suppresses callback.
+    let endCount = 0;
+    const standaloneMic = new PcmMic({
+      onAudioStreamEnd: () => {
+        endCount++;
+      },
+    });
+    standaloneMic.isRecording = true;
+    standaloneMic.stop({ emitAudioStreamEnd: false });
+    expect(endCount).toBe(0);
+    standaloneMic.isRecording = true;
+    standaloneMic.stop();
+    expect(endCount).toBe(1);
   });
 });

@@ -85,6 +85,10 @@ export class LiveSocketController implements ReactiveController {
   updateContext(update: ContextUpdatePayload): boolean {
     return this.client.sendContextUpdate(update);
   }
+
+  sendAudioStreamEnd(): boolean {
+    return this.client.sendAudioStreamEnd();
+  }
 }
 
 export class PcmMicController implements ReactiveController {
@@ -110,7 +114,7 @@ export class PcmMicController implements ReactiveController {
   hostConnected(): void {}
 
   hostDisconnected(): void {
-    this.mic.stop();
+    this.mic.stop({ emitAudioStreamEnd: false });
   }
 }
 

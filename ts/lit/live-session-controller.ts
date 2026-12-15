@@ -142,6 +142,10 @@ export class LiveSessionController implements ReactiveController {
     return this.session.updateContext(update);
   }
 
+  sendAudioStreamEnd(): boolean {
+    return this.session.sendAudioStreamEnd();
+  }
+
   terminate(): void {
     this.session.terminate();
   }

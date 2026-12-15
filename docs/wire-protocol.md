@@ -44,7 +44,7 @@ Specification for the WebSocket wire protocol shared between **`github.com/ghchi
 
 When connecting to an endpoint backed by `NewDynamicHandler`, the client sends one JSON `SessionSpec` object on `WebSocket.onopen` (handled automatically via `LiveSession.connect({ initialPayload, advertisePageTools })`).
 
-By default, `DynamicHandlerConfig.ClientOverridePolicy` denies all policy-sensitive overrides on top of server `Defaults`—only `liveModel` / `liveLocation` (validated via `AllowedModels` / `AllowedLocations`) and `tools` (when `AllowPageTools: true`, filtered by `PageToolPolicy`) are honored unless the server explicitly opts in to specific override groups (`AllowMode`, `AllowAvatar`, `AllowVoiceAndLanguage`, `AllowSystemInstruction`, `AllowGroundingContext`, `AllowWelcomeMessage`, `AllowGoogleSearch`, `AllowToolCalling`, `AllowSamplingAndLimits`, `AllowVAD`, `AllowProactiveAudio`, `AllowThinking`, `AllowSessionResumption`). Disallowed overrides are logged as structured warnings and ignored, or rejected pre-dial with WebSocket `1007` when `ClientOverridePolicy.RejectDisallowed` is enabled:
+By default, `DynamicHandlerConfig.ClientOverridePolicy` denies all policy-sensitive overrides on top of server `Defaults`—only `liveModel` / `liveLocation` (validated via `AllowedModels` / `AllowedLocations`) and `tools` (when `AllowPageTools: true`, filtered by `PageToolPolicy`) are honored unless the server explicitly opts in to specific override groups (`AllowMode`, `AllowAvatar`, `AllowVoiceAndLanguage`, `AllowSystemInstruction`, `AllowGroundingContext`, `AllowWelcomeMessage`, `AllowGoogleSearch`, `AllowToolCalling`, `AllowSamplingAndLimits`, `AllowVAD`, `AllowMediaResolution`, `AllowProactiveAudio`, `AllowThinking`, `AllowSessionResumption`). Disallowed overrides are logged as structured warnings and ignored, or rejected pre-dial with WebSocket `1007` when `ClientOverridePolicy.RejectDisallowed` is enabled:
 
 ```json
 {
@@ -81,12 +81,15 @@ Additional Gemini 4 Live (`v1beta`) `SessionSpec` fields:
 | `resumptionHandle` | `string` | `AllowSessionResumption`. Resumes a prior session from a previously issued `newHandle`. |
 | `resumptionTransparent` | `bool` | `AllowSessionResumption`. Requests `lastConsumedClientMessageIndex` in resumption updates. |
 | `tools[i].behavior` | `"BLOCKING"` \| `"NON_BLOCKING"` | `AllowPageTools` + `PageToolPolicy`. Controls whether a browser WebMCP tool runs synchronously or asynchronously (`NON_BLOCKING`). |
+| `turnCoverage` | `"TURN_INCLUDES_ONLY_ACTIVITY"` \| `"TURN_INCLUDES_ALL_INPUT"` \| `"TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO"` | `AllowVAD`. Controls which realtime inputs join the user's turn. `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO` is supported on Gemini API `v1beta` only and automatically omitted with a warning on Vertex AI `v1beta1` / `ModeAvatar`. |
+| `mediaResolution` | `"MEDIA_RESOLUTION_LOW"` \| `"MEDIA_RESOLUTION_MEDIUM"` \| `"MEDIA_RESOLUTION_HIGH"` (or `"LOW"`/`"MEDIUM"`/`"HIGH"`) | `AllowMediaResolution`. Opt-in token-sampling cost knob for input frames (omitted by default; `HIGH` adds ~274 image tokens/frame). |
 
 ### Runtime Frames (`livebridge.ClientMessage`)
 
 | `type` | Fields | Switchboard Action |
 | :--- | :--- | :--- |
 | `"audio"` | `mimeType` (`"audio/pcm;rate=16000"`), `data` (base64 Int16 LE) | Validates MIME, decodes base64, calls `SendRealtimeInput({Audio: Blob})` |
+| `"audio_stream_end"` | — | Calls `SendRealtimeInput({AudioStreamEnd: true})` to flush server-side VAD immediately on mic mute/stop (skipped once `TerminateGate` is armed) |
 | `"video"` | `mimeType` (`"image/jpeg"` \| `"image/png"`), `data` (base64) | Validates MIME, decodes base64, calls `SendRealtimeInput({Video: Blob})` |
 | `"text"` | `data` (UTF-8 string) | Optional rune cap (`MaxClientTextRunes`), calls `SendRealtimeInput({Text})` |
 | `"control"` | `action: "terminate"` | Arms `TerminateGate`, sends `GoodbyePrompt`, starts `GoodbyeBackstop` timer |

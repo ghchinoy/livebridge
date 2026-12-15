@@ -71,6 +71,22 @@ var (
 		string(genai.ActivityHandlingNoInterruption):            true,
 	}
 
+	// ValidTurnCoverage enumerates accepted RealtimeInputConfig.TurnCoverage values.
+	// Note that TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO is supported on the
+	// Gemini Developer API (v1beta) only and rejected (1007) by Vertex AI v1beta1.
+	ValidTurnCoverage = map[string]bool{
+		string(genai.TurnCoverageTurnIncludesOnlyActivity):             true,
+		string(genai.TurnCoverageTurnIncludesAllInput):                 true,
+		string(genai.TurnCoverageTurnIncludesAudioActivityAndAllVideo): true,
+	}
+
+	// ValidMediaResolution enumerates accepted LiveConnectConfig.MediaResolution values.
+	ValidMediaResolution = map[string]bool{
+		string(genai.MediaResolutionLow):    true,
+		string(genai.MediaResolutionMedium): true,
+		string(genai.MediaResolutionHigh):   true,
+	}
+
 	presetNamePattern   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 	languageCodePattern = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$`)
 	errNotDataURL       = errors.New(`expected a "data:<mime>;base64,<data>" URL`)

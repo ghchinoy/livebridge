@@ -1258,3 +1258,243 @@ func TestNewDynamicHandler_ThinkingValidationAndResumptionPlumbing(t *testing.T)
 		}
 	})
 }
+
+type backendFakeConnector struct {
+	backend genai.Backend
+	session Session
+	mu      sync.Mutex
+	lastCfg *genai.LiveConnectConfig
+}
+
+func (c *backendFakeConnector) Backend() genai.Backend {
+	return c.backend
+}
+
+func (c *backendFakeConnector) Connect(_ context.Context, _, _ string, cfg *genai.LiveConnectConfig) (Session, error) {
+	c.mu.Lock()
+	c.lastCfg = cfg
+	c.mu.Unlock()
+	return c.session, nil
+}
+
+func TestBuildConnectConfig_TurnCoverageAndMediaResolution(t *testing.T) {
+	tests := []struct {
+		name      string
+		spec      SessionSpec
+		wantTC    genai.TurnCoverage
+		wantMR    genai.MediaResolution
+		wantNilRT bool
+	}{
+		{
+			name:      "omitted_by_default",
+			spec:      SessionSpec{Mode: ModeAudio},
+			wantTC:    "",
+			wantMR:    "",
+			wantNilRT: true,
+		},
+		{
+			name: "turn_includes_all_input_on_vertex",
+			spec: SessionSpec{
+				Mode:         ModeAudio,
+				Backend:      genai.BackendVertexAI,
+				TurnCoverage: "TURN_INCLUDES_ALL_INPUT",
+			},
+			wantTC: genai.TurnCoverageTurnIncludesAllInput,
+		},
+		{
+			name: "turn_includes_only_activity_case_insensitive",
+			spec: SessionSpec{
+				Mode:         ModeAudio,
+				TurnCoverage: " turn_includes_only_activity ",
+			},
+			wantTC: genai.TurnCoverageTurnIncludesOnlyActivity,
+		},
+		{
+			name: "audio_activity_and_all_video_allowed_on_gemini_api",
+			spec: SessionSpec{
+				Mode:         ModeAudio,
+				Backend:      genai.BackendGeminiAPI,
+				TurnCoverage: "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO",
+			},
+			wantTC: genai.TurnCoverageTurnIncludesAudioActivityAndAllVideo,
+		},
+		{
+			name: "audio_activity_and_all_video_omitted_on_vertex",
+			spec: SessionSpec{
+				Mode:         ModeAudio,
+				Backend:      genai.BackendVertexAI,
+				TurnCoverage: "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO",
+			},
+			wantTC:    "",
+			wantNilRT: true,
+		},
+		{
+			name: "audio_activity_and_all_video_omitted_in_avatar_mode",
+			spec: SessionSpec{
+				Mode:         ModeAvatar,
+				AvatarData:   "Kira",
+				TurnCoverage: "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO",
+			},
+			wantTC:    "",
+			wantNilRT: true,
+		},
+		{
+			name: "unknown_turn_coverage_omitted",
+			spec: SessionSpec{
+				Mode:         ModeAudio,
+				TurnCoverage: "TURN_BOGUS",
+			},
+			wantTC:    "",
+			wantNilRT: true,
+		},
+		{
+			name: "media_resolution_full_enum_high",
+			spec: SessionSpec{
+				Mode:            ModeAudio,
+				MediaResolution: "MEDIA_RESOLUTION_HIGH",
+			},
+			wantMR:    genai.MediaResolutionHigh,
+			wantNilRT: true,
+		},
+		{
+			name: "media_resolution_shorthand_low_medium_high",
+			spec: SessionSpec{
+				Mode:            ModeAudio,
+				MediaResolution: " medium ",
+			},
+			wantMR:    genai.MediaResolutionMedium,
+			wantNilRT: true,
+		},
+		{
+			name: "unknown_media_resolution_omitted",
+			spec: SessionSpec{
+				Mode:            ModeAudio,
+				MediaResolution: "ULTRA_8K",
+			},
+			wantMR:    "",
+			wantNilRT: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := BuildConnectConfig(tc.spec)
+			if err != nil {
+				t.Fatalf("BuildConnectConfig() unexpected err: %v", err)
+			}
+			if cfg.MediaResolution != tc.wantMR {
+				t.Errorf("MediaResolution = %q, want %q", cfg.MediaResolution, tc.wantMR)
+			}
+			if tc.wantNilRT {
+				if cfg.RealtimeInputConfig != nil {
+					t.Errorf("RealtimeInputConfig = %+v, want nil", cfg.RealtimeInputConfig)
+				}
+				return
+			}
+			if cfg.RealtimeInputConfig == nil {
+				t.Fatalf("RealtimeInputConfig = nil, want TurnCoverage=%q", tc.wantTC)
+			}
+			if cfg.RealtimeInputConfig.TurnCoverage != tc.wantTC {
+				t.Errorf("TurnCoverage = %q, want %q", cfg.RealtimeInputConfig.TurnCoverage, tc.wantTC)
+			}
+		})
+	}
+}
+
+func TestMergeSessionSpecWithPolicy_TurnCoverageAndMediaResolution(t *testing.T) {
+	base := SessionSpec{Mode: ModeAudio}
+	client := SessionSpec{
+		TurnCoverage:    "TURN_INCLUDES_ALL_INPUT",
+		MediaResolution: "MEDIA_RESOLUTION_HIGH",
+	}
+
+	// Default policy rejects both.
+	spec, rejected := MergeSessionSpecWithPolicy(base, client, nil, nil, ClientOverridePolicy{})
+	if spec.TurnCoverage != "" || spec.MediaResolution != "" {
+		t.Errorf("default policy mutated spec: TurnCoverage=%q MediaResolution=%q", spec.TurnCoverage, spec.MediaResolution)
+	}
+	wantRejected := []string{"turnCoverage", "mediaResolution"}
+	if diff := cmp.Diff(wantRejected, rejected); diff != "" {
+		t.Errorf("default policy rejected mismatch (-want +got):\n%s", diff)
+	}
+
+	// AllowVAD permits turnCoverage only; AllowMediaResolution permits mediaResolution only.
+	spec, rejected = MergeSessionSpecWithPolicy(base, client, nil, nil, ClientOverridePolicy{AllowVAD: true})
+	if spec.TurnCoverage != "TURN_INCLUDES_ALL_INPUT" || spec.MediaResolution != "" {
+		t.Errorf("AllowVAD spec = (TurnCoverage=%q, MediaResolution=%q), want (TURN_INCLUDES_ALL_INPUT, \"\")", spec.TurnCoverage, spec.MediaResolution)
+	}
+	if diff := cmp.Diff([]string{"mediaResolution"}, rejected); diff != "" {
+		t.Errorf("AllowVAD rejected mismatch (-want +got):\n%s", diff)
+	}
+
+	spec, rejected = MergeSessionSpecWithPolicy(base, client, nil, nil, ClientOverridePolicy{
+		AllowVAD:             true,
+		AllowMediaResolution: true,
+	})
+	if spec.TurnCoverage != "TURN_INCLUDES_ALL_INPUT" || spec.MediaResolution != "MEDIA_RESOLUTION_HIGH" {
+		t.Errorf("opted-in spec = (TurnCoverage=%q, MediaResolution=%q)", spec.TurnCoverage, spec.MediaResolution)
+	}
+	if len(rejected) != 0 {
+		t.Errorf("opted-in rejected = %v, want empty", rejected)
+	}
+}
+
+func TestDynamicHandler_GatesTurnCoverageByConnectorBackend(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backend genai.Backend
+		wantTC  genai.TurnCoverage
+	}{
+		{
+			name:    "vertex_omits_audio_activity_and_all_video",
+			backend: genai.BackendVertexAI,
+			wantTC:  "",
+		},
+		{
+			name:    "gemini_api_preserves_audio_activity_and_all_video",
+			backend: genai.BackendGeminiAPI,
+			wantTC:  genai.TurnCoverageTurnIncludesAudioActivityAndAllVideo,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeLiveSession()
+			connSpy := &backendFakeConnector{backend: tc.backend, session: fake}
+			srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+				Connector: connSpy,
+				Defaults: SessionSpec{
+					Mode:         ModeAudio,
+					TurnCoverage: "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO",
+				},
+			}))
+			defer srv.Close()
+
+			ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("websocket.Dial() failed: %v", err)
+			}
+			defer func() { _ = ws.Close() }()
+			if err := ws.WriteJSON(map[string]any{}); err != nil {
+				t.Fatalf("ws.WriteJSON() failed: %v", err)
+			}
+			_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var info map[string]any
+			if err := ws.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+				t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+			}
+
+			connSpy.mu.Lock()
+			cfg := connSpy.lastCfg
+			connSpy.mu.Unlock()
+			if cfg == nil {
+				t.Fatal("Connector.Connect was not called")
+			}
+			var gotTC genai.TurnCoverage
+			if cfg.RealtimeInputConfig != nil {
+				gotTC = cfg.RealtimeInputConfig.TurnCoverage
+			}
+			if gotTC != tc.wantTC {
+				t.Errorf("Connect().RealtimeInputConfig.TurnCoverage = %q, want %q", gotTC, tc.wantTC)
+			}
+		})
+	}
+}

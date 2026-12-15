@@ -127,6 +127,11 @@ func (g *TerminateGate) RequestTerminate() {
 	g.terminating.Store(true)
 }
 
+// IsTerminating reports whether graceful termination has been requested.
+func (g *TerminateGate) IsTerminating() bool {
+	return g.terminating.Load()
+}
+
 // OnInterrupted records that the current model turn was interrupted.
 func (g *TerminateGate) OnInterrupted() {
 	g.pendingInterrupt.Store(true)

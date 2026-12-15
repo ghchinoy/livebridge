@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Turn Coverage, Media Resolution, & Hybrid VAD `audio_stream_end` (`config.go`, `validation.go`, `clients.go`, `conn.go`, `handler.go`, `switchboard.go`, `ts/pcm-mic.ts`, `ts/live-socket.ts`, `ts/live-session.ts`, `ts/lit/`):**
+  - Added `SessionSpec.{TurnCoverage, MediaResolution, Backend}`, `ValidTurnCoverage`, `ValidMediaResolution`, `ClientOverridePolicy.AllowMediaResolution` (and `AllowVAD` gating `TurnCoverage`), `ClientPool.Backend()`, and optional `BackendReporter` so `BuildConnectConfig` automatically omits `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO` on Vertex AI `v1beta1` / `ModeAvatar` (preventing `1007` rejections) while preserving it on Gemini Developer API `v1beta`.
+  - Added client `{"type": "audio_stream_end"}` → `SendRealtimeInput({AudioStreamEnd: true})` (skipped once `TerminateGate.IsTerminating()` is armed), `PcmMicCallbacks.onAudioStreamEnd` / `PcmMicStopOptions`, `LiveSocketClient.sendAudioStreamEnd`, and `LiveSession` / Lit controller wiring that flushes server VAD on mic mute/stop while skipping terminate/teardown.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

@@ -73,6 +73,20 @@ type SessionSpec struct {
 	StartOfSpeechSensitivity string `json:"startOfSpeechSensitivity,omitempty"`
 	EndOfSpeechSensitivity   string `json:"endOfSpeechSensitivity,omitempty"`
 	ActivityHandling         string `json:"activityHandling,omitempty"`
+	// TurnCoverage controls which realtime input is included in the user's turn
+	// (TURN_INCLUDES_ONLY_ACTIVITY, TURN_INCLUDES_ALL_INPUT, or
+	// TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO on Gemini API v1beta only).
+	TurnCoverage string `json:"turnCoverage,omitempty"`
+	// MediaResolution sets the token sampling resolution for input image/video
+	// frames (MEDIA_RESOLUTION_LOW, MEDIA_RESOLUTION_MEDIUM, or
+	// MEDIA_RESOLUTION_HIGH; shorthand LOW/MEDIUM/HIGH also accepted). Kept
+	// omitted by default because HIGH adds ~274 image tokens/frame.
+	MediaResolution string `json:"mediaResolution,omitempty"`
+	// Backend optionally records the upstream genai.Backend (populated
+	// automatically by NewFixedHandler/NewDynamicHandler when Connector
+	// implements BackendReporter) so BuildConnectConfig can guard backend-gated
+	// fields such as TurnCoverage=TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO.
+	Backend genai.Backend `json:"-"`
 
 	Temperature     *float32 `json:"temperature,omitempty"`
 	TopP            *float32 `json:"topP,omitempty"`
@@ -159,8 +173,12 @@ type ClientOverridePolicy struct {
 	// VideoBitrateBps, and AudioBitrateBps.
 	AllowSamplingAndLimits bool
 	// AllowVAD permits the client to override SilenceDurationMs, PrefixPaddingMs,
-	// StartOfSpeechSensitivity, EndOfSpeechSensitivity, and ActivityHandling.
+	// StartOfSpeechSensitivity, EndOfSpeechSensitivity, ActivityHandling, and
+	// TurnCoverage.
 	AllowVAD bool
+	// AllowMediaResolution permits the client to override MediaResolution
+	// (opt-in cost knob: MEDIA_RESOLUTION_HIGH adds ~274 image tokens/frame).
+	AllowMediaResolution bool
 	// AllowProactiveAudio permits the client to toggle ProactiveAudio.
 	AllowProactiveAudio bool
 	// AllowThinking permits the client to override ThinkingBudget,
@@ -341,6 +359,20 @@ func MergeSessionSpecWithPolicy(base, client SessionSpec, allowedModels, allowed
 			out.ActivityHandling = client.ActivityHandling
 		} else if client.ActivityHandling != out.ActivityHandling {
 			rejected = append(rejected, "activityHandling")
+		}
+	}
+	if strings.TrimSpace(client.TurnCoverage) != "" {
+		if policy.AllowVAD {
+			out.TurnCoverage = strings.TrimSpace(client.TurnCoverage)
+		} else if !strings.EqualFold(strings.TrimSpace(client.TurnCoverage), strings.TrimSpace(out.TurnCoverage)) {
+			rejected = append(rejected, "turnCoverage")
+		}
+	}
+	if strings.TrimSpace(client.MediaResolution) != "" {
+		if policy.AllowMediaResolution {
+			out.MediaResolution = strings.TrimSpace(client.MediaResolution)
+		} else if !strings.EqualFold(strings.TrimSpace(client.MediaResolution), strings.TrimSpace(out.MediaResolution)) {
+			rejected = append(rejected, "mediaResolution")
 		}
 	}
 
@@ -550,6 +582,7 @@ func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
 			LanguageCodes: []string{languageCode},
 		},
 		Tools:                    buildToolsConfig(spec),
+		MediaResolution:          resolveMediaResolution(spec.MediaResolution),
 		ContextWindowCompression: buildCompressionConfig(spec),
 		RealtimeInputConfig:      buildRealtimeInputConfig(spec),
 	}
@@ -817,13 +850,55 @@ func buildRealtimeInputConfig(spec SessionSpec) *genai.RealtimeInputConfig {
 	}
 
 	activityHandling := resolveActivityHandling(spec.ActivityHandling)
-	if detection == nil && activityHandling == "" {
+	turnCoverage := resolveTurnCoverage(spec)
+	if detection == nil && activityHandling == "" && turnCoverage == "" {
 		return nil
 	}
 	return &genai.RealtimeInputConfig{
 		AutomaticActivityDetection: detection,
 		ActivityHandling:           activityHandling,
+		TurnCoverage:               turnCoverage,
 	}
+}
+
+func resolveTurnCoverage(spec SessionSpec) genai.TurnCoverage {
+	normalized := strings.ToUpper(strings.TrimSpace(spec.TurnCoverage))
+	if normalized == "" {
+		return ""
+	}
+	if !ValidTurnCoverage[normalized] {
+		slog.Warn("ignoring unknown turnCoverage", "value", TruncateRunes(spec.TurnCoverage, MaxLoggedValueRunes))
+		return ""
+	}
+	tc := genai.TurnCoverage(normalized)
+	if tc == genai.TurnCoverageTurnIncludesAudioActivityAndAllVideo {
+		if spec.Backend == genai.BackendVertexAI || (spec.Backend == genai.BackendUnspecified && spec.Mode == ModeAvatar) {
+			slog.Warn("ignoring turnCoverage=TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO: unsupported on Vertex AI v1beta1 (requires Gemini Developer API v1beta)",
+				"model", spec.Model, "backend", spec.Backend)
+			return ""
+		}
+	}
+	return tc
+}
+
+func resolveMediaResolution(raw string) genai.MediaResolution {
+	normalized := strings.ToUpper(strings.TrimSpace(raw))
+	if normalized == "" {
+		return ""
+	}
+	switch normalized {
+	case "LOW":
+		normalized = string(genai.MediaResolutionLow)
+	case "MEDIUM":
+		normalized = string(genai.MediaResolutionMedium)
+	case "HIGH":
+		normalized = string(genai.MediaResolutionHigh)
+	}
+	if ValidMediaResolution[normalized] {
+		return genai.MediaResolution(normalized)
+	}
+	slog.Warn("ignoring unknown mediaResolution", "value", TruncateRunes(raw, MaxLoggedValueRunes))
+	return ""
 }
 
 func resolveStartSensitivity(raw string) genai.StartSensitivity {

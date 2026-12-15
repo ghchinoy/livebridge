@@ -21,6 +21,12 @@ import type { PageToolSpec } from './webmcp-host.js';
 export type ThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
 export type FunctionResponseScheduling = 'WHEN_IDLE' | 'INTERRUPT' | 'SILENT';
 export type InteractionStatus = 'IN_PROGRESS' | 'IDLE' | string;
+export type TurnCoverage =
+  | 'TURN_INCLUDES_ONLY_ACTIVITY'
+  | 'TURN_INCLUDES_ALL_INPUT'
+  | 'TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO';
+export type MediaResolution =
+  'MEDIA_RESOLUTION_LOW' | 'MEDIA_RESOLUTION_MEDIUM' | 'MEDIA_RESOLUTION_HIGH';
 
 export interface SessionResumptionUpdate {
   newHandle?: string;
@@ -254,6 +260,19 @@ export class LiveSocketClient {
       mimeType: 'audio/pcm;rate=16000',
       data: base64Data,
     });
+  }
+
+  /**
+   * Signals that the realtime microphone audio stream has paused or stopped so
+   * server-side VAD flushes the current turn immediately without waiting out
+   * `silenceDurationMs`. No-ops before upstream setup or during termination.
+   */
+  sendAudioStreamEnd(): boolean {
+    if (!this.upstreamReady || this.isTerminating || !this.isConnected) {
+      return false;
+    }
+    this.sendPayload({ type: 'audio_stream_end' });
+    return true;
   }
 
   sendVideoFrame(base64Jpeg: string, mimeType = 'image/jpeg'): void {

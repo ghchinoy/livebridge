@@ -469,6 +469,9 @@ var x = class {
 			data: e
 		});
 	}
+	sendAudioStreamEnd() {
+		return !this.upstreamReady || this.isTerminating || !this.isConnected ? !1 : (this.sendPayload({ type: "audio_stream_end" }), !0);
+	}
 	sendVideoFrame(e, t = "image/jpeg") {
 		this.upstreamReady && this.sendPayload({
 			type: "video",
@@ -614,7 +617,8 @@ var k = class {
 		this.isRecording = !1, this.isSoftMuted = !1, this.audioContext = null, this.audioWorkletNode = null, this.mediaStream = null, this.startToken = 0, this.callbacks = e;
 	}
 	setSoftMuted(e) {
-		this.isSoftMuted = e;
+		let t = this.isRecording && !this.isSoftMuted;
+		this.isSoftMuted = e, e && t && (this.callbacks.onRmsLevel?.(0), this.callbacks.onAudioStreamEnd?.());
 	}
 	async toggle(e) {
 		this.isRecording ? this.stop() : await this.start(e);
@@ -633,13 +637,13 @@ var k = class {
 			if (this.mediaStream && this.mediaStream.getTracks().forEach((e) => e.stop()), this.mediaStream = n, !this.audioContext) {
 				let e = await S();
 				if (t !== this.startToken) {
-					e.close().catch(() => {}), this.stop();
+					e.close().catch(() => {}), this.stop({ emitAudioStreamEnd: !1 });
 					return;
 				}
 				this.audioContext = e;
 			}
 			if (this.audioContext.state === "suspended" && (await this.audioContext.resume(), t !== this.startToken || !this.audioContext)) {
-				this.stop();
+				this.stop({ emitAudioStreamEnd: !1 });
 				return;
 			}
 			let r = this.audioContext.createMediaStreamSource(this.mediaStream);
@@ -652,11 +656,12 @@ var k = class {
 				this.callbacks.onRmsLevel?.(O(n)), e(D(E(n)));
 			}, r.connect(this.audioWorkletNode), this.isRecording = !0, this.callbacks.onStateChange?.(!0);
 		} catch (e) {
-			this.stop(), this.callbacks.onError?.(e);
+			this.stop({ emitAudioStreamEnd: !1 }), this.callbacks.onError?.(e);
 		}
 	}
-	stop() {
-		this.startToken++, this.audioWorkletNode &&= (this.audioWorkletNode.port.onmessage = null, this.audioWorkletNode.disconnect(), null), this.mediaStream &&= (this.mediaStream.getTracks().forEach((e) => e.stop()), null), this.audioContext &&= (this.audioContext.close().catch(() => {}), null), this.isRecording && (this.isRecording = !1, this.callbacks.onStateChange?.(!1));
+	stop(e) {
+		let t = this.isRecording && !this.isSoftMuted;
+		this.startToken++, this.audioWorkletNode &&= (this.audioWorkletNode.port.onmessage = null, this.audioWorkletNode.disconnect(), null), this.mediaStream &&= (this.mediaStream.getTracks().forEach((e) => e.stop()), null), this.audioContext &&= (this.audioContext.close().catch(() => {}), null), this.isRecording && (this.isRecording = !1, this.callbacks.onStateChange?.(!1)), t && e?.emitAudioStreamEnd !== !1 && this.callbacks.onAudioStreamEnd?.();
 	}
 }, A = class {
 	constructor(e = {}) {
@@ -828,6 +833,9 @@ var k = class {
 			},
 			onError: (e) => {
 				this.initOpts.onError?.("mic", e);
+			},
+			onAudioStreamEnd: () => {
+				this.socket.isConnected && !this.socket.isTerminating && this.socket.sendAudioStreamEnd();
 			}
 		}), this.pcmPlayer = new A({
 			onStateChange: () => this.emitChange(),
@@ -885,7 +893,7 @@ var k = class {
 	async connect(e = {}) {
 		this.abortInFlightTools(), e.mode && (this.mode = e.mode), this.onFirstVideoChunkCb = e.onFirstVideoChunk, e.videoElement !== void 0 && this.attachVideoElement(e.videoElement), this.mode === "audio" && this.pcmPlayer.init(24e3);
 		let t = {};
-		e.thinkingBudget !== void 0 && (t.thinkingBudget = e.thinkingBudget), e.thinkingLevel !== void 0 && (t.thinkingLevel = e.thinkingLevel), e.includeThoughts !== void 0 && (t.includeThoughts = e.includeThoughts), e.sessionResumption !== void 0 && (t.sessionResumption = e.sessionResumption), e.resumptionHandle !== void 0 && (t.resumptionHandle = e.resumptionHandle), e.resumptionTransparent !== void 0 && (t.resumptionTransparent = e.resumptionTransparent);
+		e.thinkingBudget !== void 0 && (t.thinkingBudget = e.thinkingBudget), e.thinkingLevel !== void 0 && (t.thinkingLevel = e.thinkingLevel), e.includeThoughts !== void 0 && (t.includeThoughts = e.includeThoughts), e.sessionResumption !== void 0 && (t.sessionResumption = e.sessionResumption), e.resumptionHandle !== void 0 && (t.resumptionHandle = e.resumptionHandle), e.resumptionTransparent !== void 0 && (t.resumptionTransparent = e.resumptionTransparent), e.turnCoverage !== void 0 && (t.turnCoverage = e.turnCoverage), e.mediaResolution !== void 0 && (t.mediaResolution = e.mediaResolution);
 		let n = e.initialPayload || Object.keys(t).length > 0 ? {
 			...e.initialPayload ?? {},
 			...t
@@ -951,7 +959,7 @@ var k = class {
 			},
 			onCustomMessage: e.onCustomMessage,
 			onBeforeTerminate: () => {
-				this.mic.stop(), this.vision.stopAll(), this.abortInFlightTools();
+				this.mic.stop({ emitAudioStreamEnd: !1 }), this.vision.stopAll(), this.abortInFlightTools();
 			},
 			onWarning: (e) => {
 				this.lastWarning = e, this.initOpts.onWarning?.(e), this.dispatchEvent(new CustomEvent("warning", { detail: e })), this.emitChange();
@@ -960,7 +968,7 @@ var k = class {
 				(this.socket.sessionMode === "avatar" || this.socket.sessionMode === "audio") && (this.mode = this.socket.sessionMode), this.emitChange();
 			},
 			onDisconnected: () => {
-				this.mic.stop(), this.vision.stopAll(), this.abortInFlightTools(), this.pcmPlayer.destroy(), this.fmp4Player.destroy(), e.onDisconnected?.(), this.dispatchEvent(new Event("disconnect")), this.emitChange();
+				this.mic.stop({ emitAudioStreamEnd: !1 }), this.vision.stopAll(), this.abortInFlightTools(), this.pcmPlayer.destroy(), this.fmp4Player.destroy(), e.onDisconnected?.(), this.dispatchEvent(new Event("disconnect")), this.emitChange();
 			}
 		}), e.autoStartMic !== !1 && await this.startMic();
 	}
@@ -996,6 +1004,9 @@ var k = class {
 	}
 	updateContext(e) {
 		return this.socket.sendContextUpdate(e);
+	}
+	sendAudioStreamEnd() {
+		return this.socket.sendAudioStreamEnd();
 	}
 	terminate() {
 		this.socket.terminate();
