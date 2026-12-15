@@ -288,7 +288,7 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		toolRunner := buildDynamicToolRunner(cfg, r, spec)
 		bCfg := populateBridgeConfig(cfg.Bridge, spec, !cfg.DisableSessionInfo, toolRunner, logger)
 		bCfg.AllowClientSystemInstructionUpdate = cfg.ClientOverridePolicy.AllowSystemInstruction
-		bCfg.AllowClientToolUpdate = cfg.AllowPageTools
+		bCfg.AllowClientToolUpdate = cfg.AllowPageTools && (spec.EnableToolCalling == nil || *spec.EnableToolCalling)
 		bCfg.PageToolPolicy = cfg.PageToolPolicy
 		if cfg.AlertBus != nil && cfg.FormatAlert != nil {
 			alerts, unsub := cfg.AlertBus.Subscribe()
