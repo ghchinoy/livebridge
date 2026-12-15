@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### Added
+
+- **Same-Turn Multimodal `FunctionResponse.Parts` for `SeeVisualResults` (`tools.go`, `handler.go`, `docs/wire-protocol.md`, `docs/developers-guide.md`):**
+  - Added `VisualResultDelivery` (`VisualResultInlineParts` default, `VisualResultRealtimeVideo` legacy fallback) on `ToolRunnerConfig` and `DynamicHandlerConfig`, plus `ToolResponseMeta.Parts` and `PageCallOptions.Parts` (`[]*genai.FunctionResponsePart`).
+  - By default, `SeeVisualResults` now embeds decoded PNG/JPEG page-tool snapshots directly inside `FunctionResponse.Parts` via `genai.NewFunctionResponsePartFromBytes` for atomic same-turn visual grounding (verified across `gemini-4-live` `v1beta` and `gemini-3.8-live` `v1beta` / Vertex `v1beta1`); set `VisualResultDelivery: VisualResultRealtimeVideo` to retain the legacy `SendRealtimeInput({Video})` path.
 
 - **Gemini 4 Live (`v1beta`) `ThinkingConfig` & Thought Stream (`config.go`, `switchboard.go`, `ts/live-socket.ts`, `ts/live-session.ts`, `docs/wire-protocol.md`, `docs/developers-guide.md`):**
   - Added `SessionSpec.{ThinkingBudget, ThinkingLevel, IncludeThoughts}`, `ClientOverridePolicy.AllowThinking`, `IsDeepThinking`, and pre-dial validation in `BuildConnectConfig` (mutual exclusion of `ThinkingBudget` and `ThinkingLevel`, non-negative budget, case-insensitive `MINIMAL`/`LOW`/`MEDIUM`/`HIGH` normalization).
@@ -161,6 +167,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.3.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.3.0
 [0.2.2]: https://github.com/ghchinoy/livebridge/releases/tag/v0.2.2
 [0.2.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.2.0
