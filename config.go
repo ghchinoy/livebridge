@@ -15,6 +15,7 @@
 package livebridge
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -29,7 +30,7 @@ func Bool(v bool) *bool { return &v }
 // Float32 returns a pointer to v for populating optional SessionSpec sampling parameters.
 func Float32(v float32) *float32 { return &v }
 
-// Int32 returns a pointer to v for populating optional SessionSpec bitrates.
+// Int32 returns a pointer to v for populating optional SessionSpec integer parameters.
 func Int32(v int32) *int32 { return &v }
 
 // SessionSpec describes the desired Gemini Live session configuration. It can
@@ -83,6 +84,26 @@ type SessionSpec struct {
 	ProactiveAudio           *bool `json:"proactiveAudio,omitempty"`
 	ContextWindowCompression *bool `json:"contextWindowCompression,omitempty"`
 	CompressionTriggerTokens int64 `json:"compressionTriggerTokens,omitempty"`
+
+	// ThinkingBudget sets the thinking token budget (mutually exclusive with
+	// ThinkingLevel). Negative values are rejected pre-dial.
+	ThinkingBudget *int32 `json:"thinkingBudget,omitempty"`
+	// ThinkingLevel selects a discrete thinking effort ("MINIMAL", "LOW",
+	// "MEDIUM", or "HIGH", case-insensitive; mutually exclusive with
+	// ThinkingBudget).
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	// IncludeThoughts controls whether thought summaries are emitted by models
+	// that support thinking.
+	IncludeThoughts *bool `json:"includeThoughts,omitempty"`
+
+	// SessionResumption enables Gemini Live session resumption updates.
+	SessionResumption *bool `json:"sessionResumption,omitempty"`
+	// ResumptionHandle supplies a previously issued session resumption handle
+	// to restore session state on reconnect.
+	ResumptionHandle string `json:"resumptionHandle,omitempty"`
+	// ResumptionTransparent requests lastConsumedClientMessageIndex in
+	// session resumption updates for lossless reconnects.
+	ResumptionTransparent *bool `json:"resumptionTransparent,omitempty"`
 
 	// PageTools carries browser-advertised (e.g. WebMCP) tool definitions from
 	// the initial setup JSON frame.
@@ -142,6 +163,12 @@ type ClientOverridePolicy struct {
 	AllowVAD bool
 	// AllowProactiveAudio permits the client to toggle ProactiveAudio.
 	AllowProactiveAudio bool
+	// AllowThinking permits the client to override ThinkingBudget,
+	// ThinkingLevel, and IncludeThoughts.
+	AllowThinking bool
+	// AllowSessionResumption permits the client to override SessionResumption,
+	// ResumptionHandle, and ResumptionTransparent.
+	AllowSessionResumption bool
 	// RejectDisallowed, when true, causes NewDynamicHandler to close the
 	// WebSocket pre-dial with 1007 (CloseInvalidFramePayloadData) if the client
 	// attempts to override any disallowed field, instead of ignoring the field
@@ -382,17 +409,97 @@ func MergeSessionSpecWithPolicy(base, client SessionSpec, allowedModels, allowed
 		}
 	}
 
+	rejected = mergeThinkingOverrides(&out, client, policy.AllowThinking, rejected)
+	rejected = mergeSessionResumptionOverrides(&out, client, policy.AllowSessionResumption, rejected)
+
 	if len(client.PageTools) > 0 {
 		out.PageTools = client.PageTools
 	}
 	return out, rejected
 }
 
+func mergeThinkingOverrides(out *SessionSpec, client SessionSpec, allow bool, rejected []string) []string {
+	if client.ThinkingBudget != nil {
+		if allow {
+			budget := *client.ThinkingBudget
+			out.ThinkingBudget = &budget
+			if strings.TrimSpace(client.ThinkingLevel) == "" {
+				out.ThinkingLevel = ""
+			}
+		} else if out.ThinkingBudget == nil || *out.ThinkingBudget != *client.ThinkingBudget {
+			rejected = append(rejected, "thinkingBudget")
+		}
+	}
+	if strings.TrimSpace(client.ThinkingLevel) != "" {
+		if allow {
+			out.ThinkingLevel = client.ThinkingLevel
+			if client.ThinkingBudget == nil {
+				out.ThinkingBudget = nil
+			}
+		} else if !strings.EqualFold(strings.TrimSpace(client.ThinkingLevel), strings.TrimSpace(out.ThinkingLevel)) {
+			rejected = append(rejected, "thinkingLevel")
+		}
+	}
+	if client.IncludeThoughts != nil {
+		if allow {
+			include := *client.IncludeThoughts
+			out.IncludeThoughts = &include
+		} else if out.IncludeThoughts == nil || *out.IncludeThoughts != *client.IncludeThoughts {
+			rejected = append(rejected, "includeThoughts")
+		}
+	}
+	return rejected
+}
+
+func mergeSessionResumptionOverrides(out *SessionSpec, client SessionSpec, allow bool, rejected []string) []string {
+	if client.SessionResumption != nil {
+		if allow {
+			enabled := *client.SessionResumption
+			out.SessionResumption = &enabled
+		} else if out.SessionResumption == nil || *out.SessionResumption != *client.SessionResumption {
+			rejected = append(rejected, "sessionResumption")
+		}
+	}
+	if strings.TrimSpace(client.ResumptionHandle) != "" {
+		if allow {
+			out.ResumptionHandle = strings.TrimSpace(client.ResumptionHandle)
+		} else if strings.TrimSpace(client.ResumptionHandle) != strings.TrimSpace(out.ResumptionHandle) {
+			rejected = append(rejected, "resumptionHandle")
+		}
+	}
+	if client.ResumptionTransparent != nil {
+		if allow {
+			transparent := *client.ResumptionTransparent
+			out.ResumptionTransparent = &transparent
+		} else if out.ResumptionTransparent == nil || *out.ResumptionTransparent != *client.ResumptionTransparent {
+			rejected = append(rejected, "resumptionTransparent")
+		}
+	}
+	return rejected
+}
+
+// IsDeepThinking reports whether spec enables multi-step thinking above MINIMAL
+// (ThinkingLevel of LOW, MEDIUM, or HIGH, case-insensitive, or a positive
+// ThinkingBudget).
+func IsDeepThinking(spec SessionSpec) bool {
+	if spec.ThinkingBudget != nil && *spec.ThinkingBudget > 0 {
+		return true
+	}
+	switch strings.ToUpper(strings.TrimSpace(spec.ThinkingLevel)) {
+	case string(genai.ThinkingLevelLow), string(genai.ThinkingLevelMedium), string(genai.ThinkingLevelHigh):
+		return true
+	default:
+		return false
+	}
+}
+
 // BuildConnectConfig translates spec into a validated *genai.LiveConnectConfig
-// enforcing Gemini Live modality, avatar, voice, proactivity, VAD, and
-// context-compression invariants.
+// enforcing Gemini Live modality, avatar, voice, thinking, session-resumption,
+// proactivity, VAD, and context-compression invariants.
 //
-// Only an invalid or missing avatar in ModeAvatar returns a hard error;
+// Invalid or missing avatar settings in ModeAvatar and invalid ThinkingConfig
+// settings (mutually exclusive ThinkingBudget and ThinkingLevel, negative
+// ThinkingBudget, or unrecognized ThinkingLevel) return a hard error; other
 // malformed optional values (language code, voice, sampling ranges, VAD enums)
 // are logged and dropped so server defaults apply cleanly.
 func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
@@ -414,6 +521,11 @@ func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
 		modality = genai.ModalityVideo
 	}
 
+	thinkingCfg, err := buildThinkingConfig(spec)
+	if err != nil {
+		return nil, err
+	}
+
 	languageCode := resolveLanguageCode(spec.LanguageCode)
 	instruction := buildSystemInstruction(spec)
 	voiceCfg := buildVoiceConfig(spec)
@@ -428,6 +540,8 @@ func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
 			VoiceConfig:  voiceCfg,
 			LanguageCode: languageCode,
 		},
+		ThinkingConfig:    thinkingCfg,
+		SessionResumption: buildSessionResumptionConfig(spec),
 		InputAudioTranscription: &genai.AudioTranscriptionConfig{
 			LanguageCodes:     []string{languageCode},
 			AdaptationPhrases: cleanAdaptationPhrases(spec.AdaptationPhrases),
@@ -443,6 +557,61 @@ func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
 	applySamplingConfig(cfg, spec)
 	applyProactivityConfig(cfg, spec)
 	return cfg, nil
+}
+
+func buildThinkingConfig(spec SessionSpec) (*genai.ThinkingConfig, error) {
+	rawLevel := strings.TrimSpace(spec.ThinkingLevel)
+	if spec.ThinkingBudget != nil && rawLevel != "" {
+		return nil, errors.New("thinkingBudget and thinkingLevel are mutually exclusive")
+	}
+	if spec.ThinkingBudget != nil && *spec.ThinkingBudget < 0 {
+		return nil, fmt.Errorf("thinkingBudget must be >= 0 (got %d)", *spec.ThinkingBudget)
+	}
+
+	var level genai.ThinkingLevel
+	if rawLevel != "" {
+		switch strings.ToUpper(rawLevel) {
+		case string(genai.ThinkingLevelMinimal):
+			level = genai.ThinkingLevelMinimal
+		case string(genai.ThinkingLevelLow):
+			level = genai.ThinkingLevelLow
+		case string(genai.ThinkingLevelMedium):
+			level = genai.ThinkingLevelMedium
+		case string(genai.ThinkingLevelHigh):
+			level = genai.ThinkingLevelHigh
+		default:
+			return nil, fmt.Errorf("invalid thinkingLevel %q (want MINIMAL, LOW, MEDIUM, or HIGH)", TruncateRunes(rawLevel, MaxLoggedValueRunes))
+		}
+	}
+
+	if spec.ThinkingBudget == nil && level == "" && spec.IncludeThoughts == nil {
+		return nil, nil
+	}
+
+	cfg := &genai.ThinkingConfig{
+		ThinkingLevel: level,
+	}
+	if spec.ThinkingBudget != nil {
+		budget := *spec.ThinkingBudget
+		cfg.ThinkingBudget = &budget
+	}
+	if spec.IncludeThoughts != nil {
+		cfg.IncludeThoughts = *spec.IncludeThoughts
+	}
+	return cfg, nil
+}
+
+func buildSessionResumptionConfig(spec SessionSpec) *genai.SessionResumptionConfig {
+	enabled := spec.SessionResumption != nil && *spec.SessionResumption
+	handle := strings.TrimSpace(spec.ResumptionHandle)
+	transparent := spec.ResumptionTransparent != nil && *spec.ResumptionTransparent
+	if !enabled && handle == "" && !transparent {
+		return nil
+	}
+	return &genai.SessionResumptionConfig{
+		Handle:      handle,
+		Transparent: transparent,
+	}
 }
 
 func inferAvatarType(avatarData string) string {

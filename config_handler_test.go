@@ -821,3 +821,440 @@ func (fc *fakeConnector) Connect(_ context.Context, model, location string, cfg 
 	}
 	return fc.session, nil
 }
+
+func TestBuildConnectConfig_ThinkingConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		spec    SessionSpec
+		want    *genai.ThinkingConfig
+		wantErr string
+	}{
+		{
+			name: "omitted_when_unset",
+			spec: SessionSpec{Mode: ModeAudio},
+			want: nil,
+		},
+		{
+			name: "level_minimal_uppercase",
+			spec: SessionSpec{ThinkingLevel: "MINIMAL"},
+			want: &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMinimal},
+		},
+		{
+			name: "level_low_case_insensitive",
+			spec: SessionSpec{ThinkingLevel: "low"},
+			want: &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
+		},
+		{
+			name: "level_medium_trimmed_mixed_case",
+			spec: SessionSpec{ThinkingLevel: "  Medium  "},
+			want: &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMedium},
+		},
+		{
+			name: "level_high_with_include_thoughts",
+			spec: SessionSpec{ThinkingLevel: "HIGH", IncludeThoughts: Bool(true)},
+			want: &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelHigh, IncludeThoughts: true},
+		},
+		{
+			name: "budget_zero_allowed",
+			spec: SessionSpec{ThinkingBudget: Int32(0)},
+			want: &genai.ThinkingConfig{ThinkingBudget: Int32(0)},
+		},
+		{
+			name: "budget_positive_with_include_thoughts",
+			spec: SessionSpec{ThinkingBudget: Int32(2048), IncludeThoughts: Bool(true)},
+			want: &genai.ThinkingConfig{ThinkingBudget: Int32(2048), IncludeThoughts: true},
+		},
+		{
+			name: "include_thoughts_true_only",
+			spec: SessionSpec{IncludeThoughts: Bool(true)},
+			want: &genai.ThinkingConfig{IncludeThoughts: true},
+		},
+		{
+			name: "include_thoughts_false_only",
+			spec: SessionSpec{IncludeThoughts: Bool(false)},
+			want: &genai.ThinkingConfig{IncludeThoughts: false},
+		},
+		{
+			name:    "mutually_exclusive_budget_and_level",
+			spec:    SessionSpec{ThinkingBudget: Int32(512), ThinkingLevel: "LOW"},
+			wantErr: "thinkingBudget and thinkingLevel are mutually exclusive",
+		},
+		{
+			name:    "mutually_exclusive_zero_budget_and_level",
+			spec:    SessionSpec{ThinkingBudget: Int32(0), ThinkingLevel: "MINIMAL"},
+			wantErr: "thinkingBudget and thinkingLevel are mutually exclusive",
+		},
+		{
+			name:    "negative_budget_rejected",
+			spec:    SessionSpec{ThinkingBudget: Int32(-1)},
+			wantErr: "thinkingBudget",
+		},
+		{
+			name:    "invalid_level_rejected",
+			spec:    SessionSpec{ThinkingLevel: "ULTRA"},
+			wantErr: "invalid thinkingLevel",
+		},
+		{
+			name:    "xhigh_level_rejected",
+			spec:    SessionSpec{ThinkingLevel: "XHIGH"},
+			wantErr: "invalid thinkingLevel",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := BuildConnectConfig(tc.spec)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("BuildConnectConfig(%+v) err = %v, want error containing %q", tc.spec, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuildConnectConfig(%+v) unexpected error: %v", tc.spec, err)
+			}
+			if diff := cmp.Diff(tc.want, cfg.ThinkingConfig); diff != "" {
+				t.Errorf("BuildConnectConfig(%+v).ThinkingConfig diff (-want +got):\n%s", tc.spec, diff)
+			}
+		})
+	}
+}
+
+func TestIsDeepThinking(t *testing.T) {
+	tests := []struct {
+		name string
+		spec SessionSpec
+		want bool
+	}{
+		{name: "empty_spec", spec: SessionSpec{}, want: false},
+		{name: "minimal_uppercase", spec: SessionSpec{ThinkingLevel: "MINIMAL"}, want: false},
+		{name: "minimal_lowercase", spec: SessionSpec{ThinkingLevel: "minimal"}, want: false},
+		{name: "low_lowercase", spec: SessionSpec{ThinkingLevel: "low"}, want: true},
+		{name: "medium_trimmed", spec: SessionSpec{ThinkingLevel: " Medium "}, want: true},
+		{name: "high_uppercase", spec: SessionSpec{ThinkingLevel: "HIGH"}, want: true},
+		{name: "unknown_level", spec: SessionSpec{ThinkingLevel: "UNKNOWN"}, want: false},
+		{name: "zero_budget", spec: SessionSpec{ThinkingBudget: Int32(0)}, want: false},
+		{name: "negative_budget", spec: SessionSpec{ThinkingBudget: Int32(-10)}, want: false},
+		{name: "positive_budget", spec: SessionSpec{ThinkingBudget: Int32(1024)}, want: true},
+		{name: "include_thoughts_only", spec: SessionSpec{IncludeThoughts: Bool(true)}, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsDeepThinking(tc.spec); got != tc.want {
+				t.Errorf("IsDeepThinking(%+v) = %v, want %v", tc.spec, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildConnectConfig_SessionResumption(t *testing.T) {
+	tests := []struct {
+		name string
+		spec SessionSpec
+		want *genai.SessionResumptionConfig
+	}{
+		{
+			name: "omitted_when_unset",
+			spec: SessionSpec{},
+			want: nil,
+		},
+		{
+			name: "omitted_when_explicitly_false_and_no_handle",
+			spec: SessionSpec{SessionResumption: Bool(false), ResumptionTransparent: Bool(false), ResumptionHandle: "   "},
+			want: nil,
+		},
+		{
+			name: "enabled_flag_only",
+			spec: SessionSpec{SessionResumption: Bool(true)},
+			want: &genai.SessionResumptionConfig{},
+		},
+		{
+			name: "handle_only_trimmed",
+			spec: SessionSpec{ResumptionHandle: "  resume-tok-123  "},
+			want: &genai.SessionResumptionConfig{Handle: "resume-tok-123"},
+		},
+		{
+			name: "transparent_only",
+			spec: SessionSpec{ResumptionTransparent: Bool(true)},
+			want: &genai.SessionResumptionConfig{Transparent: true},
+		},
+		{
+			name: "enabled_with_handle_and_transparent",
+			spec: SessionSpec{
+				SessionResumption:     Bool(true),
+				ResumptionHandle:      "resume-tok-456",
+				ResumptionTransparent: Bool(true),
+			},
+			want: &genai.SessionResumptionConfig{
+				Handle:      "resume-tok-456",
+				Transparent: true,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := BuildConnectConfig(tc.spec)
+			if err != nil {
+				t.Fatalf("BuildConnectConfig(%+v) unexpected error: %v", tc.spec, err)
+			}
+			if diff := cmp.Diff(tc.want, cfg.SessionResumption); diff != "" {
+				t.Errorf("BuildConnectConfig(%+v).SessionResumption diff (-want +got):\n%s", tc.spec, diff)
+			}
+		})
+	}
+}
+
+func TestMergeSessionSpecWithPolicy_ThinkingAndSessionResumption(t *testing.T) {
+	tests := []struct {
+		name         string
+		base         SessionSpec
+		client       SessionSpec
+		policy       ClientOverridePolicy
+		wantSpec     SessionSpec
+		wantRejected []string
+	}{
+		{
+			name: "default_deny_rejects_all_thinking_and_resumption_fields",
+			base: SessionSpec{
+				Mode:     ModeAudio,
+				Model:    DefaultModel,
+				Location: DefaultLocation,
+			},
+			client: SessionSpec{
+				ThinkingBudget:        Int32(1024),
+				ThinkingLevel:         "HIGH",
+				IncludeThoughts:       Bool(true),
+				SessionResumption:     Bool(true),
+				ResumptionHandle:      "client-handle",
+				ResumptionTransparent: Bool(true),
+			},
+			policy: ClientOverridePolicy{},
+			wantSpec: SessionSpec{
+				Mode:     ModeAudio,
+				Model:    DefaultModel,
+				Location: DefaultLocation,
+			},
+			wantRejected: []string{
+				"thinkingBudget",
+				"thinkingLevel",
+				"includeThoughts",
+				"sessionResumption",
+				"resumptionHandle",
+				"resumptionTransparent",
+			},
+		},
+		{
+			name: "default_deny_allows_echoing_server_defaults",
+			base: SessionSpec{
+				Mode:                  ModeAudio,
+				Model:                 DefaultModel,
+				Location:              DefaultLocation,
+				ThinkingLevel:         "LOW",
+				IncludeThoughts:       Bool(true),
+				SessionResumption:     Bool(true),
+				ResumptionHandle:      "same-handle",
+				ResumptionTransparent: Bool(false),
+			},
+			client: SessionSpec{
+				ThinkingLevel:         "low",
+				IncludeThoughts:       Bool(true),
+				SessionResumption:     Bool(true),
+				ResumptionHandle:      "same-handle",
+				ResumptionTransparent: Bool(false),
+			},
+			policy: ClientOverridePolicy{},
+			wantSpec: SessionSpec{
+				Mode:                  ModeAudio,
+				Model:                 DefaultModel,
+				Location:              DefaultLocation,
+				ThinkingLevel:         "LOW",
+				IncludeThoughts:       Bool(true),
+				SessionResumption:     Bool(true),
+				ResumptionHandle:      "same-handle",
+				ResumptionTransparent: Bool(false),
+			},
+			wantRejected: nil,
+		},
+		{
+			name: "allow_thinking_permits_budget_and_clears_server_default_level",
+			base: SessionSpec{
+				Mode:          ModeAudio,
+				Model:         DefaultModel,
+				Location:      DefaultLocation,
+				ThinkingLevel: "LOW",
+			},
+			client: SessionSpec{
+				ThinkingBudget:    Int32(4096),
+				IncludeThoughts:   Bool(true),
+				SessionResumption: Bool(true),
+			},
+			policy: ClientOverridePolicy{AllowThinking: true},
+			wantSpec: SessionSpec{
+				Mode:            ModeAudio,
+				Model:           DefaultModel,
+				Location:        DefaultLocation,
+				ThinkingBudget:  Int32(4096),
+				IncludeThoughts: Bool(true),
+			},
+			wantRejected: []string{"sessionResumption"},
+		},
+		{
+			name: "allow_thinking_permits_level_and_clears_server_default_budget",
+			base: SessionSpec{
+				Mode:           ModeAudio,
+				Model:          DefaultModel,
+				Location:       DefaultLocation,
+				ThinkingBudget: Int32(512),
+			},
+			client: SessionSpec{
+				ThinkingLevel:    "MEDIUM",
+				ResumptionHandle: "disallowed-handle",
+			},
+			policy: ClientOverridePolicy{AllowThinking: true},
+			wantSpec: SessionSpec{
+				Mode:          ModeAudio,
+				Model:         DefaultModel,
+				Location:      DefaultLocation,
+				ThinkingLevel: "MEDIUM",
+			},
+			wantRejected: []string{"resumptionHandle"},
+		},
+		{
+			name: "allow_session_resumption_permits_handle_and_transparent",
+			base: SessionSpec{
+				Mode:              ModeAudio,
+				Model:             DefaultModel,
+				Location:          DefaultLocation,
+				SessionResumption: Bool(true),
+			},
+			client: SessionSpec{
+				ResumptionHandle:      "  tok-abc  ",
+				ResumptionTransparent: Bool(true),
+				ThinkingLevel:         "HIGH",
+			},
+			policy: ClientOverridePolicy{AllowSessionResumption: true},
+			wantSpec: SessionSpec{
+				Mode:                  ModeAudio,
+				Model:                 DefaultModel,
+				Location:              DefaultLocation,
+				SessionResumption:     Bool(true),
+				ResumptionHandle:      "tok-abc",
+				ResumptionTransparent: Bool(true),
+			},
+			wantRejected: []string{"thinkingLevel"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, rejected := MergeSessionSpecWithPolicy(tc.base, tc.client, nil, nil, tc.policy)
+			if diff := cmp.Diff(tc.wantSpec, got); diff != "" {
+				t.Errorf("MergeSessionSpecWithPolicy() spec diff (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantRejected, rejected); diff != "" {
+				t.Errorf("MergeSessionSpecWithPolicy() rejected diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestNewDynamicHandler_ThinkingValidationAndResumptionPlumbing(t *testing.T) {
+	t.Run("rejects_mutually_exclusive_thinking_fields_with_1007_pre_dial", func(t *testing.T) {
+		fc := &fakeConnector{session: newFakeLiveSession()}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector:            fc,
+			Defaults:             SessionSpec{Mode: ModeAudio},
+			ClientOverridePolicy: ClientOverridePolicy{AllowThinking: true},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial(%q) failed: %v", srv.URL, err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.WriteJSON(map[string]any{
+			"thinkingBudget":  1024,
+			"thinkingLevel":   "HIGH",
+			"includeThoughts": true,
+		})
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, closeErr := conn.ReadMessage()
+		var ce *websocket.CloseError
+		if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseInvalidFramePayloadData || !strings.Contains(ce.Text, "mutually exclusive") {
+			t.Errorf("NewDynamicHandler(XOR thinking) closeErr = %v, want 1007 containing \"mutually exclusive\"", closeErr)
+		}
+		if fc.connectHits != 0 {
+			t.Errorf("Connector.Connect calls = %d, want 0", fc.connectHits)
+		}
+	})
+
+	t.Run("forwards_opted_in_thinking_and_resumption_without_logging_handle", func(t *testing.T) {
+		logBuf := &syncBuffer{}
+		logger := slog.New(slog.NewJSONHandler(logBuf, nil))
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults: SessionSpec{
+				Mode:              ModeAudio,
+				SessionResumption: Bool(true),
+			},
+			ClientOverridePolicy: ClientOverridePolicy{
+				AllowThinking:          true,
+				AllowSessionResumption: true,
+			},
+			Bridge: BridgeConfig{Logger: logger},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial(%q) failed: %v", srv.URL, err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.WriteJSON(map[string]any{
+			"thinkingLevel":         "medium",
+			"includeThoughts":       true,
+			"resumptionHandle":      "CANARY_RESUMPTION_HANDLE",
+			"resumptionTransparent": true,
+		})
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+			t.Fatalf("session_info = %+v (err=%v)", info, err)
+		}
+		close(fake.recvCh)
+
+		fc.mu.Lock()
+		dialed := fc.lastCfg
+		fc.mu.Unlock()
+		if dialed == nil {
+			t.Fatalf("Connector.Connect was not called")
+		}
+		wantThinking := &genai.ThinkingConfig{
+			ThinkingLevel:   genai.ThinkingLevelMedium,
+			IncludeThoughts: true,
+		}
+		if diff := cmp.Diff(wantThinking, dialed.ThinkingConfig); diff != "" {
+			t.Errorf("dialed.ThinkingConfig diff (-want +got):\n%s", diff)
+		}
+		wantResumption := &genai.SessionResumptionConfig{
+			Handle:      "CANARY_RESUMPTION_HANDLE",
+			Transparent: true,
+		}
+		if diff := cmp.Diff(wantResumption, dialed.SessionResumption); diff != "" {
+			t.Errorf("dialed.SessionResumption diff (-want +got):\n%s", diff)
+		}
+		if strings.Contains(logBuf.String(), "CANARY_RESUMPTION_HANDLE") {
+			t.Errorf("logs must not include resumptionHandle value: %s", logBuf.String())
+		}
+	})
+}
