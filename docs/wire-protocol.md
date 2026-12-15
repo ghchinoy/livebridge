@@ -44,7 +44,7 @@ Specification for the WebSocket wire protocol shared between **`github.com/ghchi
 
 When connecting to an endpoint backed by `NewDynamicHandler`, the client sends one JSON `SessionSpec` object on `WebSocket.onopen` (handled automatically via `LiveSession.connect({ initialPayload, advertisePageTools })`).
 
-By default, `DynamicHandlerConfig.ClientOverridePolicy` denies all policy-sensitive overrides on top of server `Defaults`—only `liveModel` / `liveLocation` (validated via `AllowedModels` / `AllowedLocations`) and `tools` (when `AllowPageTools: true`, filtered by `PageToolPolicy`) are honored unless the server explicitly opts in to specific override groups (`AllowMode`, `AllowAvatar`, `AllowVoiceAndLanguage`, `AllowSystemInstruction`, `AllowGroundingContext`, `AllowWelcomeMessage`, `AllowGoogleSearch`, `AllowToolCalling`, `AllowSamplingAndLimits`, `AllowVAD`, `AllowProactiveAudio`). Disallowed overrides are logged as structured warnings and ignored, or rejected pre-dial with WebSocket `1007` when `ClientOverridePolicy.RejectDisallowed` is enabled:
+By default, `DynamicHandlerConfig.ClientOverridePolicy` denies all policy-sensitive overrides on top of server `Defaults`—only `liveModel` / `liveLocation` (validated via `AllowedModels` / `AllowedLocations`) and `tools` (when `AllowPageTools: true`, filtered by `PageToolPolicy`) are honored unless the server explicitly opts in to specific override groups (`AllowMode`, `AllowAvatar`, `AllowVoiceAndLanguage`, `AllowSystemInstruction`, `AllowGroundingContext`, `AllowWelcomeMessage`, `AllowGoogleSearch`, `AllowToolCalling`, `AllowSamplingAndLimits`, `AllowVAD`, `AllowProactiveAudio`, `AllowThinking`, `AllowSessionResumption`). Disallowed overrides are logged as structured warnings and ignored, or rejected pre-dial with WebSocket `1007` when `ClientOverridePolicy.RejectDisallowed` is enabled:
 
 ```json
 {
@@ -56,15 +56,31 @@ By default, `DynamicHandlerConfig.ClientOverridePolicy` denies all policy-sensit
   "systemInstruction": "You are an architecture advisor.",
   "enableGoogleSearch": true,
   "proactiveAudio": true,
+  "thinkingLevel": "LOW",
+  "includeThoughts": true,
+  "sessionResumption": true,
   "tools": [
     {
       "name": "set_node_status",
       "description": "Updates a node on the canvas.",
+      "behavior": "NON_BLOCKING",
       "inputSchema": { "type": "object", "properties": { "node": { "type": "string" } } }
     }
   ]
 }
 ```
+
+Additional Gemini 4 Live (`v1beta`) `SessionSpec` fields:
+
+| Field | Type / Values | Policy Gate & Notes |
+| :--- | :--- | :--- |
+| `thinkingBudget` | `int32` (`>= 0`) | `AllowThinking`. Token budget for thinking; mutually exclusive with `thinkingLevel` (fails pre-dial with `1007` if both are set or negative). |
+| `thinkingLevel` | `"MINIMAL"` \| `"LOW"` \| `"MEDIUM"` \| `"HIGH"` | `AllowThinking`. Discrete thinking effort (case-insensitive); mutually exclusive with `thinkingBudget`. |
+| `includeThoughts` | `bool` | `AllowThinking`. Enables streaming `part.Thought == true` parts as `"thought"` frames. |
+| `sessionResumption` | `bool` | `AllowSessionResumption`. Requests upstream `session_resumption_update` handles (active on Gemini API `v1beta`; dormant on Vertex AI `v1beta1`). |
+| `resumptionHandle` | `string` | `AllowSessionResumption`. Resumes a prior session from a previously issued `newHandle`. |
+| `resumptionTransparent` | `bool` | `AllowSessionResumption`. Requests `lastConsumedClientMessageIndex` in resumption updates. |
+| `tools[i].behavior` | `"BLOCKING"` \| `"NON_BLOCKING"` | `AllowPageTools` + `PageToolPolicy`. Controls whether a browser WebMCP tool runs synchronously or asynchronously (`NON_BLOCKING`). |
 
 ### Runtime Frames (`livebridge.ClientMessage`)
 
@@ -74,7 +90,8 @@ By default, `DynamicHandlerConfig.ClientOverridePolicy` denies all policy-sensit
 | `"video"` | `mimeType` (`"image/jpeg"` \| `"image/png"`), `data` (base64) | Validates MIME, decodes base64, calls `SendRealtimeInput({Video: Blob})` |
 | `"text"` | `data` (UTF-8 string) | Optional rune cap (`MaxClientTextRunes`), calls `SendRealtimeInput({Text})` |
 | `"control"` | `action: "terminate"` | Arms `TerminateGate`, sends `GoodbyePrompt`, starts `GoodbyeBackstop` timer |
-| `"tool_result"` / `"tool_response"` | `id`, `name`, `result` / `response`, optional `image` (PNG/JPEG data URL), `execMs` | Requires an active `ToolRunner` with `AllowPageRelay: true` and a matching in-flight pending page call (unsolicited/duplicate frames are dropped); injects `{Video: Blob}` when `SeeVisualResults: true`, then calls `SendToolResponse` |
+| `"tool_result"` / `"tool_response"` | `id`, `name`, `result` / `response`, optional `image` (PNG/JPEG data URL), `execMs`, `scheduling` (`"WHEN_IDLE"` \| `"INTERRUPT"` \| `"SILENT"`), `willContinue` (`bool`) | Requires an active `ToolRunner` with `AllowPageRelay: true` and a matching in-flight pending page call (unsolicited/duplicate frames are dropped); injects `{Video: Blob}` when `SeeVisualResults: true`, then calls `SendToolResponse`. `scheduling` is automatically omitted when deep thinking (`IsDeepThinking`) is active on `gemini-4-live`; `willContinue: true` keeps the pending call active for streaming tool responses. |
+| `"context_update"` | optional `systemInstruction` (`string`), optional `tools` (`PageTool[]`) | Mid-session `SendRealtimeInput` / tool-declaration update enforced by `ClientOverridePolicy.AllowSystemInstruction` and `AllowPageTools` + `PageToolPolicy`, preserving server-registered tools and Google Search. |
 | `"ping"` | — | Replies `{"type": "pong"}` |
 
 ---
@@ -96,9 +113,14 @@ Preceded once by `{"type": "media_config", ...}`, media streams down as raw bina
 | `"media_config"` | `mimeType` (`"audio/pcm"` \| `"video/mp4"`), `sampleRate` or `codecs` | Emitted once before binary media; fMP4 `codecs` are sniffed via `SniffMP4` |
 | `"input_transcript"` | `text`, `finished` (`bool`) | User speech transcription (partials replace active user bubble) |
 | `"output_transcript"` | `text`, `finished` (`bool`) | Model speech transcription (partials concatenate onto active assistant bubble) |
-| `"transcript"` | `text` | Complete text part from `ModelTurn.Parts` |
+| `"transcript"` | `text` | Complete text part from `ModelTurn.Parts` (`part.Thought == false`) |
+| `"thought"` | `text` | Model reasoning part from `ModelTurn.Parts` (`part.Thought == true`), separated from `"transcript"` |
 | `"interrupted"` | — | User barged in; client flushes PCM/MSE buffers and marks partial turn `—` |
 | `"turn_complete"` | — | Model turn finished (`EmitTurnComplete: true`) |
+| `"generation_complete"` | — | Upstream model generation finished for the current turn |
+| `"interaction_status"` | `status` (`"IN_PROGRESS"` \| `"IDLE"`) | Upstream interaction lifecycle state for thinking / async tool turns |
+| `"session_resumption_update"` | `resumable` (`bool`), optional `newHandle` (`string`), optional `lastConsumedClientMessageIndex` (`number`) | Upstream session resumption checkpoint emitted when `sessionResumption` is enabled |
+| `"go_away"` | `timeLeftMs` (`number`) | Upstream disconnect warning giving milliseconds remaining before connection closure |
 | `"tool_call"` | `id`, `name`, `args`, optional `result` | Server tool completion (`result` set) or browser-relayed invocation (`result` omitted) |
 | `"tool_call_cancellation"` | `ids` (`string[]`), optional `reason` | Cancels in-flight server or browser tool calls on barge-in or timeout |
 | `"tool_timing"` | `id`, `name`, `roundTripMs`, `execMs` | Emitted after page-relayed tools complete (`EmitTiming: true`) |

@@ -14,10 +14,11 @@ Practical decision guide and architectural explanation for engineers building re
 - [1. Architecture Decision Matrix](#1-architecture-decision-matrix)
 - [2. Step-by-Step Implementor Walkthrough](#2-step-by-step-implementor-walkthrough)
 - [3. Seven Gemini Live Sharp Edges Solved Under the Hood](#3-seven-gemini-live-sharp-edges-solved-under-the-hood)
-- [4. Testing Your Application Without Spending Quota](#4-testing-your-application-without-spending-quota)
-- [5. Deploying to Cloud Run & Reverse Proxies](#5-deploying-to-cloud-run--reverse-proxies)
-- [6. Pairing `livebridge` with Gemini Managed Agents](#6-pairing-livebridge-with-gemini-managed-agents)
-- [7. Official Gemini Live & Reference Resources](#7-official-gemini-live--reference-resources)
+- [4. Gemini 4 Live (`v1beta`) Protocol Features](#4-gemini-4-live-v1beta-protocol-features)
+- [5. Testing Your Application Without Spending Quota](#5-testing-your-application-without-spending-quota)
+- [6. Deploying to Cloud Run & Reverse Proxies](#6-deploying-to-cloud-run--reverse-proxies)
+- [7. Pairing `livebridge` with Gemini Managed Agents](#7-pairing-livebridge-with-gemini-managed-agents)
+- [8. Official Gemini Live & Reference Resources](#8-official-gemini-live--reference-resources)
 
 ---
 
@@ -165,7 +166,22 @@ To switch from raw 24 kHz PCM audio to a talking video avatar:
 
 ---
 
-## 4. Testing Your Application Without Spending Quota
+## 4. Gemini 4 Live (`v1beta`) Protocol Features
+
+When targeting `gemini-4-live` on the Gemini Developer API (`v1beta`), `livebridge` exposes four protocol capabilities across both Go and TypeScript:
+
+1. **Unified Thinking (`ThinkingConfig`):**
+   Configure `SessionSpec.ThinkingLevel` (`"MINIMAL"`, `"LOW"`, `"MEDIUM"`, `"HIGH"`) **or** `SessionSpec.ThinkingBudget` (`*int32 >= 0`)—setting both or a negative budget fails pre-dial in `BuildConnectConfig` with `1007`. Set `IncludeThoughts: livebridge.Bool(true)` to stream model reasoning parts (`part.Thought == true`) as separate `"thought"` frames (`onThought` / `thought` event on `LiveSession`) without polluting `TranscriptAssembler`. Client overrides require `ClientOverridePolicy.AllowThinking: true`.
+2. **Async `NON_BLOCKING` Tools & Scheduling:**
+   Declare non-blocking server tools with `FuncSpec{Declaration, Behavior: "NON_BLOCKING", Scheduling: "WHEN_IDLE"}` via `FuncRegistry.RegisterSpec` or `RegisterWithMeta` (returning `ToolResponseMeta{Scheduling, WillContinue}`), and browser tools via `PageTool.Behavior` (`WebmcpToolDefinition.behavior` / `PageCallOptions` / `CompletePageCallWithOptions`). Setting `willContinue: true` keeps a pending page call active for streaming responses. When `IsDeepThinking(spec)` is true (`ThinkingLevel` of `LOW`/`MEDIUM`/`HIGH` or `ThinkingBudget > 0`), `ToolRunnerConfig.OmitScheduling` is automatically enabled so `FunctionResponse.Scheduling` is omitted on `gemini-4-live`. Track turn lifecycle via `interaction_status` (`"IN_PROGRESS"` / `"IDLE"`) and `generation_complete`.
+3. **Session Resumption & `GoAway`:**
+   Enable `SessionSpec.SessionResumption` (with optional `ResumptionHandle` and `ResumptionTransparent`)—gated for clients by `ClientOverridePolicy.AllowSessionResumption`—to receive `session_resumption_update` (`resumable`, `newHandle`, `lastConsumedClientMessageIndex`) and `go_away` (`timeLeftMs`) frames on `LiveSession` (`resumptionHandle`, `resumable`, `onSessionResumptionUpdate`, `onGoAway`). Session resumption is active on Gemini Developer API `v1beta` and currently dormant on Vertex AI `v1beta1`.
+4. **Mid-Session `contextUpdate` (Zero-Reconnect Updates):**
+   Call `session.updateContext({ systemInstruction, tools })` (`LiveSocketClient.sendContextUpdate` / `LiveSessionController.updateContext`) to push dynamic WebMCP `toolchange` updates or instruction changes over the open WebSocket without reconnecting. On the server, `Bridge.SendContextUpdate` enforces `ClientOverridePolicy.AllowSystemInstruction` and `AllowPageTools` + `PageToolPolicy` while preserving server-registered tools and Google Search.
+
+---
+
+## 5. Testing Your Application Without Spending Quota
 
 Because `NewFixedHandler`, `NewDynamicHandler`, and `NewBridge` accept the small `livebridge.Connector` and `livebridge.Session` interfaces, your application's HTTP routes, origin checks, session configs, tools, and alert fan-out can be tested hermetically in milliseconds with `go test -race`:
 
@@ -205,7 +221,7 @@ Pass `fakeConnector{s}` into `NewFixedHandler` / `NewDynamicHandler`, wrap it in
 
 ---
 
-## 5. Deploying to Cloud Run & Reverse Proxies
+## 6. Deploying to Cloud Run & Reverse Proxies
 
 1. **Request timeout (`>= 600s`):** Gemini Live sessions run up to 10 minutes (`9m55s` `DefaultSessionCap`). Set Cloud Run `--timeout=600` (or `900`) so the ingress proxy does not sever active WebSockets at 300 seconds.
 2. **Origins (`ALLOWED_ORIGINS`):** Same-origin Cloud Run deployments work with zero configuration. If your frontend is hosted on a separate domain (such as Firebase Hosting), set `ALLOWED_ORIGINS="https://your-frontend.web.app"`.
@@ -213,7 +229,7 @@ Pass `fakeConnector{s}` into `NewFixedHandler` / `NewDynamicHandler`, wrap it in
 
 ---
 
-## 6. Pairing `livebridge` with Gemini Managed Agents
+## 7. Pairing `livebridge` with Gemini Managed Agents
 
 Google-hosted [Gemini Managed Agents](https://aistudio.google.com/docs/managed-agents-quickstart) sandboxes (`antigravity-preview-09-2026`) run inside isolated Linux VMs with **outbound-only** networking (`POST /v1beta/interactions` SSE data plane and a 15-minute idle auto-stop), so they do not accept inbound browser WebSockets directly.
 
@@ -229,7 +245,7 @@ Instead, pairing **`livebridge` as the thin, stateless Realtime Voice/Avatar Edg
 
 ---
 
-## 7. Official Gemini Live & Reference Resources
+## 8. Official Gemini Live & Reference Resources
 
 - **[Gemini 4 Live & Gemini 4 Live Translate Announcement](https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-4-live-gemini-4-live-translate/)** — Unified thinking, extended prebuilt voice catalog, proactive video, and real-time translation.
 - **[Gemini Live API Documentation (Google AI Studio)](https://aistudio.google.com/docs/live-api)** — Using `gemini-4-live` and `gemini-3.8-live` with a Gemini Developer API key (`GEMINI_API_KEY`, `v1beta`).
