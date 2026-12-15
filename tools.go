@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -46,6 +47,41 @@ type PageTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+	Behavior    string          `json:"behavior,omitempty"`
+}
+
+func parseFunctionBehavior(raw string) genai.Behavior {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	switch strings.ToUpper(trimmed) {
+	case string(genai.BehaviorBlocking):
+		return genai.BehaviorBlocking
+	case string(genai.BehaviorNonBlocking):
+		return genai.BehaviorNonBlocking
+	default:
+		slog.Warn("ignoring unrecognized function behavior", "behavior", raw)
+		return ""
+	}
+}
+
+func parseFunctionResponseScheduling(raw string) genai.FunctionResponseScheduling {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	switch strings.ToUpper(trimmed) {
+	case string(genai.FunctionResponseSchedulingWhenIdle):
+		return genai.FunctionResponseSchedulingWhenIdle
+	case string(genai.FunctionResponseSchedulingInterrupt):
+		return genai.FunctionResponseSchedulingInterrupt
+	case string(genai.FunctionResponseSchedulingSilent):
+		return genai.FunctionResponseSchedulingSilent
+	default:
+		slog.Warn("ignoring unrecognized function response scheduling", "scheduling", raw)
+		return ""
+	}
 }
 
 // PageToolPolicy bounds and optionally allowlists untrusted browser-advertised
@@ -107,6 +143,7 @@ func DeclarationsFromPageTools(tools []PageTool, policy PageToolPolicy) (decls [
 		decl := &genai.FunctionDeclaration{
 			Name:        t.Name,
 			Description: t.Description,
+			Behavior:    parseFunctionBehavior(t.Behavior),
 		}
 		if trimmed := bytes.TrimSpace(t.InputSchema); len(trimmed) > 0 && string(trimmed) != "null" {
 			var schema map[string]any
@@ -131,6 +168,30 @@ func DeclarationsFromPageTools(tools []PageTool, policy PageToolPolicy) (decls [
 // than dropping the session.
 type ToolFunc func(ctx context.Context, args map[string]any) (map[string]any, error)
 
+// ToolResponseMeta carries optional Gemini Live FunctionResponse metadata for
+// non-blocking or generator-style server tool responses.
+type ToolResponseMeta struct {
+	Scheduling   string // "WHEN_IDLE", "INTERRUPT", "SILENT" (case-insensitive)
+	WillContinue *bool
+}
+
+// ToolFuncWithMeta executes a server-side Gemini Live function call and returns
+// optional FunctionResponse metadata alongside the JSON response payload.
+type ToolFuncWithMeta func(ctx context.Context, args map[string]any) (map[string]any, ToolResponseMeta, error)
+
+// FuncSpec describes a server-side Gemini Live tool declaration together with
+// optional Behavior and default FunctionResponse.Scheduling.
+type FuncSpec struct {
+	Declaration *genai.FunctionDeclaration
+	// Behavior optionally sets or overrides Declaration.Behavior ("BLOCKING" or
+	// "NON_BLOCKING", case-insensitive).
+	Behavior string
+	// Scheduling sets the default FunctionResponse.Scheduling ("WHEN_IDLE",
+	// "INTERRUPT", or "SILENT", case-insensitive) applied to non-blocking
+	// server responses when ToolRunnerConfig.OmitScheduling is false.
+	Scheduling string
+}
+
 // FuncRegistry stores server-side Gemini Live FunctionDeclarations and their
 // corresponding Go handlers.
 type FuncRegistry struct {
@@ -146,15 +207,44 @@ func NewFuncRegistry() *FuncRegistry {
 
 // Register adds or replaces a server-side tool handler.
 func (r *FuncRegistry) Register(decl *genai.FunctionDeclaration, fn ToolFunc) {
-	if decl == nil || decl.Name == "" || fn == nil {
+	r.RegisterSpec(FuncSpec{Declaration: decl}, fn)
+}
+
+// RegisterSpec adds or replaces a server-side tool handler configured via spec.
+func (r *FuncRegistry) RegisterSpec(spec FuncSpec, fn ToolFunc) {
+	if fn == nil {
 		return
 	}
+	r.RegisterWithMeta(spec, func(ctx context.Context, args map[string]any) (map[string]any, ToolResponseMeta, error) {
+		res, err := fn(ctx, args)
+		return res, ToolResponseMeta{}, err
+	})
+}
+
+// RegisterWithMeta adds or replaces a server-side tool handler that returns
+// per-call FunctionResponse metadata alongside its response map.
+func (r *FuncRegistry) RegisterWithMeta(spec FuncSpec, fn ToolFuncWithMeta) {
+	if spec.Declaration == nil || spec.Declaration.Name == "" || fn == nil {
+		return
+	}
+	declCopy := *spec.Declaration
+	if strings.TrimSpace(spec.Behavior) != "" {
+		declCopy.Behavior = parseFunctionBehavior(spec.Behavior)
+	} else {
+		declCopy.Behavior = parseFunctionBehavior(string(declCopy.Behavior))
+	}
+	defaultSched := parseFunctionResponseScheduling(spec.Scheduling)
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, exists := r.funcs[decl.Name]; !exists {
-		r.order = append(r.order, decl.Name)
+	if _, exists := r.funcs[declCopy.Name]; !exists {
+		r.order = append(r.order, declCopy.Name)
 	}
-	r.funcs[decl.Name] = registeredFunc{decl: decl, fn: fn}
+	r.funcs[declCopy.Name] = registeredFunc{
+		decl:              &declCopy,
+		defaultScheduling: defaultSched,
+		fn:                fn,
+	}
 }
 
 // Has reports whether name is registered on the server.
@@ -177,7 +267,8 @@ func (r *FuncRegistry) Declarations() []*genai.FunctionDeclaration {
 	defer r.mu.RUnlock()
 	out := make([]*genai.FunctionDeclaration, 0, len(r.order))
 	for _, name := range r.order {
-		out = append(out, r.funcs[name].decl)
+		declCopy := *r.funcs[name].decl
+		out = append(out, &declCopy)
 	}
 	return out
 }
@@ -185,23 +276,33 @@ func (r *FuncRegistry) Declarations() []*genai.FunctionDeclaration {
 // Execute invokes name and normalizes nil/error outputs into a non-nil response
 // map suitable for genai.FunctionResponse.
 func (r *FuncRegistry) Execute(ctx context.Context, name string, args map[string]any) map[string]any {
+	res, _ := r.ExecuteWithMeta(ctx, name, args)
+	return res
+}
+
+// ExecuteWithMeta invokes name and returns both the normalized response map
+// and any FunctionResponse metadata (defaulted from FuncSpec.Scheduling for
+// non-blocking tools when not overridden by the handler).
+func (r *FuncRegistry) ExecuteWithMeta(ctx context.Context, name string, args map[string]any) (map[string]any, ToolResponseMeta) {
 	if r == nil {
-		return map[string]any{"status": "unknown_tool", "error": fmt.Sprintf("unrecognized tool %q", name)}
+		return map[string]any{"status": "unknown_tool", "error": fmt.Sprintf("unrecognized tool %q", name)}, ToolResponseMeta{}
 	}
 	r.mu.RLock()
 	entry, ok := r.funcs[name]
 	r.mu.RUnlock()
 	if !ok {
-		return map[string]any{"status": "unknown_tool", "error": fmt.Sprintf("unrecognized tool %q", name)}
+		return map[string]any{"status": "unknown_tool", "error": fmt.Sprintf("unrecognized tool %q", name)}, ToolResponseMeta{}
 	}
-	res, err := entry.fn(ctx, args)
+	res, meta, err := entry.fn(ctx, args)
 	if err != nil {
-		return map[string]any{"error": err.Error()}
+		res = map[string]any{"error": err.Error()}
+	} else if res == nil {
+		res = map[string]any{}
 	}
-	if res == nil {
-		return map[string]any{}
+	if strings.TrimSpace(meta.Scheduling) == "" && entry.defaultScheduling != "" && entry.decl.Behavior != genai.BehaviorBlocking {
+		meta.Scheduling = string(entry.defaultScheduling)
 	}
-	return res
+	return res, meta
 }
 
 // ToolRunnerConfig configures asynchronous server-side and page-relayed tool
@@ -225,6 +326,17 @@ type ToolRunnerConfig struct {
 	// CancelEventType overrides the JSON "type" sent to the browser when tool
 	// calls are cancelled (defaults to "tool_call_cancellation").
 	CancelEventType string
+	// OmitScheduling omits FunctionResponse.Scheduling on both server-side and
+	// page-relayed tool responses even when a tool or page specifies one (e.g.
+	// required for gemini-4-live deep-thinking modes to avoid upstream 1007 errors).
+	OmitScheduling bool
+}
+
+// PageCallOptions configures optional Gemini Live FunctionResponse metadata for
+// a browser-relayed page tool result.
+type PageCallOptions struct {
+	Scheduling   string // "WHEN_IDLE", "INTERRUPT", "SILENT" (case-insensitive)
+	WillContinue *bool
 }
 
 // ToolRunner dispatches FunctionCalls off the Live Receive() goroutine, tracks
@@ -236,6 +348,7 @@ type ToolRunner struct {
 	mu               sync.Mutex
 	activeServer     map[string]context.CancelFunc
 	pendingPage      map[string]*pendingPageCall
+	nextPageSeq      uint64
 	seeVisualResults bool
 	closed           bool
 
@@ -310,21 +423,38 @@ func (tr *ToolRunner) CompletePageCall(
 	sendResponses func([]*genai.FunctionResponse) error,
 	onSendErr func(what string, err error),
 ) bool {
+	return tr.CompletePageCallWithOptions(
+		id, fallbackName, result, imageDataURL, execMs,
+		writeJSON, sendRealtime, sendResponses, onSendErr,
+		PageCallOptions{},
+	)
+}
+
+// CompletePageCallWithOptions processes a browser tool_response / tool_result
+// frame with optional FunctionResponse Scheduling and WillContinue generator
+// semantics. When opts.WillContinue is true, the pending page call remains
+// active for subsequent streamed responses until a call arrives with
+// WillContinue nil or false (or the call is cancelled/timed out).
+func (tr *ToolRunner) CompletePageCallWithOptions(
+	id, fallbackName string,
+	result map[string]any,
+	imageDataURL string,
+	execMs int64,
+	writeJSON func(any),
+	sendRealtime func(genai.LiveSendRealtimeInputParameters) error,
+	sendResponses func([]*genai.FunctionResponse) error,
+	onSendErr func(what string, err error),
+	opts PageCallOptions,
+) bool {
 	if tr == nil || !tr.cfg.AllowPageRelay {
 		return false
 	}
-	p := tr.takePendingPage(id)
-	if p == nil {
+	willContinue := opts.WillContinue != nil && *opts.WillContinue
+	name, started, ok := tr.resolvePendingPage(id, fallbackName, willContinue, writeJSON, sendResponses, onSendErr)
+	if !ok {
 		return false
 	}
-	name := p.name
-	if name == "" {
-		name = fallbackName
-	}
-	if name == "" {
-		return false
-	}
-	roundTripMs := time.Since(p.started).Milliseconds()
+	roundTripMs := time.Since(started).Milliseconds()
 	if result == nil {
 		result = map[string]any{}
 	}
@@ -346,14 +476,27 @@ func (tr *ToolRunner) CompletePageCall(
 		}
 	}
 
-	if err := sendResponses([]*genai.FunctionResponse{{ID: id, Name: name, Response: result}}); err != nil {
+	resp := &genai.FunctionResponse{
+		ID:       id,
+		Name:     name,
+		Response: result,
+	}
+	if !tr.cfg.OmitScheduling {
+		resp.Scheduling = parseFunctionResponseScheduling(opts.Scheduling)
+	}
+	if opts.WillContinue != nil {
+		wc := *opts.WillContinue
+		resp.WillContinue = &wc
+	}
+
+	if err := sendResponses([]*genai.FunctionResponse{resp}); err != nil {
 		if onSendErr != nil {
 			onSendErr("tool response", err)
 		}
 		return true
 	}
 
-	if tr.cfg.EmitTiming && writeJSON != nil {
+	if !willContinue && tr.cfg.EmitTiming && writeJSON != nil {
 		writeJSON(map[string]any{
 			"type":        "tool_timing",
 			"id":          id,
@@ -436,13 +579,15 @@ func (tr *ToolRunner) Close() {
 }
 
 type registeredFunc struct {
-	decl *genai.FunctionDeclaration
-	fn   ToolFunc
+	decl              *genai.FunctionDeclaration
+	defaultScheduling genai.FunctionResponseScheduling
+	fn                ToolFuncWithMeta
 }
 
 type pendingPageCall struct {
 	name    string
 	started time.Time
+	seq     uint64
 	timer   *time.Timer
 }
 
@@ -486,7 +631,7 @@ func (tr *ToolRunner) dispatchServerCall(
 		defer tr.wg.Done()
 		defer cancel()
 
-		result := tr.cfg.Registry.Execute(callCtx, c.Name, c.Args)
+		result, meta := tr.cfg.Registry.ExecuteWithMeta(callCtx, c.Name, c.Args)
 
 		tr.mu.Lock()
 		_, stillActive := tr.activeServer[c.ID]
@@ -507,7 +652,19 @@ func (tr *ToolRunner) dispatchServerCall(
 			"args":   c.Args,
 			"result": result,
 		})
-		if err := sendResponses([]*genai.FunctionResponse{{ID: c.ID, Name: c.Name, Response: result}}); err != nil && onSendErr != nil {
+		resp := &genai.FunctionResponse{
+			ID:       c.ID,
+			Name:     c.Name,
+			Response: result,
+		}
+		if !tr.cfg.OmitScheduling {
+			resp.Scheduling = parseFunctionResponseScheduling(meta.Scheduling)
+		}
+		if meta.WillContinue != nil {
+			wc := *meta.WillContinue
+			resp.WillContinue = &wc
+		}
+		if err := sendResponses([]*genai.FunctionResponse{resp}); err != nil && onSendErr != nil {
 			onSendErr("tool response", err)
 		}
 	}(call)
@@ -529,27 +686,13 @@ func (tr *ToolRunner) dispatchPageCall(
 	if prev := tr.pendingPage[id]; prev != nil {
 		prev.timer.Stop()
 	}
+	tr.nextPageSeq++
+	seq := tr.nextPageSeq
 	tr.pendingPage[id] = &pendingPageCall{
 		name:    name,
 		started: time.Now(),
-		timer: time.AfterFunc(tr.cfg.Timeout, func() {
-			if tr.takePendingPage(id) != nil {
-				slog.Warn("page tool call timed out", "name", name)
-				writeJSON(map[string]any{
-					"type":   tr.cfg.CancelEventType,
-					"ids":    []string{id},
-					"reason": "timeout",
-				})
-				errResp := []*genai.FunctionResponse{{
-					ID:       id,
-					Name:     name,
-					Response: map[string]any{"error": "the page did not answer in time"},
-				}}
-				if err := sendResponses(errResp); err != nil && onSendErr != nil {
-					onSendErr("tool timeout response", err)
-				}
-			}
-		}),
+		seq:     seq,
+		timer:   tr.newPageTimeoutTimer(id, name, seq, writeJSON, sendResponses, onSendErr),
 	}
 	tr.mu.Unlock()
 
@@ -561,13 +704,79 @@ func (tr *ToolRunner) dispatchPageCall(
 	})
 }
 
-func (tr *ToolRunner) takePendingPage(id string) *pendingPageCall {
+func (tr *ToolRunner) newPageTimeoutTimer(
+	id, name string,
+	seq uint64,
+	writeJSON func(any),
+	sendResponses func([]*genai.FunctionResponse) error,
+	onSendErr func(what string, err error),
+) *time.Timer {
+	return time.AfterFunc(tr.cfg.Timeout, func() {
+		if tr.takePendingPageSeq(id, seq) != nil {
+			slog.Warn("page tool call timed out", "name", name)
+			if writeJSON != nil {
+				writeJSON(map[string]any{
+					"type":   tr.cfg.CancelEventType,
+					"ids":    []string{id},
+					"reason": "timeout",
+				})
+			}
+			errResp := []*genai.FunctionResponse{{
+				ID:       id,
+				Name:     name,
+				Response: map[string]any{"error": "the page did not answer in time"},
+			}}
+			if err := sendResponses(errResp); err != nil && onSendErr != nil {
+				onSendErr("tool timeout response", err)
+			}
+		}
+	})
+}
+
+func (tr *ToolRunner) resolvePendingPage(
+	id, fallbackName string,
+	willContinue bool,
+	writeJSON func(any),
+	sendResponses func([]*genai.FunctionResponse) error,
+	onSendErr func(what string, err error),
+) (name string, started time.Time, ok bool) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	p := tr.pendingPage[id]
+	if p == nil {
+		return "", time.Time{}, false
+	}
+	name = p.name
+	if name == "" {
+		name = fallbackName
+	}
+	if name == "" {
+		p.timer.Stop()
+		delete(tr.pendingPage, id)
+		return "", time.Time{}, false
+	}
+	started = p.started
+	p.timer.Stop()
+	if willContinue {
+		tr.nextPageSeq++
+		seq := tr.nextPageSeq
+		p.seq = seq
+		p.timer = tr.newPageTimeoutTimer(id, name, seq, writeJSON, sendResponses, onSendErr)
+		return name, started, true
+	}
+	delete(tr.pendingPage, id)
+	return name, started, true
+}
+
+func (tr *ToolRunner) takePendingPageSeq(id string, seq uint64) *pendingPageCall {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	p := tr.pendingPage[id]
-	if p != nil {
+	if p != nil && p.seq == seq {
 		p.timer.Stop()
 		delete(tr.pendingPage, id)
+		return p
 	}
-	return p
+	return nil
 }
