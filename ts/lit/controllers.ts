@@ -20,6 +20,8 @@ import {
 } from '../fmp4-player.js';
 import {
   LiveSocketClient,
+  type ContextUpdatePayload,
+  type InteractionStatus,
   type LiveSocketClientOptions,
 } from '../live-socket.js';
 import { PcmMic, type PcmMicCallbacks } from '../pcm-mic.js';
@@ -52,6 +54,18 @@ export class LiveSocketController implements ReactiveController {
     return this.client.isTerminating;
   }
 
+  get interactionStatus(): InteractionStatus | '' {
+    return this.client.interactionStatus;
+  }
+
+  get resumptionHandle(): string {
+    return this.client.resumptionHandle;
+  }
+
+  get resumable(): boolean {
+    return this.client.resumable;
+  }
+
   hostConnected(): void {}
 
   hostDisconnected(): void {
@@ -66,6 +80,10 @@ export class LiveSocketController implements ReactiveController {
         this.host.requestUpdate();
       },
     });
+  }
+
+  updateContext(update: ContextUpdatePayload): boolean {
+    return this.client.sendContextUpdate(update);
   }
 }
 

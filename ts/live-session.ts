@@ -14,7 +14,13 @@
 
 import { ChimeSynth, type ChimePreset } from './chime-synth.js';
 import { Fmp4Player } from './fmp4-player.js';
-import { LiveSocketClient } from './live-socket.js';
+import {
+  LiveSocketClient,
+  type ContextUpdatePayload,
+  type InteractionStatus,
+  type SessionResumptionUpdate,
+  type ThinkingLevel,
+} from './live-socket.js';
 import { PcmMic } from './pcm-mic.js';
 import { PcmPlayer } from './pcm-player.js';
 import type { TranscriptItem } from './transcript-assembler.js';
@@ -52,12 +58,23 @@ export interface LiveSessionConnectOptions {
   /** Optional `<video>` element to attach for `mode === 'avatar'`. */
   videoElement?: HTMLVideoElement | null;
   terminateTimeoutMs?: number;
+  thinkingBudget?: number;
+  thinkingLevel?: ThinkingLevel;
+  includeThoughts?: boolean;
+  sessionResumption?: boolean;
+  resumptionHandle?: string;
+  resumptionTransparent?: boolean;
   onProactiveAlert?: (alert: Record<string, unknown>) => void;
   onToolCall?: (msg: Record<string, unknown>) => void;
   onCustomMessage?: (msg: Record<string, unknown>) => void;
   onDisconnected?: () => void;
   onFirstVideoChunk?: () => void;
   onTurnComplete?: () => void;
+  onThought?: (text: string) => void;
+  onInteractionStatus?: (status: InteractionStatus) => void;
+  onGenerationComplete?: () => void;
+  onSessionResumptionUpdate?: (update: SessionResumptionUpdate) => void;
+  onGoAway?: (timeLeftMs: number) => void;
 }
 
 /**
@@ -154,6 +171,18 @@ export class LiveSession extends EventTarget {
     return this.socket.sessionLocation;
   }
 
+  get interactionStatus(): InteractionStatus | '' {
+    return this.socket.interactionStatus;
+  }
+
+  get resumptionHandle(): string {
+    return this.socket.resumptionHandle;
+  }
+
+  get resumable(): boolean {
+    return this.socket.resumable;
+  }
+
   get isRecording(): boolean {
     return this.mic.isRecording;
   }
@@ -195,11 +224,34 @@ export class LiveSession extends EventTarget {
       this.pcmPlayer.init(24000);
     }
 
-    let initialPayload: unknown = options.initialPayload;
+    const setupFields: Record<string, unknown> = {};
+    if (options.thinkingBudget !== undefined) {
+      setupFields.thinkingBudget = options.thinkingBudget;
+    }
+    if (options.thinkingLevel !== undefined) {
+      setupFields.thinkingLevel = options.thinkingLevel;
+    }
+    if (options.includeThoughts !== undefined) {
+      setupFields.includeThoughts = options.includeThoughts;
+    }
+    if (options.sessionResumption !== undefined) {
+      setupFields.sessionResumption = options.sessionResumption;
+    }
+    if (options.resumptionHandle !== undefined) {
+      setupFields.resumptionHandle = options.resumptionHandle;
+    }
+    if (options.resumptionTransparent !== undefined) {
+      setupFields.resumptionTransparent = options.resumptionTransparent;
+    }
+
+    let initialPayload: Record<string, unknown> | undefined =
+      options.initialPayload || Object.keys(setupFields).length > 0
+        ? { ...(options.initialPayload ?? {}), ...setupFields }
+        : undefined;
     if (options.advertisePageTools && this.toolHost) {
       const tools = await this.toolHost.list();
       initialPayload = {
-        ...(options.initialPayload ?? {}),
+        ...(initialPayload ?? {}),
         tools,
       };
     }
@@ -256,6 +308,38 @@ export class LiveSession extends EventTarget {
           this.fmp4Player.notifyTurnComplete();
         }
         options.onTurnComplete?.();
+      },
+      onThought: (text) => {
+        options.onThought?.(text);
+        this.dispatchEvent(
+          new CustomEvent<string>('thought', { detail: text }),
+        );
+      },
+      onInteractionStatus: (status) => {
+        options.onInteractionStatus?.(status);
+        this.dispatchEvent(
+          new CustomEvent<InteractionStatus>('interactionstatus', {
+            detail: status,
+          }),
+        );
+      },
+      onGenerationComplete: () => {
+        options.onGenerationComplete?.();
+        this.dispatchEvent(new Event('generationcomplete'));
+      },
+      onSessionResumptionUpdate: (update) => {
+        options.onSessionResumptionUpdate?.(update);
+        this.dispatchEvent(
+          new CustomEvent<SessionResumptionUpdate>('sessionresumptionupdate', {
+            detail: update,
+          }),
+        );
+      },
+      onGoAway: (timeLeftMs) => {
+        options.onGoAway?.(timeLeftMs);
+        this.dispatchEvent(
+          new CustomEvent<number>('goaway', { detail: timeLeftMs }),
+        );
       },
       onProactiveAlert: (alert) => {
         if (this.mode === 'audio') {
@@ -363,6 +447,10 @@ export class LiveSession extends EventTarget {
     this.socket.sendPayload(payload);
   }
 
+  updateContext(update: ContextUpdatePayload): boolean {
+    return this.socket.sendContextUpdate(update);
+  }
+
   terminate(): void {
     this.socket.terminate();
   }
@@ -411,6 +499,10 @@ export class LiveSession extends EventTarget {
     this.socket.sendToolResult(id, name, out.result, {
       imageDataUrl: out.imageDataUrl,
       execMs: Math.round(performance.now() - started),
+      ...(out.scheduling !== undefined ? { scheduling: out.scheduling } : {}),
+      ...(out.willContinue !== undefined
+        ? { willContinue: out.willContinue }
+        : {}),
     });
   }
 

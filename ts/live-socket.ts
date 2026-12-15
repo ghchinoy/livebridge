@@ -16,6 +16,29 @@ import {
   TranscriptAssembler,
   type TranscriptItem,
 } from './transcript-assembler.js';
+import type { PageToolSpec } from './webmcp-host.js';
+
+export type ThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+export type FunctionResponseScheduling = 'WHEN_IDLE' | 'INTERRUPT' | 'SILENT';
+export type InteractionStatus = 'IN_PROGRESS' | 'IDLE' | string;
+
+export interface SessionResumptionUpdate {
+  newHandle?: string;
+  resumable: boolean;
+  lastConsumedClientMessageIndex?: number;
+}
+
+export interface ContextUpdatePayload {
+  systemInstruction?: string;
+  tools?: PageToolSpec[];
+}
+
+export interface SendToolResultOptions {
+  imageDataUrl?: string;
+  execMs?: number;
+  scheduling?: FunctionResponseScheduling;
+  willContinue?: boolean;
+}
 
 export interface CloseDiagnostic {
   kind: 'limit' | 'invalid_config' | 'too_large' | 'abnormal';
@@ -99,6 +122,11 @@ export interface LiveSocketClientOptions {
   ) => void;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;
+  onThought?: (text: string) => void;
+  onInteractionStatus?: (status: InteractionStatus) => void;
+  onGenerationComplete?: () => void;
+  onSessionResumptionUpdate?: (update: SessionResumptionUpdate) => void;
+  onGoAway?: (timeLeftMs: number) => void;
   onBeforeTerminate?: () => void;
   onProactiveAlert?: (msg: Record<string, unknown>) => void;
   onCustomMessage?: (msg: Record<string, unknown>) => void;
@@ -119,6 +147,9 @@ export class LiveSocketClient {
   sessionMode = '';
   sessionModel = '';
   sessionLocation = '';
+  interactionStatus: InteractionStatus | '' = '';
+  resumptionHandle = '';
+  resumable = false;
 
   readonly transcriptAssembler = new TranscriptAssembler();
 
@@ -147,6 +178,9 @@ export class LiveSocketClient {
     this.sessionMode = '';
     this.sessionModel = '';
     this.sessionLocation = '';
+    this.interactionStatus = '';
+    this.resumptionHandle = '';
+    this.resumable = false;
     this.hasNotifiedDisconnect = false;
     this.limitReached = false;
     this.hadErrorEvent = false;
@@ -246,7 +280,7 @@ export class LiveSocketClient {
     id: string,
     name: string,
     result: Record<string, unknown>,
-    options?: { imageDataUrl?: string; execMs?: number },
+    options?: SendToolResultOptions,
   ): void {
     this.sendPayload({
       type: 'tool_result',
@@ -255,7 +289,34 @@ export class LiveSocketClient {
       result,
       ...(options?.imageDataUrl ? { image: options.imageDataUrl } : {}),
       ...(options?.execMs !== undefined ? { execMs: options.execMs } : {}),
+      ...(options?.scheduling !== undefined
+        ? { scheduling: options.scheduling }
+        : {}),
+      ...(options?.willContinue !== undefined
+        ? { willContinue: options.willContinue }
+        : {}),
     });
+  }
+
+  /**
+   * Sends a mid-session `context_update` frame (`systemInstruction` and/or
+   * `tools`, preserving `tools: []` when explicitly passed).
+   */
+  sendContextUpdate(update: ContextUpdatePayload): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    if (update.systemInstruction === undefined && update.tools === undefined) {
+      return false;
+    }
+    this.sendPayload({
+      type: 'context_update',
+      ...(update.systemInstruction !== undefined
+        ? { systemInstruction: update.systemInstruction }
+        : {}),
+      ...(update.tools !== undefined ? { tools: update.tools } : {}),
+    });
+    return true;
   }
 
   /**
@@ -375,6 +436,43 @@ export class LiveSocketClient {
         this.options?.onStateChange?.();
       }
       this.options?.onTurnComplete?.();
+    } else if (type === 'thought') {
+      const text = typeof msg.text === 'string' ? msg.text : '';
+      this.options?.onThought?.(text);
+    } else if (
+      type === 'interaction_status' &&
+      typeof msg.status === 'string'
+    ) {
+      this.interactionStatus = msg.status;
+      this.options?.onInteractionStatus?.(msg.status);
+      this.options?.onStateChange?.();
+    } else if (type === 'generation_complete') {
+      this.options?.onGenerationComplete?.();
+    } else if (type === 'session_resumption_update') {
+      const update: SessionResumptionUpdate = {
+        resumable: msg.resumable === true,
+        ...(typeof msg.newHandle === 'string' && msg.newHandle
+          ? { newHandle: msg.newHandle }
+          : {}),
+        ...(typeof msg.lastConsumedClientMessageIndex === 'number'
+          ? {
+              lastConsumedClientMessageIndex:
+                msg.lastConsumedClientMessageIndex,
+            }
+          : {}),
+      };
+      this.resumable = update.resumable;
+      if (update.newHandle !== undefined) {
+        this.resumptionHandle = update.newHandle;
+      }
+      this.options?.onSessionResumptionUpdate?.(update);
+      this.options?.onStateChange?.();
+    } else if (type === 'go_away') {
+      const timeLeftMs =
+        typeof msg.timeLeftMs === 'number' && Number.isFinite(msg.timeLeftMs)
+          ? msg.timeLeftMs
+          : 0;
+      this.options?.onGoAway?.(timeLeftMs);
     } else if (type === 'proactive_alert') {
       this.options?.onProactiveAlert?.(msg);
     } else if (

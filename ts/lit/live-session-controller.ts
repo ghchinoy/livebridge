@@ -18,6 +18,10 @@ import {
   type LiveSessionConnectOptions,
   type LiveSessionInit,
 } from '../live-session.js';
+import type {
+  ContextUpdatePayload,
+  InteractionStatus,
+} from '../live-socket.js';
 import type { TranscriptItem } from '../transcript-assembler.js';
 import type { PreviewElementProvider } from '../vision-capture.js';
 
@@ -64,6 +68,18 @@ export class LiveSessionController implements ReactiveController {
 
   get sessionLocation(): string {
     return this.session.sessionLocation;
+  }
+
+  get interactionStatus(): InteractionStatus | '' {
+    return this.session.interactionStatus;
+  }
+
+  get resumptionHandle(): string {
+    return this.session.resumptionHandle;
+  }
+
+  get resumable(): boolean {
+    return this.session.resumable;
   }
 
   get isRecording(): boolean {
@@ -120,6 +136,10 @@ export class LiveSessionController implements ReactiveController {
 
   sendText(text: string): boolean {
     return this.session.sendText(text);
+  }
+
+  updateContext(update: ContextUpdatePayload): boolean {
+    return this.session.updateContext(update);
   }
 
   terminate(): void {

@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { FunctionResponseScheduling } from './live-socket.js';
+
+export type FunctionBehavior = 'BLOCKING' | 'NON_BLOCKING';
+
 export interface WebmcpRegisteredTool {
   name: string;
   title?: string;
@@ -83,7 +87,10 @@ export interface WebmcpToolInfo {
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
+  behavior?: FunctionBehavior;
 }
+
+export type PageToolSpec = WebmcpToolInfo;
 
 export type WebmcpToolResult = Record<string, unknown>;
 export type WebmcpCaller = 'live' | 'app' | 'external';
@@ -91,6 +98,8 @@ export type WebmcpCaller = 'live' | 'app' | 'external';
 export interface WebmcpToolExecutionOutput {
   result: WebmcpToolResult;
   imageDataUrl?: string;
+  scheduling?: FunctionResponseScheduling;
+  willContinue?: boolean;
 }
 
 export interface WebmcpToolDefinition<TCtx = { signal: AbortSignal }> {
@@ -100,6 +109,7 @@ export interface WebmcpToolDefinition<TCtx = { signal: AbortSignal }> {
   description: string;
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
+  behavior?: FunctionBehavior;
   readOnly?: boolean;
   consequential?: boolean;
   untrusted?: boolean;
@@ -239,7 +249,10 @@ export class WebmcpToolHost<
     string,
     Promise<WebmcpToolExecutionOutput>
   >();
-  private readonly lastImageByTool = new Map<string, string>();
+  private readonly lastOutputMetaByTool = new Map<
+    string,
+    Omit<WebmcpToolExecutionOutput, 'result'>
+  >();
 
   constructor(
     makeContext: (signal: AbortSignal) => TCtx = (signal: AbortSignal) =>
@@ -295,8 +308,22 @@ export class WebmcpToolHost<
                   options?.signal ?? new AbortController().signal,
                   this.pendingOwn.get(def.name)?.shift()?.caller ?? 'external',
                 );
-                if (out.imageDataUrl) {
-                  this.lastImageByTool.set(def.name, out.imageDataUrl);
+                if (
+                  out.imageDataUrl !== undefined ||
+                  out.scheduling !== undefined ||
+                  out.willContinue !== undefined
+                ) {
+                  this.lastOutputMetaByTool.set(def.name, {
+                    ...(out.imageDataUrl !== undefined
+                      ? { imageDataUrl: out.imageDataUrl }
+                      : {}),
+                    ...(out.scheduling !== undefined
+                      ? { scheduling: out.scheduling }
+                      : {}),
+                    ...(out.willContinue !== undefined
+                      ? { willContinue: out.willContinue }
+                      : {}),
+                  });
                 }
                 return out.result;
               },
@@ -379,6 +406,10 @@ export class WebmcpToolHost<
           );
           continue;
         }
+        const def = this.defs.get(t.name);
+        if (def?.behavior !== undefined) {
+          info.behavior = def.behavior;
+        }
         out.push(info);
       }
       return out;
@@ -388,6 +419,7 @@ export class WebmcpToolHost<
         name: d.name,
         description: d.description,
         inputSchema: d.inputSchema,
+        ...(d.behavior !== undefined ? { behavior: d.behavior } : {}),
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -434,14 +466,14 @@ export class WebmcpToolHost<
             },
           };
         }
-        this.lastImageByTool.delete(name);
+        this.lastOutputMetaByTool.delete(name);
         const queue = this.pendingOwn.get(name) ?? [];
         queue.push(token);
         this.pendingOwn.set(name, queue);
         const raw = await this.executeViaModelContext(tool, args, signal);
-        const capturedImage = this.lastImageByTool.get(name);
-        this.lastImageByTool.delete(name);
-        return { result: parseToolResult(raw), imageDataUrl: capturedImage };
+        const capturedMeta = this.lastOutputMetaByTool.get(name);
+        this.lastOutputMetaByTool.delete(name);
+        return { result: parseToolResult(raw), ...capturedMeta };
       }
       const def = this.defs.get(name);
       if (!def) {
@@ -565,6 +597,8 @@ export class WebmcpToolHost<
     const started = performance.now();
     let result: WebmcpToolResult;
     let imageDataUrl: string | undefined;
+    let scheduling: FunctionResponseScheduling | undefined;
+    let willContinue: boolean | undefined;
     try {
       if (typeof args !== 'object' || args === null || Array.isArray(args)) {
         throw new WebmcpToolError('Arguments must be a JSON object.');
@@ -575,6 +609,8 @@ export class WebmcpToolHost<
       } else {
         result = out.result;
         imageDataUrl = out.imageDataUrl;
+        scheduling = out.scheduling;
+        willContinue = out.willContinue;
       }
     } catch (err) {
       if (signal.aborted) result = { error: 'cancelled' };
@@ -599,7 +635,12 @@ export class WebmcpToolHost<
         imageDataUrl,
       ),
     );
-    return { result, imageDataUrl };
+    return {
+      result,
+      imageDataUrl,
+      ...(scheduling !== undefined ? { scheduling } : {}),
+      ...(willContinue !== undefined ? { willContinue } : {}),
+    };
   }
 }
 
