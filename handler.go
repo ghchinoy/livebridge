@@ -126,6 +126,8 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 
 		toolRunner := buildFixedToolRunner(cfg, r, spec)
 		bCfg := populateBridgeConfig(cfg.Bridge, spec, !cfg.DisableSessionInfo, toolRunner, logger)
+		bCfg.AllowClientSystemInstructionUpdate = false
+		bCfg.AllowClientToolUpdate = false
 		if cfg.AlertBus != nil && cfg.FormatAlert != nil {
 			alerts, unsub := cfg.AlertBus.Subscribe()
 			defer unsub()
@@ -285,6 +287,9 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 
 		toolRunner := buildDynamicToolRunner(cfg, r, spec)
 		bCfg := populateBridgeConfig(cfg.Bridge, spec, !cfg.DisableSessionInfo, toolRunner, logger)
+		bCfg.AllowClientSystemInstructionUpdate = cfg.ClientOverridePolicy.AllowSystemInstruction
+		bCfg.AllowClientToolUpdate = cfg.AllowPageTools
+		bCfg.PageToolPolicy = cfg.PageToolPolicy
 		if cfg.AlertBus != nil && cfg.FormatAlert != nil {
 			alerts, unsub := cfg.AlertBus.Subscribe()
 			defer unsub()
@@ -335,8 +340,9 @@ func buildFixedToolRunner(cfg FixedHandlerConfig, r *http.Request, spec SessionS
 	}
 	if cfg.Registry != nil {
 		return NewToolRunner(ToolRunnerConfig{
-			Registry: cfg.Registry,
-			Timeout:  cfg.ToolTimeout,
+			Registry:       cfg.Registry,
+			Timeout:        cfg.ToolTimeout,
+			OmitScheduling: IsDeepThinking(spec),
 		})
 	}
 	return nil
@@ -353,6 +359,7 @@ func buildDynamicToolRunner(cfg DynamicHandlerConfig, r *http.Request, spec Sess
 			Timeout:          cfg.ToolTimeout,
 			SeeVisualResults: cfg.SeeVisualResults,
 			EmitTiming:       cfg.EmitToolTiming,
+			OmitScheduling:   IsDeepThinking(spec),
 		})
 	}
 	return nil
@@ -387,6 +394,14 @@ func populateBridgeConfig(base BridgeConfig, spec SessionSpec, emitInfo bool, to
 	}
 	if out.Tools == nil {
 		out.Tools = tools
+	}
+	if len(out.ServerDeclarations) == 0 && len(spec.ServerDeclarations) > 0 {
+		if spec.EnableToolCalling == nil || *spec.EnableToolCalling {
+			out.ServerDeclarations = spec.ServerDeclarations
+		}
+	}
+	if spec.EnableGoogleSearch != nil {
+		out.EnableGoogleSearch = *spec.EnableGoogleSearch
 	}
 	out.Logger = logger
 	return out

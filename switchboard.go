@@ -18,11 +18,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"google.golang.org/genai"
@@ -67,20 +69,36 @@ type Timings struct {
 	GoodbyeBackstop time.Duration
 }
 
+// ErrContextUpdateUnsupported is returned by Bridge.SendContextUpdate when the
+// underlying Session does not implement ContextUpdateSession.
+var ErrContextUpdateUnsupported = errors.New("livebridge: upstream session does not support context updates")
+
+// ContextUpdateSession is an optional extension of Session implemented by
+// *genai.Session for mid-session systemInstruction and tool updates.
+type ContextUpdateSession interface {
+	SendContextUpdate(genai.LiveClientContextUpdate) error
+}
+
+var _ ContextUpdateSession = (*genai.Session)(nil)
+
 // ClientMessage represents any runtime JSON frame sent by the browser after
 // initial setup.
 type ClientMessage struct {
-	Type     string         `json:"type"`
-	Action   string         `json:"action,omitempty"`
-	Data     string         `json:"data,omitempty"`
-	MimeType string         `json:"mimeType,omitempty"`
-	ID       string         `json:"id,omitempty"`
-	Name     string         `json:"name,omitempty"`
-	Response map[string]any `json:"response,omitempty"`
-	Result   map[string]any `json:"result,omitempty"`
-	Image    string         `json:"image,omitempty"`
-	Enabled  bool           `json:"enabled,omitempty"`
-	ExecMs   int64          `json:"execMs,omitempty"`
+	Type              string         `json:"type"`
+	Action            string         `json:"action,omitempty"`
+	Data              string         `json:"data,omitempty"`
+	MimeType          string         `json:"mimeType,omitempty"`
+	ID                string         `json:"id,omitempty"`
+	Name              string         `json:"name,omitempty"`
+	Response          map[string]any `json:"response,omitempty"`
+	Result            map[string]any `json:"result,omitempty"`
+	Image             string         `json:"image,omitempty"`
+	Enabled           bool           `json:"enabled,omitempty"`
+	ExecMs            int64          `json:"execMs,omitempty"`
+	Scheduling        string         `json:"scheduling,omitempty"`
+	WillContinue      *bool          `json:"willContinue,omitempty"`
+	SystemInstruction *string        `json:"systemInstruction,omitempty"`
+	Tools             *[]PageTool    `json:"tools,omitempty"`
 }
 
 // BridgeConfig configures a single bridged browser <-> Gemini Live session.
@@ -111,6 +129,22 @@ type BridgeConfig struct {
 	// ImmediateSessionCapClose closes the WebSocket immediately after sending the
 	// session_limit_reached status message rather than waiting SessionCapGrace.
 	ImmediateSessionCapClose bool
+
+	// AllowClientSystemInstructionUpdate permits browser "context_update" frames
+	// to replace the session's system instruction mid-session (safe default: false).
+	AllowClientSystemInstructionUpdate bool
+	// AllowClientToolUpdate permits browser "context_update" frames to replace
+	// browser-advertised page tools mid-session (safe default: false).
+	AllowClientToolUpdate bool
+	// PageToolPolicy validates page tools supplied in mid-session "context_update"
+	// frames when AllowClientToolUpdate is true.
+	PageToolPolicy PageToolPolicy
+	// ServerDeclarations holds server-side FunctionDeclarations preserved across
+	// mid-session client tool updates.
+	ServerDeclarations []*genai.FunctionDeclaration
+	// EnableGoogleSearch preserves the GoogleSearch tool across mid-session
+	// client tool updates.
+	EnableGoogleSearch bool
 
 	Tools  *ToolRunner
 	Alerts <-chan Alert
@@ -226,6 +260,18 @@ func (b *Bridge) SendToolResponses(responses []*genai.FunctionResponse) error {
 	b.sendMu.Lock()
 	defer b.sendMu.Unlock()
 	return b.upstream.SendToolResponse(genai.LiveSendToolResponseParameters{FunctionResponses: responses})
+}
+
+// SendContextUpdate sends a serialized LiveClientContextUpdate to the upstream
+// Live session when it implements ContextUpdateSession.
+func (b *Bridge) SendContextUpdate(update genai.LiveClientContextUpdate) error {
+	cs, ok := b.upstream.(ContextUpdateSession)
+	if !ok {
+		return ErrContextUpdateUnsupported
+	}
+	b.sendMu.Lock()
+	defer b.sendMu.Unlock()
+	return cs.SendContextUpdate(update)
 }
 
 // Forward executes send and triggers Shutdown(1011) if the upstream session failed.
@@ -379,6 +425,12 @@ func (b *Bridge) receiveLoop() {
 		if msg.SetupComplete != nil {
 			b.handleSetupComplete()
 		}
+		if msg.SessionResumptionUpdate != nil {
+			b.handleSessionResumptionUpdate(msg.SessionResumptionUpdate)
+		}
+		if msg.GoAway != nil {
+			b.handleGoAway(msg.GoAway)
+		}
 		if msg.ServerContent != nil && !b.handleServerContent(msg.ServerContent) {
 			return
 		}
@@ -410,6 +462,29 @@ func (b *Bridge) handleSetupComplete() {
 	}()
 }
 
+func (b *Bridge) handleSessionResumptionUpdate(u *genai.LiveServerSessionResumptionUpdate) {
+	payload := map[string]any{
+		"type":      "session_resumption_update",
+		"resumable": u.Resumable,
+	}
+	if u.NewHandle != "" {
+		payload["newHandle"] = u.NewHandle
+	}
+	if u.LastConsumedClientMessageIndex > 0 {
+		payload["lastConsumedClientMessageIndex"] = u.LastConsumedClientMessageIndex
+	}
+	b.WriteJSON(payload)
+}
+
+func (b *Bridge) handleGoAway(g *genai.LiveServerGoAway) {
+	timeLeftMs := g.TimeLeft.Milliseconds()
+	b.logger.Info("upstream go_away received", "timeLeftMs", timeLeftMs)
+	b.WriteJSON(map[string]any{
+		"type":       "go_away",
+		"timeLeftMs": timeLeftMs,
+	})
+}
+
 func (b *Bridge) handleToolCancellation(ids []string) {
 	b.logger.Info("tool calls cancelled", "ids", ids)
 	if b.cfg.Tools != nil {
@@ -422,7 +497,14 @@ func (b *Bridge) handleToolCancellation(ids []string) {
 func (b *Bridge) handleServerContent(content *genai.LiveServerContent) bool {
 	if content.ModelTurn != nil {
 		for _, part := range content.ModelTurn.Parts {
-			if part == nil || part.Thought {
+			if part == nil {
+				continue
+			}
+			if part.Thought {
+				if part.Text != "" {
+					b.logger.Debug("thought", "runes", utf8.RuneCountInString(part.Text))
+					b.WriteJSON(map[string]string{"type": "thought", "text": part.Text})
+				}
 				continue
 			}
 			if part.InlineData != nil {
@@ -439,6 +521,15 @@ func (b *Bridge) handleServerContent(content *genai.LiveServerContent) bool {
 	b.relayTranscription("input_transcript", content.InputTranscription)
 	b.relayTranscription("output_transcript", content.OutputTranscription)
 
+	if content.GenerationComplete {
+		b.WriteJSON(map[string]string{"type": "generation_complete"})
+	}
+	if content.InteractionStatus != "" && content.InteractionStatus != genai.InteractionStatusUnspecified {
+		b.WriteJSON(map[string]string{
+			"type":   "interaction_status",
+			"status": string(content.InteractionStatus),
+		})
+	}
 	if content.Interrupted {
 		b.turnInterrupted = true
 		b.logger.Debug("model turn interrupted", "audioChunks", b.turnAudioChunks, "audioBytes", b.turnAudioBytes)
@@ -685,12 +776,76 @@ func (b *Bridge) handleClientMessage(msg ClientMessage) {
 		if payload == nil {
 			payload = msg.Result
 		}
-		b.cfg.Tools.CompletePageCall(msg.ID, msg.Name, payload, msg.Image, msg.ExecMs, b.WriteJSON, b.SendRealtime, b.SendToolResponses, b.onUpstreamSendErr)
+		b.cfg.Tools.CompletePageCallWithOptions(
+			msg.ID, msg.Name, payload, msg.Image, msg.ExecMs,
+			b.WriteJSON, b.SendRealtime, b.SendToolResponses, b.onUpstreamSendErr,
+			PageCallOptions{
+				Scheduling:   msg.Scheduling,
+				WillContinue: msg.WillContinue,
+			},
+		)
+	case "context_update":
+		b.handleContextUpdate(msg)
 	default:
 		if b.cfg.OnCustomClientMessage != nil {
 			b.cfg.OnCustomClientMessage(b, msg)
 		}
 	}
+}
+
+func (b *Bridge) handleContextUpdate(msg ClientMessage) {
+	var cu genai.LiveClientContextUpdate
+	hasUpdate := false
+
+	if msg.SystemInstruction != nil {
+		if !b.cfg.AllowClientSystemInstructionUpdate {
+			b.logger.Warn("ignoring disallowed client context_update systemInstruction",
+				"runes", utf8.RuneCountInString(*msg.SystemInstruction))
+		} else if text := TruncateRunes(strings.TrimSpace(*msg.SystemInstruction), MaxSystemInstructionChars); text != "" {
+			cu.SystemInstruction = &genai.Content{
+				Parts: []*genai.Part{{Text: text}},
+			}
+			hasUpdate = true
+		}
+	}
+
+	if msg.Tools != nil {
+		if !b.cfg.AllowClientToolUpdate {
+			b.logger.Warn("ignoring disallowed client context_update tools", "count", len(*msg.Tools))
+		} else {
+			pageDecls, rejected := DeclarationsFromPageTools(*msg.Tools, b.cfg.PageToolPolicy)
+			if len(rejected) > 0 {
+				b.WriteJSON(map[string]any{
+					"type":     "tools_rejected",
+					"rejected": rejected,
+				})
+			}
+			var decls []*genai.FunctionDeclaration
+			decls = append(decls, b.cfg.ServerDeclarations...)
+			decls = append(decls, pageDecls...)
+
+			var tools []*genai.Tool
+			if b.cfg.EnableGoogleSearch || len(decls) > 0 {
+				tool := &genai.Tool{}
+				if b.cfg.EnableGoogleSearch {
+					tool.GoogleSearch = &genai.GoogleSearch{}
+				}
+				if len(decls) > 0 {
+					tool.FunctionDeclarations = decls
+				}
+				tools = []*genai.Tool{tool}
+			}
+			cu.Tools = &genai.LiveClientContextUpdateTools{Tools: tools}
+			hasUpdate = true
+		}
+	}
+
+	if !hasUpdate {
+		return
+	}
+	b.Forward("context update", func() error {
+		return b.SendContextUpdate(cu)
+	})
 }
 
 func (b *Bridge) requestTerminate() {
