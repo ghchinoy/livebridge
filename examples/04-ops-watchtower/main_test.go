@@ -116,8 +116,11 @@ func TestWatchtower_IncidentBacklogAndVisualPageToolRelay(t *testing.T) {
 	sess.mu.Lock()
 	ev := strings.Join(sess.events, ",")
 	sess.mu.Unlock()
-	if !strings.Contains(ev, "video:image/jpeg,tool:set_node_status") {
-		t.Errorf("newWatchtowerMux(SeeVisualResults) upstream events = %q, want substring %q", ev, "video:image/jpeg,tool:set_node_status")
+	if !strings.Contains(ev, "tool:set_node_status[image/jpeg]") {
+		t.Errorf("newWatchtowerMux(SeeVisualResults) upstream events = %q, want substring %q", ev, "tool:set_node_status[image/jpeg]")
+	}
+	if strings.Contains(ev, "video:image/jpeg") {
+		t.Errorf("newWatchtowerMux(SeeVisualResults) unexpectedly sent separate realtime video frame: %q", ev)
 	}
 }
 
@@ -198,7 +201,11 @@ func (s *watchFakeSession) SendToolResponse(p genai.LiveSendToolResponseParamete
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range p.FunctionResponses {
-		s.events = append(s.events, "tool:"+r.Name)
+		ev := "tool:" + r.Name
+		if len(r.Parts) > 0 && r.Parts[0].InlineData != nil {
+			ev += "[" + r.Parts[0].InlineData.MIMEType + "]"
+		}
+		s.events = append(s.events, ev)
 	}
 	return nil
 }

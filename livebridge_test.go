@@ -245,89 +245,129 @@ func TestToolRunner_AsyncServerCallAndCancellation(t *testing.T) {
 	}
 }
 
-func TestBridge_PageRelayInjectsVideoBeforeToolResponse(t *testing.T) {
-	fake := newFakeLiveSession()
-	runner := NewToolRunner(ToolRunnerConfig{
-		AllowPageRelay:   true,
-		SeeVisualResults: true,
-		EmitTiming:       true,
-		Timeout:          2 * time.Second,
-	})
-	upgrader := NewOriginPolicy("").Upgrader()
-	handlerDone := make(chan struct{})
+func TestBridge_PageRelayVisualResults(t *testing.T) {
+	imgBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0}
+	imgURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(imgBytes)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer close(handlerDone)
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		ws := NewSafeConn(conn)
-		ws.SetReadLimit(MaxClientMessageBytes)
-		b := NewBridge(r.Context(), ws, fake, BridgeConfig{
-			Mode:  ModeAudio,
-			Model: DefaultModel,
-			Tools: runner,
+	runVisualRelay := func(t *testing.T, delivery VisualResultDelivery) *fakeLiveSession {
+		t.Helper()
+		fake := newFakeLiveSession()
+		runner := NewToolRunner(ToolRunnerConfig{
+			AllowPageRelay:       true,
+			SeeVisualResults:     true,
+			VisualResultDelivery: delivery,
+			EmitTiming:           true,
+			Timeout:              2 * time.Second,
 		})
-		b.Run()
-	}))
-	defer srv.Close()
+		upgrader := NewOriginPolicy("").Upgrader()
+		handlerDone := make(chan struct{})
 
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
-	if err != nil {
-		t.Fatalf("websocket.Dial(%q) failed: %v", srv.URL, err)
-	}
-	defer func() { _ = conn.Close() }()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(handlerDone)
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			ws := NewSafeConn(conn)
+			ws.SetReadLimit(MaxClientMessageBytes)
+			b := NewBridge(r.Context(), ws, fake, BridgeConfig{
+				Mode:  ModeAudio,
+				Model: DefaultModel,
+				Tools: runner,
+			})
+			b.Run()
+		}))
+		defer srv.Close()
 
-	fake.recvCh <- &genai.LiveServerMessage{
-		ToolCall: &genai.LiveServerToolCall{
-			FunctionCalls: []*genai.FunctionCall{{
-				ID:   "webmcp-7",
-				Name: "generate_image",
-				Args: map[string]any{"prompt": "mountain"},
-			}},
-		},
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial(%q) failed: %v", srv.URL, err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		fake.recvCh <- &genai.LiveServerMessage{
+			ToolCall: &genai.LiveServerToolCall{
+				FunctionCalls: []*genai.FunctionCall{{
+					ID:   "webmcp-7",
+					Name: "generate_image",
+					Args: map[string]any{"prompt": "mountain"},
+				}},
+			},
+		}
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var callMsg map[string]any
+		if err := conn.ReadJSON(&callMsg); err != nil {
+			t.Fatalf("conn.ReadJSON(tool_call) failed: %v", err)
+		}
+		if callMsg["type"] != "tool_call" || callMsg["id"] != "webmcp-7" {
+			t.Fatalf("ToolRunner.Dispatch(generate_image) browser frame = %+v, want tool_call id=webmcp-7", callMsg)
+		}
+
+		if err := conn.WriteJSON(map[string]any{
+			"type":   "tool_result",
+			"id":     "webmcp-7",
+			"result": map[string]any{"assetId": "a1"},
+			"image":  imgURL,
+			"execMs": 42,
+		}); err != nil {
+			t.Fatalf("conn.WriteJSON(tool_result) failed: %v", err)
+		}
+
+		var timingMsg map[string]any
+		if err := conn.ReadJSON(&timingMsg); err != nil {
+			t.Fatalf("conn.ReadJSON(tool_timing) failed: %v", err)
+		}
+		if got := timingMsg["type"]; got != "tool_timing" {
+			t.Errorf("ToolRunner.CompletePageCall(webmcp-7) frame type = %v, want %q", got, "tool_timing")
+		}
+
+		_ = conn.Close()
+		<-handlerDone
+		return fake
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var callMsg map[string]any
-	if err := conn.ReadJSON(&callMsg); err != nil {
-		t.Fatalf("conn.ReadJSON(tool_call) failed: %v", err)
-	}
-	if callMsg["type"] != "tool_call" || callMsg["id"] != "webmcp-7" {
-		t.Fatalf("ToolRunner.Dispatch(generate_image) browser frame = %+v, want tool_call id=webmcp-7", callMsg)
-	}
+	t.Run("inline_parts_default", func(t *testing.T) {
+		fake := runVisualRelay(t, "")
+		fake.mu.Lock()
+		gotEvents := append([]string(nil), fake.events...)
+		gotToolResp := append([]genai.LiveSendToolResponseParameters(nil), fake.toolResp...)
+		fake.mu.Unlock()
 
-	imgURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte{0xFF, 0xD8, 0xFF, 0xE0})
-	if err := conn.WriteJSON(map[string]any{
-		"type":   "tool_result",
-		"id":     "webmcp-7",
-		"result": map[string]any{"assetId": "a1"},
-		"image":  imgURL,
-		"execMs": 42,
-	}); err != nil {
-		t.Fatalf("conn.WriteJSON(tool_result) failed: %v", err)
-	}
+		wantEvents := []string{"tool:webmcp-7:generate_image"}
+		if diff := cmp.Diff(wantEvents, gotEvents); diff != "" {
+			t.Errorf("ToolRunner.CompletePageCall(inline_parts) upstream events diff (-want +got):\n%s", diff)
+		}
+		if len(gotToolResp) != 1 || len(gotToolResp[0].FunctionResponses) != 1 {
+			t.Fatalf("toolResp = %+v, want 1 FunctionResponse", gotToolResp)
+		}
+		fr := gotToolResp[0].FunctionResponses[0]
+		if len(fr.Parts) != 1 || fr.Parts[0].InlineData == nil {
+			t.Fatalf("FunctionResponse.Parts = %+v, want 1 InlineData part", fr.Parts)
+		}
+		if got := fr.Parts[0].InlineData.MIMEType; got != "image/jpeg" {
+			t.Errorf("InlineData.MIMEType = %q, want %q", got, "image/jpeg")
+		}
+		if !bytes.Equal(fr.Parts[0].InlineData.Data, imgBytes) {
+			t.Errorf("InlineData.Data = %x, want %x", fr.Parts[0].InlineData.Data, imgBytes)
+		}
+	})
 
-	var timingMsg map[string]any
-	if err := conn.ReadJSON(&timingMsg); err != nil {
-		t.Fatalf("conn.ReadJSON(tool_timing) failed: %v", err)
-	}
-	if got := timingMsg["type"]; got != "tool_timing" {
-		t.Errorf("ToolRunner.CompletePageCall(webmcp-7) frame type = %v, want %q", got, "tool_timing")
-	}
+	t.Run("realtime_video_fallback", func(t *testing.T) {
+		fake := runVisualRelay(t, VisualResultRealtimeVideo)
+		fake.mu.Lock()
+		gotEvents := append([]string(nil), fake.events...)
+		gotToolResp := append([]genai.LiveSendToolResponseParameters(nil), fake.toolResp...)
+		fake.mu.Unlock()
 
-	_ = conn.Close()
-	<-handlerDone
-
-	fake.mu.Lock()
-	gotEvents := append([]string(nil), fake.events...)
-	fake.mu.Unlock()
-
-	wantEvents := []string{"video:image/jpeg", "tool:webmcp-7:generate_image"}
-	if diff := cmp.Diff(wantEvents, gotEvents); diff != "" {
-		t.Errorf("ToolRunner.CompletePageCall(SeeVisualResults) upstream events diff (-want +got):\n%s", diff)
-	}
+		wantEvents := []string{"video:image/jpeg", "tool:webmcp-7:generate_image"}
+		if diff := cmp.Diff(wantEvents, gotEvents); diff != "" {
+			t.Errorf("ToolRunner.CompletePageCall(realtime_video) upstream events diff (-want +got):\n%s", diff)
+		}
+		if len(gotToolResp) == 1 && len(gotToolResp[0].FunctionResponses) == 1 && len(gotToolResp[0].FunctionResponses[0].Parts) != 0 {
+			t.Errorf("realtime_video fallback unexpectedly attached Parts: %+v", gotToolResp[0].FunctionResponses[0].Parts)
+		}
+	})
 }
 
 func TestToolRunner_CompletePageCallRequiresActiveRelayAndPendingCall(t *testing.T) {
@@ -375,13 +415,16 @@ func TestToolRunner_CompletePageCallRequiresActiveRelayAndPendingCall(t *testing
 		})
 		defer runner.Close()
 
-		var realtimeCalls, responseCalls int
+		var realtimeCalls, responseCalls, inlineParts int
 		sendRT := func(genai.LiveSendRealtimeInputParameters) error {
 			realtimeCalls++
 			return nil
 		}
-		sendResp := func([]*genai.FunctionResponse) error {
+		sendResp := func(resps []*genai.FunctionResponse) error {
 			responseCalls++
+			for _, r := range resps {
+				inlineParts += len(r.Parts)
+			}
 			return nil
 		}
 
@@ -389,8 +432,8 @@ func TestToolRunner_CompletePageCallRequiresActiveRelayAndPendingCall(t *testing
 		if ok := runner.CompletePageCall("unknown-1", "draw_box", map[string]any{"ok": true}, imgURL, 5, nil, sendRT, sendResp, nil); ok {
 			t.Errorf("CompletePageCall(unknown-1) = true, want false")
 		}
-		if realtimeCalls != 0 || responseCalls != 0 {
-			t.Errorf("CompletePageCall(unknown-1) side effects = (realtime=%d, response=%d), want (0, 0)", realtimeCalls, responseCalls)
+		if realtimeCalls != 0 || responseCalls != 0 || inlineParts != 0 {
+			t.Errorf("CompletePageCall(unknown-1) side effects = (realtime=%d, response=%d, parts=%d), want (0, 0, 0)", realtimeCalls, responseCalls, inlineParts)
 		}
 
 		// Dispatch a real pending page call, complete it once, and verify duplicate is rejected.
@@ -407,14 +450,14 @@ func TestToolRunner_CompletePageCallRequiresActiveRelayAndPendingCall(t *testing
 		if ok := runner.CompletePageCall("page-1", "", map[string]any{"ok": true}, imgURL, 5, nil, sendRT, sendResp, nil); !ok {
 			t.Fatalf("CompletePageCall(page-1) first call = false, want true")
 		}
-		if realtimeCalls != 1 || responseCalls != 1 {
-			t.Fatalf("CompletePageCall(page-1) first call side effects = (realtime=%d, response=%d), want (1, 1)", realtimeCalls, responseCalls)
+		if realtimeCalls != 0 || responseCalls != 1 || inlineParts != 1 {
+			t.Fatalf("CompletePageCall(page-1) first call side effects = (realtime=%d, response=%d, parts=%d), want (0, 1, 1)", realtimeCalls, responseCalls, inlineParts)
 		}
 		if ok := runner.CompletePageCall("page-1", "draw_box", map[string]any{"ok": true}, imgURL, 5, nil, sendRT, sendResp, nil); ok {
 			t.Errorf("CompletePageCall(page-1) duplicate call = true, want false")
 		}
-		if realtimeCalls != 1 || responseCalls != 1 {
-			t.Errorf("CompletePageCall(page-1) duplicate call side effects = (realtime=%d, response=%d), want (1, 1)", realtimeCalls, responseCalls)
+		if realtimeCalls != 0 || responseCalls != 1 || inlineParts != 1 {
+			t.Errorf("CompletePageCall(page-1) duplicate call side effects = (realtime=%d, response=%d, parts=%d), want (0, 1, 1)", realtimeCalls, responseCalls, inlineParts)
 		}
 	})
 }

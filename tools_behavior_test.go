@@ -513,3 +513,92 @@ func TestToolRunner_CompletePageCallWithOptions_WillContinueLifecycle(t *testing
 		}
 	})
 }
+
+func TestToolRunner_MultimodalFunctionResponseParts(t *testing.T) {
+	t.Run("server_tool_meta_parts", func(t *testing.T) {
+		reg := NewFuncRegistry()
+		pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A}
+		reg.RegisterWithMeta(FuncSpec{
+			Declaration: &genai.FunctionDeclaration{Name: "render_chart"},
+		}, func(_ context.Context, _ map[string]any) (map[string]any, ToolResponseMeta, error) {
+			return map[string]any{"ok": true}, ToolResponseMeta{
+				Parts: []*genai.FunctionResponsePart{
+					genai.NewFunctionResponsePartFromBytes(pngBytes, "image/png"),
+				},
+			}, nil
+		})
+
+		runner := NewToolRunner(ToolRunnerConfig{Registry: reg, Timeout: time.Second})
+		defer runner.Close()
+
+		gotCh := make(chan []*genai.FunctionResponse, 1)
+		runner.Dispatch(
+			context.Background(),
+			&genai.LiveServerToolCall{FunctionCalls: []*genai.FunctionCall{{ID: "srv-img-1", Name: "render_chart"}}},
+			func(any) {},
+			nil,
+			func(resps []*genai.FunctionResponse) error {
+				gotCh <- resps
+				return nil
+			},
+			nil,
+		)
+
+		select {
+		case resps := <-gotCh:
+			if len(resps) != 1 || len(resps[0].Parts) != 1 || resps[0].Parts[0].InlineData == nil {
+				t.Fatalf("server FunctionResponse.Parts = %+v, want 1 InlineData part", resps)
+			}
+			if got := resps[0].Parts[0].InlineData.MIMEType; got != "image/png" {
+				t.Errorf("InlineData.MIMEType = %q, want %q", got, "image/png")
+			}
+			if string(resps[0].Parts[0].InlineData.Data) != string(pngBytes) {
+				t.Errorf("InlineData.Data = %x, want %x", resps[0].Parts[0].InlineData.Data, pngBytes)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for server multimodal FunctionResponse")
+		}
+	})
+
+	t.Run("page_call_options_parts_combined_with_image", func(t *testing.T) {
+		runner := NewToolRunner(ToolRunnerConfig{
+			AllowPageRelay:   true,
+			SeeVisualResults: true,
+			Timeout:          time.Second,
+		})
+		defer runner.Close()
+
+		runner.Dispatch(
+			context.Background(),
+			&genai.LiveServerToolCall{FunctionCalls: []*genai.FunctionCall{{ID: "page-img-1", Name: "capture"}}},
+			func(any) {},
+			nil,
+			func([]*genai.FunctionResponse) error { return nil },
+			nil,
+		)
+
+		extraPart := genai.NewFunctionResponsePartFromBytes([]byte("extra"), "image/png")
+		imgURL := "data:image/jpeg;base64,/9j/4A=="
+		var got []*genai.FunctionResponse
+		ok := runner.CompletePageCallWithOptions(
+			"page-img-1", "capture", map[string]any{"ok": true}, imgURL, 5,
+			nil, nil,
+			func(resps []*genai.FunctionResponse) error {
+				got = resps
+				return nil
+			},
+			nil,
+			PageCallOptions{Parts: []*genai.FunctionResponsePart{extraPart}},
+		)
+		if !ok {
+			t.Fatal("CompletePageCallWithOptions = false, want true")
+		}
+		if len(got) != 1 || len(got[0].Parts) != 2 {
+			t.Fatalf("FunctionResponse.Parts = %+v, want 2 parts", got)
+		}
+		if got[0].Parts[0].InlineData.MIMEType != "image/png" || got[0].Parts[1].InlineData.MIMEType != "image/jpeg" {
+			t.Errorf("Parts MIME types = [%q, %q], want [image/png, image/jpeg]",
+				got[0].Parts[0].InlineData.MIMEType, got[0].Parts[1].InlineData.MIMEType)
+		}
+	})
+}

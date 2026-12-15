@@ -172,12 +172,13 @@ type DynamicHandlerConfig struct {
 	Registry *FuncRegistry
 	// AllowPageTools enables browser-advertised WebMCP page tools from the
 	// initial setup payload ("tools": [...]) and relays calls over WebSocket.
-	AllowPageTools   bool
-	PageToolPolicy   PageToolPolicy
-	ToolTimeout      time.Duration
-	SeeVisualResults bool
-	EmitToolTiming   bool
-	NewTools         func(r *http.Request, spec SessionSpec) *ToolRunner
+	AllowPageTools       bool
+	PageToolPolicy       PageToolPolicy
+	ToolTimeout          time.Duration
+	SeeVisualResults     bool
+	VisualResultDelivery VisualResultDelivery
+	EmitToolTiming       bool
+	NewTools             func(r *http.Request, spec SessionSpec) *ToolRunner
 
 	AlertBus    *AlertBus
 	FormatAlert func(Alert) (prompt string, browserMsg any)
@@ -354,12 +355,13 @@ func buildDynamicToolRunner(cfg DynamicHandlerConfig, r *http.Request, spec Sess
 	}
 	if cfg.Registry != nil || cfg.AllowPageTools {
 		return NewToolRunner(ToolRunnerConfig{
-			Registry:         cfg.Registry,
-			AllowPageRelay:   cfg.AllowPageTools,
-			Timeout:          cfg.ToolTimeout,
-			SeeVisualResults: cfg.SeeVisualResults,
-			EmitTiming:       cfg.EmitToolTiming,
-			OmitScheduling:   IsDeepThinking(spec),
+			Registry:             cfg.Registry,
+			AllowPageRelay:       cfg.AllowPageTools,
+			Timeout:              cfg.ToolTimeout,
+			SeeVisualResults:     cfg.SeeVisualResults,
+			VisualResultDelivery: cfg.VisualResultDelivery,
+			EmitTiming:           cfg.EmitToolTiming,
+			OmitScheduling:       IsDeepThinking(spec),
 		})
 	}
 	return nil

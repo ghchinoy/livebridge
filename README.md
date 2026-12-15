@@ -132,7 +132,7 @@ go run .
 | **Farewell speech cut off on barge-in** | `TerminateGate` skips an interrupted turn's `TurnComplete` and closes only on the farewell turn's own `TurnComplete` (backed by a `12s` timer). |
 | **Avatar video freezes or stutters between speech turns** | `SniffMP4` extracts `avcC` codecs on the first fragment; `Fmp4Player` buffers a jitter pre-roll cushion (`preRollMs` + `notifyTurnComplete()`), performs range-aware PTS gap recovery, trims buffered future media on barge-in, and evicts old ranges on `QuotaExceededError`. |
 | **Untrusted clients overriding server persona / billing flags or pinning idle WebSockets** | `NewDynamicHandler` enforces a safe-by-default `ClientOverridePolicy` (explicit opt-ins per field group, optional `1007` rejection) and a `10s` `InitialConfigTimeout` (closing idle upgraded sockets with `1008`). |
-| **Browser tools lack visual grounding** | `WebmcpToolHost` + `ToolRunner` (`SeeVisualResults: true`) inject `<canvas>` JPEG snapshots via `SendRealtimeInput({Video})` strictly *before* `SendToolResponse`. |
+| **Browser tools lack visual grounding** | `WebmcpToolHost` + `ToolRunner` (`SeeVisualResults: true`) embed `<canvas>` PNG/JPEG snapshots inline inside `FunctionResponse.Parts` for same-turn visual grounding (with `VisualResultRealtimeVideo` fallback). |
 
 In [`examples/03-code-assistant`](examples/03-code-assistant/), replacing copy-pasted switchboard files and inline Web Audio/MSE scripts with `livebridge` + `livebridge/browser` reduced total application code from **~3,100+ lines (18 files) to ~360 lines (3 files)**.
 

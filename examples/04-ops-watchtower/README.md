@@ -3,7 +3,7 @@
 Showcases the full agentic surface of **`github.com/ghchinoy/livebridge`** and **`@ghchinoy/livebridge/lit`**.
 
 1. **Lit 3 Reactive Controller (`LiveSessionController`):** Declarative `<ops-watchtower-app>` custom element powered by `@ghchinoy/livebridge/lit`.
-2. **Browser WebMCP Page Tools with Pre-Response Vision (`SeeVisualResults: true`):** `inspect_topology` and `set_node_status` repaint an HTML5 `<canvas>` and return a JPEG snapshot (`imageDataUrl`). `livebridge.ToolRunner` injects that JPEG via `SendRealtimeInput({Video})` strictly *before* `SendToolResponse` so Gemini sees the updated diagram before speaking.
+2. **Browser WebMCP Page Tools with Same-Turn Multimodal Vision (`SeeVisualResults: true`):** `inspect_topology` and `set_node_status` repaint an HTML5 `<canvas>` and return a JPEG snapshot (`imageDataUrl`). `livebridge.ToolRunner` embeds that JPEG directly inside `FunctionResponse.Parts` so Gemini sees the updated diagram in the same turn before speaking.
 3. **Proactive Multi-Tab Operational Alerts (`AlertBus` + `FormatUntrustedAlert` + `ChimeSynth`):** `POST /api/incident` buffers pre-session alerts and fans out live alerts across all open tabs with prompt-injection delimiters and non-overlapping Web Audio chimes (`deferPlayback`).
 
 ## Quickstart
