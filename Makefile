@@ -21,6 +21,7 @@
 LUMINOUS_THEME ?= ../graphviz-style/theme/luminous.gvpr
 DOT_SOURCES := $(wildcard docs/assets/*.dot)
 
+PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/...
 EXAMPLES_GO := examples/01-minimal-voice examples/02-avatar-desk \
 	examples/03-code-assistant examples/04-ops-watchtower
 EXAMPLES_FE := examples/02-avatar-desk/frontend examples/04-ops-watchtower/frontend
@@ -71,7 +72,7 @@ check-version:
 	@node -e 'const fs=require("node:fs"); const pkg=JSON.parse(fs.readFileSync("package.json","utf8")).version; const go=(fs.readFileSync("version.go","utf8").match(/Version\s*=\s*"([^"]+)"/)||[])[1]; const ts=(fs.readFileSync("ts/index.ts","utf8").match(/VERSION\s*=\s*\x27([^\x27]+)\x27/)||[])[1]; if(!pkg||pkg!==go||pkg!==ts){console.error("Version mismatch:",{pkg,go,ts});process.exit(1);} console.log("Lockstep version verified:",pkg);'
 
 build: bundle
-	@go build . ./browser/...
+	@go build $(PACKAGES_GO)
 	@for d in $(EXAMPLES_GO); do (cd $$d && go build -o /dev/null .) || exit 1; done
 	@for fe in $(EXAMPLES_FE); do (cd $$fe && npm run build) || exit 1; done
 
@@ -79,10 +80,10 @@ lint: check-version check-bundle
 	@test -f dist/index.d.ts || npm run --silent build:esm
 	@unformatted="$$(gofmt -s -l $$(find . -name '*.go' -not -path '*/node_modules/*' -not -path './.dolt/*'))"; \
 		test -z "$$unformatted" || { echo "gofmt -s needed:"; echo "$$unformatted"; exit 1; }
-	@go vet . ./browser/...
+	@go vet $(PACKAGES_GO)
 	@for d in $(EXAMPLES_GO); do (cd $$d && go vet .) || exit 1; done
 	@if command -v golangci-lint >/dev/null; then \
-		golangci-lint run . ./browser/... && \
+		golangci-lint run $(PACKAGES_GO) && \
 		for d in $(EXAMPLES_GO); do (cd $$d && golangci-lint run .) || exit 1; done; \
 	fi
 	@if command -v addlicense >/dev/null; then \
@@ -102,7 +103,7 @@ license:
 test: test-go test-ts test-examples
 
 test-go:
-	@go test -race . ./browser/...
+	@go test -race $(PACKAGES_GO)
 
 test-ts:
 	@npm test
@@ -116,4 +117,4 @@ test-live:
 		go test -run 'TestLiveSmoke' -v -count=1 .
 
 vulncheck:
-	@GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@latest . ./browser/...
+	@GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@latest $(PACKAGES_GO)
