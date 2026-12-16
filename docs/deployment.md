@@ -176,7 +176,8 @@ bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
 rateLimiter := auth.NewIPRateLimiter(auth.RateLimitConfig{}) // TrustProxyHeaders: false
 sessionCap := auth.NewSessionCap(16)
 
-slog.Info("open local UI", "url", bootstrap.BootstrapURL("http://"+addr))
+// Print the single-use URL directly to stderr for the local operator; never emit bootstrap tokens to shared structured logs.
+fmt.Fprintf(os.Stderr, "Open local UI: %s\n", bootstrap.BootstrapURL("http://"+addr))
 
 protected := hostGuard.Middleware(
 	rateLimiter.Middleware(
