@@ -3,7 +3,7 @@ module minimal-voice
 go 1.26.10
 
 require (
-	github.com/ghchinoy/livebridge v0.3.1
+	github.com/ghchinoy/livebridge v0.4.0
 	github.com/gorilla/websocket v1.5.3
 	google.golang.org/genai v1.79.1
 )
