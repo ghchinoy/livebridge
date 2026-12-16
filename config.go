@@ -445,7 +445,11 @@ func MergeSessionSpecWithPolicy(base, client SessionSpec, allowedModels, allowed
 	rejected = mergeSessionResumptionOverrides(&out, client, policy.AllowSessionResumption, rejected)
 
 	if len(client.PageTools) > 0 {
-		out.PageTools = client.PageTools
+		if len(client.PageTools) > defaultMaxPageToolScan {
+			out.PageTools = slices.Clone(client.PageTools[:defaultMaxPageToolScan])
+		} else {
+			out.PageTools = client.PageTools
+		}
 	}
 	return out, rejected
 }

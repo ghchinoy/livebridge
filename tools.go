@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -37,7 +38,21 @@ const (
 	DefaultMaxPageTools       = 32
 	DefaultMaxToolDescRunes   = 1024
 	DefaultMaxToolSchemaBytes = 8 << 10
+
+	maxPageToolScanMultiplier = 4
+	defaultMaxPageToolScan    = DefaultMaxPageTools * maxPageToolScanMultiplier
 )
+
+func maxPageToolScanLimit(policy PageToolPolicy) int {
+	maxTools := policy.MaxTools
+	if maxTools <= 0 {
+		maxTools = DefaultMaxPageTools
+	}
+	if maxTools > math.MaxInt/maxPageToolScanMultiplier {
+		return math.MaxInt
+	}
+	return maxTools * maxPageToolScanMultiplier
+}
 
 var pageToolNamePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
 
@@ -112,31 +127,46 @@ func DeclarationsFromPageTools(tools []PageTool, policy PageToolPolicy) (decls [
 		maxSchema = DefaultMaxToolSchemaBytes
 	}
 
-	seen := make(map[string]bool, len(tools))
-	for _, t := range tools {
-		t.InputSchema = unwrapJSONSchema(t.InputSchema)
+	maxScan := maxPageToolScanLimit(policy)
+	maxRejected := maxTools
+	seen := make(map[string]bool, min(len(tools), maxTools))
+	omitted := 0
+	addRejected := func(reason string) {
+		if len(rejected) < maxRejected {
+			rejected = append(rejected, reason)
+		} else {
+			omitted++
+		}
+	}
+
+	for i, t := range tools {
+		if i >= maxScan || (len(decls) >= maxTools && len(rejected) >= maxRejected) {
+			omitted += len(tools) - i
+			break
+		}
 		if len(decls) >= maxTools {
-			rejected = append(rejected, TruncateRunes(t.Name, 64)+": too many tools")
+			addRejected(TruncateRunes(t.Name, 64) + ": too many tools")
 			continue
 		}
 		if !pageToolNamePattern.MatchString(t.Name) {
-			rejected = append(rejected, TruncateRunes(t.Name, 64)+": invalid tool name")
+			addRejected(TruncateRunes(t.Name, 64) + ": invalid tool name")
 			continue
 		}
 		if len(policy.AllowedNames) > 0 && !policy.AllowedNames[t.Name] {
-			rejected = append(rejected, t.Name+": not on allowlist")
+			addRejected(t.Name + ": not on allowlist")
 			continue
 		}
 		if seen[t.Name] {
-			rejected = append(rejected, t.Name+": duplicate")
+			addRejected(t.Name + ": duplicate")
 			continue
 		}
 		if utf8.RuneCountInString(t.Description) > maxDesc {
-			rejected = append(rejected, fmt.Sprintf("%s: description longer than %d runes", t.Name, maxDesc))
+			addRejected(fmt.Sprintf("%s: description longer than %d runes", t.Name, maxDesc))
 			continue
 		}
+		t.InputSchema = unwrapJSONSchema(t.InputSchema)
 		if len(t.InputSchema) > maxSchema {
-			rejected = append(rejected, fmt.Sprintf("%s: schema larger than %d bytes", t.Name, maxSchema))
+			addRejected(fmt.Sprintf("%s: schema larger than %d bytes", t.Name, maxSchema))
 			continue
 		}
 
@@ -148,17 +178,22 @@ func DeclarationsFromPageTools(tools []PageTool, policy PageToolPolicy) (decls [
 		if trimmed := bytes.TrimSpace(t.InputSchema); len(trimmed) > 0 && string(trimmed) != "null" {
 			var schema map[string]any
 			if err := json.Unmarshal(trimmed, &schema); err != nil {
-				rejected = append(rejected, t.Name+": schema is not a JSON object")
+				addRejected(t.Name + ": schema is not a JSON object")
 				continue
 			}
 			if typ, _ := schema["type"].(string); typ != "object" {
-				rejected = append(rejected, t.Name+`: schema type must be "object"`)
+				addRejected(t.Name + `: schema type must be "object"`)
 				continue
 			}
 			decl.ParametersJsonSchema = schema
 		}
 		seen[t.Name] = true
 		decls = append(decls, decl)
+	}
+	if omitted == 1 {
+		rejected = append(rejected, "... and 1 more tool omitted")
+	} else if omitted > 1 {
+		rejected = append(rejected, fmt.Sprintf("... and %d more tools omitted", omitted))
 	}
 	return decls, rejected
 }
