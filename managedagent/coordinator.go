@@ -49,8 +49,15 @@ const (
 
 	defaultAlertInstruction     = "Summarize the Managed Agent sandbox update for the user in 1-2 clear sentences."
 	defaultStepAlertInstruction = "Briefly note the ongoing Managed Agent sandbox step only if helpful; do not interrupt the user unnecessarily."
-	untrustedPayloadMarker      = "--- BEGIN UNTRUSTED PAYLOAD"
+	wrappedAlertMetaKey         = "_managedagent_wrapped"
 )
+
+// trustedWrapToken is an unexported sentinel stored in Alert.Metadata by
+// publishWrappedAlert so external AlertBus producers cannot bypass
+// livebridge.FormatUntrustedAlert by spoofing delimiter substrings in Alert.Text.
+type trustedWrapToken struct {
+	text string
+}
 
 // Default server-side Gemini Live tool names registered by [Coordinator.RegisterTools].
 const (
@@ -596,7 +603,6 @@ func (c *Coordinator) StartAsync(task, outputFile string, fresh bool) (string, s
 		return "", "", err
 	}
 
-	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
 		defer cancel()
@@ -618,7 +624,6 @@ func (c *Coordinator) executeInlineToolCall(
 		return nil, livebridge.ToolResponseMeta{}, err
 	}
 
-	c.wg.Add(1)
 	defer c.wg.Done()
 	defer cancel()
 
@@ -659,6 +664,7 @@ func (c *Coordinator) prepareJob(parentCtx context.Context, fresh bool) (jobID, 
 		c.mu.Unlock()
 		return "", "", "", nil, nil, errors.New("managedagent: coordinator is closed")
 	}
+	c.wg.Add(1)
 	jobID = fmt.Sprintf("ag-%d", c.seq.Add(1))
 	jobCtx, cancel = context.WithTimeout(parentCtx, c.cfg.JobTimeout)
 	if fresh {
@@ -708,6 +714,10 @@ func (c *Coordinator) runPreparedJob(
 		SystemInstruction:     c.cfg.SystemInstruction,
 	}, func(step Step) {
 		c.mu.Lock()
+		if c.activeJobID != jobID {
+			c.mu.Unlock()
+			return
+		}
 		if step.InteractionID != "" {
 			c.activeInteractionID = step.InteractionID
 		}
@@ -857,17 +867,20 @@ func (c *Coordinator) publishWrappedAlert(
 		Type:      alertType,
 		Title:     title,
 		Text:      wrapped,
+		Metadata:  map[string]any{wrappedAlertMetaKey: trustedWrapToken{text: wrapped}},
 		CreatedAt: time.Now().UTC(),
 	})
 }
 
 // FormatAlert is a ready-to-use [livebridge.BridgeConfig.FormatAlert] adapter
-// for alerts emitted by [Coordinator]. If alert.Text is already wrapped with
-// [livebridge.FormatUntrustedAlert], it is forwarded directly without double
-// wrapping; otherwise it is wrapped before injection upstream.
+// for alerts emitted by [Coordinator]. Alerts wrapped by [Coordinator] carry an
+// unexported sentinel in Metadata so they are forwarded without double wrapping,
+// while any external or mutated Alert on a shared AlertBus is always wrapped via
+// [livebridge.FormatUntrustedAlert].
 func FormatAlert(alert livebridge.Alert) (prompt string, browserMsg any) {
 	prompt = alert.Text
-	if !strings.Contains(prompt, untrustedPayloadMarker) {
+	tok, ok := alert.Metadata[wrappedAlertMetaKey].(trustedWrapToken)
+	if !ok || tok.text != prompt {
 		prompt = livebridge.FormatUntrustedAlert(
 			defaultAlertInstruction,
 			map[string]string{
