@@ -1,0 +1,129 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Cloud Run multi-container Knative Service pairing a livebridge voice/avatar
+# ingress container with a VPC-scoped Gemini Managed Agents Self-Hosted
+# Environment sidecar (`gemini-api environments connect` in mode `self_hosted`).
+#
+# Substitute PROJECT_ID, PROJECT_NUMBER, REGION, BACKEND_SERVICE_ID,
+# VPC_CONNECTOR, and ENVIRONMENT_ID before applying with:
+#   gcloud run services replace deploy/cloudrun/service.sidecar.yaml --region=REGION
+
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: livebridge-managed-agent
+  labels:
+    cloud.googleapis.com/location: REGION
+  annotations:
+    # Restrict direct public access behind an External Application Load Balancer + IAP
+    # (or use "internal" for private VPC-only access).
+    run.googleapis.com/ingress: internal-and-cloud-load-balancing
+    run.googleapis.com/launch-stage: BETA
+spec:
+  template:
+    metadata:
+      annotations:
+        # Keep WebSocket + single-use /api/ticket exchanges pinned to the same replica.
+        run.googleapis.com/sessionAffinity: "true"
+        # Route sidecar egress through your VPC so the self-hosted Managed Agent
+        # can reach private databases, internal APIs, or on-prem MCP servers.
+        run.googleapis.com/vpc-access-connector: projects/PROJECT_ID/locations/REGION/connectors/VPC_CONNECTOR
+        run.googleapis.com/vpc-access-egress: private-ranges-only
+        # Ensure the Managed Agent environment sidecar starts before the ingress server.
+        run.googleapis.com/container-dependencies: '{"livebridge":["managed-agent-env"]}'
+    spec:
+      serviceAccountName: livebridge-sa@PROJECT_ID.iam.gserviceaccount.com
+      # Matches Cloud Run's 15m WebSocket budget above livebridge.DefaultSessionCap (9m55s).
+      timeoutSeconds: 900
+      containerConcurrency: 80
+      volumes:
+        - name: agent-shared
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+      containers:
+        - name: livebridge
+          image: REGION-docker.pkg.dev/PROJECT_ID/livebridge/server:latest
+          ports:
+            - name: http1
+              containerPort: 8080
+          env:
+            - name: GOOGLE_CLOUD_PROJECT
+              value: PROJECT_ID
+            - name: GOOGLE_CLOUD_LOCATION
+              value: REGION
+            - name: IAP_AUDIENCE
+              value: /projects/PROJECT_NUMBER/global/backendServices/BACKEND_SERVICE_ID
+            - name: ALLOWED_ORIGINS
+              value: https://voice.example.com
+            - name: MANAGED_AGENT_ENVIRONMENT_ID
+              value: ENVIRONMENT_ID
+            - name: MANAGED_AGENT_ENVIRONMENT_MODE
+              value: self_hosted
+            # Secrets are injected exclusively from Google Cloud Secret Manager.
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gemini-api-key
+                  key: latest
+            - name: TICKET_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: livebridge-ticket-hmac
+                  key: latest
+            - name: WEBMCP_OT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: webmcp-ot-token
+                  key: latest
+          volumeMounts:
+            - name: agent-shared
+              mountPath: /var/run/livebridge
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 1
+            periodSeconds: 5
+            failureThreshold: 6
+
+        - name: managed-agent-env
+          image: REGION-docker.pkg.dev/PROJECT_ID/livebridge/gemini-api-cli:latest
+          args:
+            - environments
+            - connect
+            - --environment
+            - $(MANAGED_AGENT_ENVIRONMENT_ID)
+            - --mode
+            - self_hosted
+          env:
+            - name: MANAGED_AGENT_ENVIRONMENT_ID
+              value: ENVIRONMENT_ID
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gemini-api-key
+                  key: latest
+          volumeMounts:
+            - name: agent-shared
+              mountPath: /var/run/livebridge
+          resources:
+            limits:
+              cpu: "2"
+              memory: 2Gi
