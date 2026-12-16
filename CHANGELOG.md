@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Zero-Trust Session Authentication, Loopback & Quota Guardrails (`auth/`):**
+  - Added `github.com/ghchinoy/livebridge/auth` with composable `http.Handler` middleware (`Identity`, `WithIdentity`, `IdentityFromContext`, `Authenticator`, `AnyAuthenticator`, `Middleware`, and sentinel errors `ErrUnauthenticated`, `ErrInvalidToken`, `ErrTokenExpired`, `ErrTokenReplayed`).
+  - Added Google Cloud IAP JWT verification (`IAPAuthenticator`, `NewIAPAuthenticatorFromEnv` via `IAP_AUDIENCE` / `X-Goog-IAP-JWT-Assertion`), single-use HMAC-SHA256 WebSocket upgrade tickets (`TicketStore`, `IssueHandler` at `POST /api/ticket`), local-first loopback & DNS-rebinding defenses (`LoopbackAddr`, `HostGuard` via `ALLOWED_HOSTS`, `LoopbackBootstrap` `303 See Other` + `HttpOnly; SameSite=Strict` cookie), and bounded quota protection (`IPRateLimiter` with LRU/TTL eviction and `TrustedProxyHops`, plus panic-safe `SessionCap`).
+- **Gemini Managed Agents Runner, Coordinator & Write-Only Credentials (`managedagent/`):**
+  - Added `github.com/ghchinoy/livebridge/managedagent` bridging stateless `livebridge` voice/avatar sessions to stateful Gemini Managed Agents (`DefaultAgent = "antigravity-preview-09-2026"`) over the `v1beta` Interactions, Environment Files, and Credentials APIs.
+  - Added `Runner` / `GenAIRunner` (`NewGenAIRunnerFromEnv`, `NewGenAIRunnerWithClient`, `ValidateSandboxPath`, and PNG/JPEG magic-byte + header dimension checks), per-session `Coordinator` (`RegisterTools` / `Registry` registering `NON_BLOCKING` `delegate_sandbox_task` with same-turn `FunctionResponse.Parts` visual grounding, `get_sandbox_status`, `cancel_sandbox_task`, and `FormatAlert` wrapping untrusted sandbox output via `livebridge.FormatUntrustedAlert`), bounded HTTP `ArtifactStore` (`X-Content-Type-Options: nosniff` + strict `Content-Security-Policy`), and write-only egress-proxy `CredentialsStore` / `GenAICredentialsClient` (`CreateBearer`, `CreateEnvVar`, `CreateOAuth2` implementing `slog.LogValuer` secret redaction, plus `BuildCredentialEnvironment`).
+- **Cloud Run Packaging, Self-Hosted Sidecar & Deployment Guide (`deploy/cloudrun/`, `docs/deployment.md`):**
+  - Added multi-stage non-root distroless [`deploy/cloudrun/Dockerfile`](deploy/cloudrun/Dockerfile), `--dry-run`-capable [`deploy/cloudrun/deploy.sh`](deploy/cloudrun/deploy.sh) (least-privilege IAM, Secret Manager bindings, `--timeout=900` matching `DefaultSessionCap = 9m55s`, `--session-affinity`), Cloud Run v2 multi-container [`deploy/cloudrun/service.sidecar.yaml`](deploy/cloudrun/service.sidecar.yaml) for VPC-scoped `self_hosted` Managed Agents environments, and [`docs/deployment.md`](docs/deployment.md).
+- **Mountable Agent Skill (`.agents/skills/livebridge/`):**
+  - Added [`.agents/skills/livebridge/SKILL.md`](.agents/skills/livebridge/SKILL.md) and [`references/api-cheatsheet.md`](.agents/skills/livebridge/references/api-cheatsheet.md) for mounting `github.com/ghchinoy/livebridge` as a `type: repository` source in Gemini Managed Agents (or local coding agents) to scaffold, `-race`-test, harden, and deploy Go + TypeScript Gemini Live applications.
+
 ## [0.3.1] - 2026-12-15
 
 ### Added

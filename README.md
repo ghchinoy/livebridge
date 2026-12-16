@@ -116,10 +116,13 @@ go run .
 
 ### Package Entry Points
 
-- **`github.com/ghchinoy/livebridge`** — `NewFixedHandler`, `NewDynamicHandler`, `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `SniffMP4`, `ParseImageDimensions`.
+- **`github.com/ghchinoy/livebridge`** — `NewFixedHandler`, `NewDynamicHandler`, `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `WebmcpHeaders`, `SniffMP4`, `ParseImageDimensions`.
 - **`github.com/ghchinoy/livebridge/browser`** — `browser.Handler()` and `browser.JS()` serving the embedded `@ghchinoy/livebridge` ES module with SHA-256 `ETag` (`304 Not Modified`) caching.
+- **`github.com/ghchinoy/livebridge/auth`** — Composable zero-trust HTTP and WebSocket authentication, DNS-rebinding defenses, and quota guardrails (`IAPAuthenticator`, single-use HMAC `TicketStore`, `HostGuard`, `LoopbackBootstrap`, `IPRateLimiter`, `SessionCap`).
+- **`github.com/ghchinoy/livebridge/managedagent`** — Stateful [Gemini Managed Agents](https://aistudio.google.com/docs/managed-agents-quickstart) bridge (`GenAIRunner`, `Coordinator`, bounded HTTP `ArtifactStore`, and write-only egress-proxy `GenAICredentialsClient` / `BuildCredentialEnvironment`).
 - **`@ghchinoy/livebridge`** *(0 runtime dependencies)* — `LiveSession`, `LiveSocketClient`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, `VisionCapture`, `prepareAvatarImage`, `WebmcpToolHost`, `TranscriptAssembler`, `ChimeSynth`.
 - **`@ghchinoy/livebridge/lit`** *(optional `lit ^3.0.0` peer dependency)* — `LiveSessionController`, `LiveSocketController`, `PcmMicController`, `PcmPlayerController`, `Fmp4PlayerController`, `VisionCaptureController`.
+- **[`.agents/skills/livebridge/SKILL.md`](.agents/skills/livebridge/SKILL.md)** — Repository-mountable Agent Skill (`type: repository` in Gemini Managed Agents or local coding agents) for scaffolding, race-testing, hardening, and deploying `livebridge` apps.
 
 ---
 
@@ -208,6 +211,9 @@ GOOGLE_CLOUD_PROJECT="your-project-id" go run .
 | `GEMINI_API_KEY` | — | Gemini Developer API key (used when `GOOGLE_CLOUD_PROJECT` is unset or `GOOGLE_GENAI_USE_VERTEXAI=false`). |
 | `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Default Live model (`gemini-3.8-live` on Google Cloud/API key, `gemini-4-live` via `GEMINI_API_KEY`). |
 | `ALLOWED_ORIGINS` | *(same-origin + loopback)* | Comma-separated `scheme://host[:port]` origins allowed by `OriginPolicy`. |
+| `WEBMCP_OT_TOKEN` | — | Optional comma/whitespace-separated WebMCP Origin Trial tokens emitted by `WebmcpHeaders`. |
+| `IAP_AUDIENCE` | — | Expected Google Cloud IAP JWT `aud` claim for `auth.NewIAPAuthenticatorFromEnv()`. |
+| `ALLOWED_HOSTS` | *(localhost + IP + `*.ts.net`)* | Comma-separated hostnames or `*.domain` wildcards permitted by `auth.NewHostGuardFromEnv()`. |
 | `CHROMIUM_PATH` | *(Playwright cache)* | Optional path to a local Chrome/Chromium binary for `make test-ts`. |
 
 ---
@@ -250,8 +256,10 @@ npm publish --access public
 ### `livebridge` Guides & Specs
 
 - **[Developer Guide (Architecture & Implementor Walkthrough)](docs/developers-guide.md)** — Decision matrix (`NewFixedHandler` vs `NewDynamicHandler`, `livebridge/browser` vs `@ghchinoy/livebridge` vs `/lit`), step-by-step build walkthrough, the 7 under-the-hood invariants, hermetic testing without quota, and Cloud Run deployment settings.
+- **[Deployment & Zero-Trust Hardening Guide](docs/deployment.md)** — Cloud Run packaging ([`deploy/cloudrun/`](deploy/cloudrun/) with `--timeout=900`), IAP + single-use WebSocket tickets (`livebridge/auth`), local loopback DNS-rebinding defenses, `WebmcpHeaders`, and Self-Hosted Environment sidecars.
 - **[Recipes & How-To Guide](docs/recipes.md)** — Voice, Talking Avatars, Server Tools, WebMCP Visual Snapshots, Proactive `AlertBus`, and Lit 3 `ReactiveController`s.
 - **[Wire Protocol & API Reference](docs/wire-protocol.md)** — JSON control frames, binary PCM / fMP4 framing, and RFC 6455 close codes.
+- **[Mountable Agent Skill](.agents/skills/livebridge/SKILL.md)** — Mount `github.com/ghchinoy/livebridge` into Gemini Managed Agents (`type: repository`) or load locally to scaffold, `-race`-test, harden, and package custom Go + TypeScript Live apps.
 
 ### Official Gemini Live & Reference Application Resources
 
