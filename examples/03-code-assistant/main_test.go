@@ -15,8 +15,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -220,4 +223,404 @@ func (c *toolFakeConnector) Connect(_ context.Context, _, _ string, cfg *genai.L
 	c.lastCfg = cfg
 	c.mu.Unlock()
 	return c.session, nil
+}
+
+func (s *toolFakeSession) waitForToolResponses(t *testing.T, want int) []*genai.FunctionResponse {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		n := len(s.toolResp)
+		if n >= want {
+			out := make([]*genai.FunctionResponse, n)
+			copy(out, s.toolResp)
+			s.mu.Unlock()
+			return out
+		}
+		s.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t.Fatalf("timed out waiting for %d upstream FunctionResponses (got %d)", want, len(s.toolResp))
+	return nil
+}
+
+func makeFakePNG(size int) []byte {
+	// Valid 8-byte PNG signature followed by deterministic bytes.
+	sig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if size < len(sig) {
+		size = len(sig)
+	}
+	buf := make([]byte, size)
+	copy(buf, sig)
+	for i := len(sig); i < size; i++ {
+		buf[i] = byte(i%251 + 1)
+	}
+	return buf
+}
+
+func installFakeDot(t testing.TB, scriptBody string) {
+	t.Helper()
+	binDir := t.TempDir()
+	dotPath := filepath.Join(binDir, "dot")
+	if err := os.WriteFile(dotPath, []byte("#!/bin/sh\n"+scriptBody+"\n"), 0o755); err != nil {
+		t.Fatalf("os.WriteFile(fake dot) failed: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+const fakeDotCopyScript = `
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    shift
+    out="$1"
+  fi
+  shift
+done
+cp -f "$FAKE_DOT_SRC" "$out"
+`
+
+func TestCodeAssistant_GenerateDiagramRouteAndPayload(t *testing.T) {
+	root := t.TempDir()
+	diagrams := t.TempDir()
+
+	dotBytes, err := os.ReadFile(filepath.Join("..", "..", "docs", "assets", "livebridge-architecture.dot"))
+	if err != nil {
+		t.Fatalf("os.ReadFile(livebridge-architecture.dot) failed: %v", err)
+	}
+	dotCode := string(dotBytes)
+
+	png20K := makeFakePNG(20 * 1024)
+	png500K := makeFakePNG(500 * 1024)
+	src20K := filepath.Join(t.TempDir(), "20k.png")
+	src500K := filepath.Join(t.TempDir(), "500k.png")
+	if err := os.WriteFile(src20K, png20K, 0o644); err != nil {
+		t.Fatalf("write src20K: %v", err)
+	}
+	if err := os.WriteFile(src500K, png500K, 0o644); err != nil {
+		t.Fatalf("write src500K: %v", err)
+	}
+
+	installFakeDot(t, fakeDotCopyScript)
+
+	sess := &toolFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
+	fc := &toolFakeConnector{session: sess}
+	mux, err := newAppMux(fc, root, diagrams, livebridge.DefaultModel)
+	if err != nil {
+		t.Fatalf("newAppMux failed: %v", err)
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial(%q) failed: %v", wsURL, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var info map[string]any
+	if err := conn.ReadJSON(&info); err != nil {
+		t.Fatalf("read session_info: %v", err)
+	}
+
+	runCase := func(callID, srcFile string, wantPNG []byte, wantRespCount int) string {
+		t.Helper()
+		t.Setenv("FAKE_DOT_SRC", srcFile)
+		sess.recvCh <- &genai.LiveServerMessage{
+			ToolCall: &genai.LiveServerToolCall{
+				FunctionCalls: []*genai.FunctionCall{{
+					ID:   callID,
+					Name: "generate_diagram",
+					Args: map[string]any{
+						"dot_code": dotCode,
+						"title":    "LiveBridge Architecture",
+						"filename": "arch",
+					},
+				}},
+			},
+		}
+
+		var toolEvt map[string]any
+		if err := conn.ReadJSON(&toolEvt); err != nil || toolEvt["type"] != "tool_call" {
+			t.Fatalf("read tool_call frame = %+v (err=%v), want type=\"tool_call\"", toolEvt, err)
+		}
+		resMap, _ := toolEvt["result"].(map[string]any)
+		if _, hasBase64 := resMap["image_base64"]; hasBase64 {
+			t.Errorf("browser tool_call frame unexpectedly includes image_base64")
+		}
+		if resMap["title"] != "LiveBridge Architecture" {
+			t.Errorf("browser result.title = %v, want %q", resMap["title"], "LiveBridge Architecture")
+		}
+		if resMap["dot_code"] != dotCode {
+			t.Errorf("browser result.dot_code mismatch")
+		}
+		imageURL, _ := resMap["image_url"].(string)
+		if !strings.HasPrefix(imageURL, "/diagrams/arch.png?v=") {
+			t.Fatalf("browser result.image_url = %q, want prefix /diagrams/arch.png?v=", imageURL)
+		}
+
+		resps := sess.waitForToolResponses(t, wantRespCount)
+		upResp := resps[wantRespCount-1]
+		if _, hasBase64 := upResp.Response["image_base64"]; hasBase64 {
+			t.Errorf("upstream FunctionResponse unexpectedly includes image_base64")
+		}
+		if upResp.Response["image_url"] != imageURL {
+			t.Errorf("upstream FunctionResponse.image_url = %v, want %q", upResp.Response["image_url"], imageURL)
+		}
+		marshaled, err := json.Marshal(upResp)
+		if err != nil {
+			t.Fatalf("json.Marshal(FunctionResponse) failed: %v", err)
+		}
+		if len(marshaled) >= 4096 {
+			t.Errorf("upstream FunctionResponse JSON size = %d bytes, want < 4096 bytes", len(marshaled))
+		}
+
+		httpResp, err := http.Get(srv.URL + imageURL)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", imageURL, err)
+		}
+		defer func() { _ = httpResp.Body.Close() }()
+		if httpResp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", imageURL, httpResp.StatusCode)
+		}
+		if ct := httpResp.Header.Get("Content-Type"); ct != "image/png" {
+			t.Errorf("GET %s Content-Type = %q, want image/png", imageURL, ct)
+		}
+		if cc := httpResp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("GET %s Cache-Control = %q, want no-store", imageURL, cc)
+		}
+		gotBody, err := io.ReadAll(httpResp.Body)
+		if err != nil {
+			t.Fatalf("read PNG body: %v", err)
+		}
+		if !bytes.Equal(gotBody, wantPNG) {
+			t.Errorf("GET %s returned %d bytes, want exact %d-byte PNG", imageURL, len(gotBody), len(wantPNG))
+		}
+		return imageURL
+	}
+
+	url1 := runCase("call-diag-20k", src20K, png20K, 1)
+	url2 := runCase("call-diag-500k", src500K, png500K, 2)
+	if url1 == url2 {
+		t.Errorf("repeated generate_diagram with same filename returned identical URL %q, want cache-busted distinct URLs", url1)
+	}
+}
+
+func TestCodeAssistant_DiagramRouteConfinement(t *testing.T) {
+	root := t.TempDir()
+	diagrams := t.TempDir()
+	outside := t.TempDir()
+
+	const outsideSecret = "OUTSIDE_DIAGRAM_CANARY_SECRET"
+	const dotSecret = "digraph secret { a -> b; }"
+
+	outsidePNG := filepath.Join(outside, "canary.png")
+	if err := os.WriteFile(outsidePNG, []byte(outsideSecret), 0o644); err != nil {
+		t.Fatalf("write outside canary: %v", err)
+	}
+	validPNG := makeFakePNG(128)
+	if err := os.WriteFile(filepath.Join(diagrams, "ok.png"), validPNG, 0o644); err != nil {
+		t.Fatalf("write ok.png: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(diagrams, "ok.dot"), []byte(dotSecret), 0o644); err != nil {
+		t.Fatalf("write ok.dot: %v", err)
+	}
+	if err := os.Symlink(outsidePNG, filepath.Join(diagrams, "escape.png")); err != nil {
+		t.Fatalf("symlink escape.png: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(diagrams, "subdir.png"), 0o755); err != nil {
+		t.Fatalf("mkdir subdir.png: %v", err)
+	}
+
+	sess := &toolFakeSession{recvCh: make(chan *genai.LiveServerMessage, 1), done: make(chan struct{})}
+	fc := &toolFakeConnector{session: sess}
+	mux, err := newAppMux(fc, root, diagrams, livebridge.DefaultModel)
+	if err != nil {
+		t.Fatalf("newAppMux failed: %v", err)
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	// Valid PNG succeeds.
+	resp, err := client.Get(srv.URL + "/diagrams/ok.png")
+	if err != nil {
+		t.Fatalf("GET /diagrams/ok.png failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, validPNG) {
+		t.Fatalf("GET /diagrams/ok.png = %d (%d bytes), want 200 (%d bytes)", resp.StatusCode, len(body), len(validPNG))
+	}
+
+	badPaths := []struct {
+		name string
+		path string
+	}{
+		{"dot file", "/diagrams/ok.dot"},
+		{"missing png", "/diagrams/nonexistent.png"},
+		{"symlink escape", "/diagrams/escape.png"},
+		{"directory named png", "/diagrams/subdir.png"},
+		{"encoded traversal", "/diagrams/..%2Fcanary.png"},
+		{"encoded backslash", "/diagrams/..%5Ccanary.png"},
+		{"encoded absolute", "/diagrams/%2Fetc%2Fpasswd.png"},
+		{"raw traversal", "/diagrams/../canary.png"},
+		{"nested path", "/diagrams/sub/ok.png"},
+		{"directory listing", "/diagrams/"},
+	}
+	for _, tc := range badPaths {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := client.Get(srv.URL + tc.path)
+			if err != nil {
+				t.Fatalf("GET %s failed: %v", tc.path, err)
+			}
+			b, _ := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			if r.StatusCode == http.StatusOK {
+				t.Errorf("GET %s returned 200, want error status", tc.path)
+			}
+			if bytes.Contains(b, []byte(outsideSecret)) || bytes.Contains(b, []byte(dotSecret)) {
+				t.Errorf("GET %s leaked forbidden file contents", tc.path)
+			}
+		})
+	}
+}
+
+func TestCodeAssistant_GenerateDiagramFallbackAndError(t *testing.T) {
+	root := t.TempDir()
+	diagrams := t.TempDir()
+	reg, err := buildCodebaseRegistry(root, diagrams)
+	if err != nil {
+		t.Fatalf("buildCodebaseRegistry failed: %v", err)
+	}
+
+	t.Run("dot missing fallback", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		res := reg.Execute(t.Context(), "generate_diagram", map[string]any{
+			"dot_code": "digraph G { a -> b; }",
+			"title":    "Fallback Test",
+			"filename": "fallback",
+		})
+		if _, hasErr := res["error"]; hasErr {
+			t.Errorf("unexpected error key: %+v", res)
+		}
+		if _, hasURL := res["image_url"]; hasURL {
+			t.Errorf("unexpected image_url when dot is missing: %+v", res)
+		}
+		if _, hasB64 := res["image_base64"]; hasB64 {
+			t.Errorf("unexpected image_base64 when dot is missing: %+v", res)
+		}
+		if res["dot_code"] != "digraph G { a -> b; }" {
+			t.Errorf("dot_code = %v, want original DOT", res["dot_code"])
+		}
+	})
+
+	t.Run("graphviz error path", func(t *testing.T) {
+		installFakeDot(t, `echo "syntax error in line 1" >&2; exit 1`)
+		res := reg.Execute(t.Context(), "generate_diagram", map[string]any{
+			"dot_code": "not valid dot",
+			"filename": "broken",
+		})
+		errMsg, _ := res["error"].(string)
+		if !strings.Contains(errMsg, "graphviz failed: syntax error in line 1") {
+			t.Errorf("error = %q, want graphviz failed message", errMsg)
+		}
+		if _, hasURL := res["image_url"]; hasURL {
+			t.Errorf("unexpected image_url on graphviz failure: %+v", res)
+		}
+		if res["dot_code"] != "not valid dot" {
+			t.Errorf("dot_code = %v, want original DOT", res["dot_code"])
+		}
+	})
+}
+
+func TestPruneDiagramsDir(t *testing.T) {
+	dir := t.TempDir()
+	baseTime := time.Now().Add(-10 * time.Minute)
+	names := []string{"d1", "d2", "d3", "d4"}
+	for i, name := range names {
+		png := filepath.Join(dir, name+".png")
+		dot := filepath.Join(dir, name+".dot")
+		if err := os.WriteFile(png, makeFakePNG(32), 0o644); err != nil {
+			t.Fatalf("write %s: %v", png, err)
+		}
+		if err := os.WriteFile(dot, []byte("digraph {}"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", dot, err)
+		}
+		mt := baseTime.Add(time.Duration(i) * time.Minute)
+		_ = os.Chtimes(png, mt, mt)
+		_ = os.Chtimes(dot, mt, mt)
+	}
+
+	pruneDiagramsDir(dir, 2)
+
+	for _, removed := range []string{"d1.png", "d1.dot", "d2.png", "d2.dot"} {
+		if _, err := os.Stat(filepath.Join(dir, removed)); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be pruned, stat err = %v", removed, err)
+		}
+	}
+	for _, kept := range []string{"d3.png", "d3.dot", "d4.png", "d4.dot"} {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Errorf("expected %s to be kept, stat err = %v", kept, err)
+		}
+	}
+}
+
+func BenchmarkGenerateDiagramFunctionResponseMarshal(b *testing.B) {
+	dotBytes, err := os.ReadFile(filepath.Join("..", "..", "docs", "assets", "livebridge-architecture.dot"))
+	if err != nil {
+		b.Fatalf("read dot: %v", err)
+	}
+	dotCode := string(dotBytes)
+	installFakeDot(b, fakeDotCopyScript)
+
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"20KiB_PNG", 20 * 1024},
+		{"500KiB_PNG", 500 * 1024},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			src := filepath.Join(b.TempDir(), tc.name+".png")
+			if err := os.WriteFile(src, makeFakePNG(tc.size), 0o644); err != nil {
+				b.Fatalf("write png: %v", err)
+			}
+			b.Setenv("FAKE_DOT_SRC", src)
+
+			reg, err := buildCodebaseRegistry(b.TempDir(), b.TempDir())
+			if err != nil {
+				b.Fatalf("buildCodebaseRegistry: %v", err)
+			}
+			res := reg.Execute(b.Context(), "generate_diagram", map[string]any{
+				"dot_code": dotCode,
+				"title":    "LiveBridge Architecture",
+				"filename": "livebridge-architecture",
+			})
+			fr := &genai.FunctionResponse{
+				ID:       "call-bench",
+				Name:     "generate_diagram",
+				Response: res,
+			}
+			var lastLen int
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				data, err := json.Marshal(fr)
+				if err != nil {
+					b.Fatal(err)
+				}
+				lastLen = len(data)
+			}
+			b.ReportMetric(float64(lastLen), "payload_bytes")
+		})
+	}
 }

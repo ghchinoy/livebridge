@@ -18,11 +18,14 @@ package main
 
 import (
 	_ "embed"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 
 	"github.com/ghchinoy/livebridge"
 	"github.com/ghchinoy/livebridge/browser"
@@ -57,8 +60,14 @@ func main() {
 	log.Fatal(livebridge.NewHTTPServer(addr, mux).ListenAndServe())
 }
 
+var validDiagramFilename = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.png$`)
+
 func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultModel string) (*http.ServeMux, error) {
-	reg, err := buildCodebaseRegistry(rootDir, diagramsDir)
+	absDiagramsDir, err := filepath.Abs(diagramsDir)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := buildCodebaseRegistry(rootDir, absDiagramsDir)
 	if err != nil {
 		return nil, err
 	}
@@ -69,6 +78,7 @@ func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultMode
 		_, _ = w.Write(indexHTML)
 	})
 	mux.Handle("GET /livebridge.js", browser.Handler())
+	mux.Handle("GET /diagrams/{name}", newDiagramHandler(absDiagramsDir))
 
 	mux.Handle("GET /ws", livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
 		Connector: connector,
@@ -94,6 +104,41 @@ func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultMode
 		},
 	}))
 	return mux, nil
+}
+
+func newDiagramHandler(absDiagramsDir string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if !validDiagramFilename.MatchString(name) {
+			http.Error(w, "invalid diagram name", http.StatusBadRequest)
+			return
+		}
+		root, err := os.OpenRoot(absDiagramsDir)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer func() { _ = root.Close() }()
+
+		f, err := root.Open(name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer func() { _ = f.Close() }()
+
+		info, err := f.Stat()
+		if err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+		_, _ = io.Copy(w, f)
+	})
 }
 
 func envOr(key, fallback string) string {

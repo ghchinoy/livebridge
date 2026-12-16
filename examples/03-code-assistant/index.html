@@ -170,14 +170,16 @@
           videoElement: isAvatar ? el('avatar') : null,
           onToolCall: (msg) => {
             const r = msg.result ?? {};
-            if (typeof r.image_base64 === 'string') {
-              el('diagram').src = r.image_base64;
+            if (typeof r.image_url === 'string' && r.image_url) {
+              el('diagram').src = r.image_url;
               el('diagram').style.display = 'block';
             }
             el('inspector').textContent =
               typeof r.content === 'string'
                 ? r.content
-                : JSON.stringify(r, null, 2);
+                : typeof r.dot_code === 'string' && !r.error
+                  ? r.dot_code
+                  : JSON.stringify(r, null, 2);
           },
         });
       };

@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +25,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/genai"
@@ -33,9 +33,15 @@ import (
 	"github.com/ghchinoy/livebridge"
 )
 
-const maxReadBytes = 10000
+const (
+	maxReadBytes    = 10000
+	maxDiagramFiles = 50
+)
 
-var diagramNameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9_\-]+`)
+var (
+	diagramNameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9_\-]+`)
+	lastDiagramVersion   atomic.Int64
+)
 
 // buildCodebaseRegistry registers list_directory, read_file (confined to
 // rootDir), and generate_diagram directly onto a livebridge.FuncRegistry.
@@ -198,19 +204,74 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 				"dot_code": dotCode,
 			}, nil
 		}
-		pngBytes, err := os.ReadFile(pngPath)
-		if err != nil {
-			return nil, err
-		}
+		pruneDiagramsDir(diagramsDir, maxDiagramFiles)
 		return map[string]any{
-			"title":        title,
-			"summary":      "Rendered Graphviz PNG",
-			"dot_code":     dotCode,
-			"image_base64": "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes),
+			"title":     title,
+			"summary":   "Rendered Graphviz PNG",
+			"dot_code":  dotCode,
+			"image_url": fmt.Sprintf("/diagrams/%s.png?v=%d", clean, nextDiagramVersion()),
 		}, nil
 	})
 
 	return reg, nil
+}
+
+func nextDiagramVersion() int64 {
+	for {
+		now := time.Now().UnixNano()
+		prev := lastDiagramVersion.Load()
+		next := now
+		if next <= prev {
+			next = prev + 1
+		}
+		if lastDiagramVersion.CompareAndSwap(prev, next) {
+			return next
+		}
+	}
+}
+
+func pruneDiagramsDir(diagramsDir string, maxKeep int) {
+	if maxKeep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(diagramsDir)
+	if err != nil {
+		return
+	}
+	type diagramFile struct {
+		base    string
+		modTime time.Time
+	}
+	var pngs []diagramFile
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".png") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		pngs = append(pngs, diagramFile{
+			base:    strings.TrimSuffix(e.Name(), ".png"),
+			modTime: info.ModTime(),
+		})
+	}
+	if len(pngs) <= maxKeep {
+		return
+	}
+	slices.SortFunc(pngs, func(a, b diagramFile) int {
+		if a.modTime.Before(b.modTime) {
+			return -1
+		}
+		if a.modTime.After(b.modTime) {
+			return 1
+		}
+		return strings.Compare(a.base, b.base)
+	})
+	for _, old := range pngs[:len(pngs)-maxKeep] {
+		_ = os.Remove(filepath.Join(diagramsDir, old.base+".png"))
+		_ = os.Remove(filepath.Join(diagramsDir, old.base+".dot"))
+	}
 }
 
 func cleanRelativePath(requested string) (string, error) {
