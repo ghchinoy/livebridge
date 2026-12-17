@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-16
+
+### Fixed
+
+- **Live Interactions `v1beta` Auth Token Minting & Parsing (`interactions/client.go`):**
+  - Stopped sending the rejected `"ttl"` field on `POST /v1beta/interactions/{id}/auth_tokens` (sending `{}` so the API assigns its own token expiry).
+  - Expanded `MintAuthToken` token extraction to read AIP `name` responses (stripping any `auth_tokens/` prefix), accept base64/URL-safe token characters, and report response key names (never secret values) on parse failure.
+- **Duplex `GreetFirst` Guard & JSON Schema Normalization (`interactions/spec.go`):**
+  - Dropped `GreetFirst` create-time `input` with a `"greetFirst"` warning on `gemini-live-duplex-*` models (which reject non-silent create-time `input` with HTTP 400: `"input_mode must be 'silent' when providing input for this model."`) while preserving `GreetFirst` on `gemini-live-1`.
+  - Normalized uppercase `google.golang.org/genai` `Schema.Type` enums (`"OBJECT"`, `"STRING"`, `"ARRAY"`, etc.) to standard lowercase JSON Schema types when translating `FuncRegistry` declarations in `FunctionTools`.
+- **Upstream Error Server Diagnostics (`interactions/handler.go`):**
+  - Fixed `upstreamError` logging to emit the real error type (`*interactions.APIError` instead of `<nil>`) and truncated upstream `detail` in server logs while still preventing upstream error messages from echoing in HTTP error responses.
+
+### Changed
+
+- **Duplex WebRTC Example Documentation (`examples/05-duplex-webrtc/README.md`):**
+  - Expanded with prerequisites, environment variable reference, full UI controls and Visual HUD cue burst tables, HTTP route summary, and troubleshooting guidance.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added
@@ -220,6 +238,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.5.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.4.0
 [0.3.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.3.1
