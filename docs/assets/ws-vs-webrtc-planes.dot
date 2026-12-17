@@ -1,0 +1,55 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Side-by-side comparison of LiveBridge's two transport topologies.
+digraph ws_vs_webrtc_planes {
+  label = "Two transport planes · WebSocket switchboard vs. Brokered Direct WebRTC";
+  rankdir = LR;
+  ranksep = 0.7;
+  nodesep = 0.4;
+  newrank = true;
+
+  subgraph cluster_rtc {
+    label = "B · Live Interactions Brokered Direct WebRTC (media bypasses Go)";
+    class = "accent";
+
+    rb   [label="Browser\nLiveWebRTCTransport", class="agent-teal"];
+    rbr  [label="Go HTTPS broker\n(control · SDP · POST /tools)", class="primary code"];
+    rg   [label="Google :webrtc\nLive Interactions v1beta", class="external"];
+    rhud [label="\"events\" DataChannels +\nstream_id=\"hud\"", class="emphasis code"];
+
+    {rank=same; rbr; rhud;}
+  }
+
+  subgraph cluster_ws {
+    label = "A · BidiGenerateContent WebSocket switchboard (media through Go)";
+    class = "accent";
+
+    wsb  [label="Browser\nLiveSocketTransport", class="agent-teal"];
+    wsg  [label="Go Bridge\n(SafeConn · TerminateGate)", class="primary code"];
+    wsa  [label="AlertBus +\nFuncRegistry", class="store code"];
+    wsl  [label="Gemini Live\nBidiGenerateContent", class="external"];
+
+    {rank=same; wsg; wsa;}
+  }
+
+  wsb -> wsg [label="WSS · PCM / fMP4\n+ JSON", class="primary", dir=both];
+  wsg -> wsl [label="Bidi WS\n(ADC or API key)", class="primary", dir=both];
+  wsa -> wsg [label="proactive\nalerts · tools", class="async"];
+
+  rb  -> rbr [label="HTTPS control\n+ HMAC tools", class="primary", dir=both];
+  rbr -> rg  [label="zero-token\nSDP exchange", class="positive"];
+  rb  -> rg  [label="Opus 48 kHz + VP8 RTP\n(direct)", class="primary", dir=both, constraint=false];
+  rb  -> rhud [label="out id=0 · in id=1", class="async", dir=both];
+}

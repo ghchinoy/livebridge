@@ -2,9 +2,10 @@
 name: livebridge
 description: >-
   Use when scaffolding, implementing, hardening, testing, or deploying
-  real-time Gemini Live voice, talking-avatar, 1 FPS vision, WebMCP page-tool,
-  or Managed Agents sandbox applications in Go (github.com/ghchinoy/livebridge,
-  livebridge/browser, livebridge/auth, livebridge/managedagent) and TypeScript
+  real-time Gemini Live voice, talking-avatar, full-duplex WebRTC, 1 FPS vision,
+  WebMCP page-tool, or Managed Agents sandbox applications in Go
+  (github.com/ghchinoy/livebridge, livebridge/interactions, livebridge/browser,
+  livebridge/auth, livebridge/managedagent) and TypeScript
   (@ghchinoy/livebridge, @ghchinoy/livebridge/lit). Mountable directly in
   Gemini Managed Agents (type: repository).
 license: Apache-2.0
@@ -38,20 +39,26 @@ Mount `github.com/ghchinoy/livebridge` into a Gemini Managed Agent (`antigravity
 
 ---
 
-## 1. Choose the Stack Tier
+## 1. Choose the Transport Plane & Stack Tier
 
-Pick one frontend packaging tier and one Go handler entry point before writing code:
+Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler entry point** before writing code (see `docs/ws-webrtc-best-practices.md` for the full comparison):
+
+| Transport Plane | Upstream API & Models | Choose When |
+| :--- | :--- | :--- |
+| **WebSocket Switchboard (`livebridge`)** | `BidiGenerateContent` (`v1beta1` Vertex AI or `v1beta` Gemini API); `gemini-3.8-live`, `gemini-4-live` | You need `ModeAvatar` (fMP4 talking avatars), Vertex AI ADC/IAM (`GOOGLE_CLOUD_PROJECT`), server-side media mediation/`AlertBus`, or 70+ languages. |
+| **Brokered Direct WebRTC (`livebridge/interactions`)** | Live Interactions `v1beta` (`GEMINI_API_KEY`, Gemini Developer API only); `gemini-live-duplex-1`, `gemini-live-1` | You want full-duplex overlapping voice (`BC`/`INT` steering), browser-native Opus AEC/jitter, and Cloud Run HTTPS-only ingress. |
 
 | Frontend Tier | Packages | When to Choose |
 | :--- | :--- | :--- |
 | **Zero-Node Single-Binary Go** | `github.com/ghchinoy/livebridge` + `github.com/ghchinoy/livebridge/browser` | CLI companions, internal ops tools, embedded HTML apps. Mount `mux.Handle("GET /livebridge.js", browser.Handler())` and `import { LiveSession } from '/livebridge.js'`—zero `package.json` or bundler. |
 | **Vite + Lit 3** | `@ghchinoy/livebridge` + `@ghchinoy/livebridge/lit` (`lit ^3.0.0`) | Web Component UIs using `LiveSessionController` (or granular `LiveSocketController`, `PcmMicController`, `PcmPlayerController`, `Fmp4PlayerController`, `VisionCaptureController`) for automatic `host.requestUpdate()` and `hostDisconnected()` cleanup. |
-| **Vite + Vanilla TS / React / Svelte** | `@ghchinoy/livebridge` (`0` runtime deps) | Framework-idiomatic apps subscribing to `LiveSession` (`EventTarget`: `'change'`, `'rms'`, `'warning'`, `'alert'`, `'thought'`, `'disconnect'`) or composing `LiveSocketClient`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, and `VisionCapture`. |
+| **Vite + Vanilla TS / React / Svelte** | `@ghchinoy/livebridge` (`0` runtime deps) | Framework-idiomatic apps subscribing to `LiveSession` (`EventTarget`: `'change'`, `'rms'`, `'warning'`, `'alert'`, `'thought'`, `'usage'`, `'step'`, `'disconnect'`) or composing `LiveSocketClient`, `LiveWebRTCTransport`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, and `VisionCapture`. |
 
 | Go Handler | Config Type | When to Choose |
 | :--- | :--- | :--- |
 | `livebridge.NewFixedHandler` | `FixedHandlerConfig` | Server owns persona, model, and tools (optionally adjusted per request via `SpecFromRequest`). Dials Gemini Live immediately on WebSocket upgrade with no client setup frame. |
 | `livebridge.NewDynamicHandler` | `DynamicHandlerConfig` | Browser sends one `16 MiB` initial `SessionSpec` JSON frame (`InitialConfigTimeout` default `10s` -> `1008` on idle sockets) merged onto `Defaults` via safe-by-default `ClientOverridePolicy`, then drops read limit to `8 MiB`. |
+| `interactions.NewWebRTCHandler` | `WebRTCHandlerConfig` | Mount on both `<base>` and `<base>/` (e.g. `/api/live/duplex`, `/api/live/duplex/`). Brokers zero-token `:webrtc` SDP exchange, `/reconnect`, HMAC-scoped `/tools`, and `DELETE` revocation without exposing `GEMINI_API_KEY`. |
 
 ---
 
@@ -98,6 +105,25 @@ Pick one frontend packaging tier and one Go handler entry point before writing c
    - **Session Resumption (`v1beta`):** Enable `SessionResumption: livebridge.Bool(true)` (and `ResumptionTransparent: livebridge.Bool(true)`) to receive `"session_resumption_update"` and `"go_away"` frames (`session.resumptionHandle`, `session.resumable`, `connect({ onSessionResumptionUpdate, onGoAway })`, or `'sessionresumptionupdate'` / `'goaway'` events); pass `resumptionHandle` on reconnect.
    - **Backend-Guarded `TurnCoverage` & `MediaResolution`:** `ValidTurnCoverage` accepts `TURN_INCLUDES_ONLY_ACTIVITY`, `TURN_INCLUDES_ALL_INPUT`, and `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO`. Because Vertex AI `v1beta1` rejects `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO` with `1007`, handlers populate `SessionSpec.Backend` via `BackendReporter` (`ClientPool.Backend()`) and `BuildConnectConfig` omits it automatically on Vertex AI / `ModeAvatar`. Keep `MediaResolution` (`MEDIA_RESOLUTION_LOW` / `MEDIUM` / `HIGH`, gated by `AllowMediaResolution`) omitted unless needed (`HIGH` adds ~274 image tokens/frame).
    - **Mid-Session `context_update`:** Call `session.updateContext({ systemInstruction, tools })` (`LiveSessionController.updateContext`) to push instruction or WebMCP tool updates without reconnecting (`Bridge.SendContextUpdate` preserves `ServerDeclarations` and `EnableGoogleSearch`).
+
+### Brokered Direct WebRTC (`github.com/ghchinoy/livebridge/interactions`)
+
+1. **Go Broker (`interactions.NewWebRTCHandler`):** Mount on both `<base>` and `<base>/`. Enforce `OriginPolicy`, `AllowedModels` (`interactions.DefaultAllowedModels()`), `ClientOverridePolicy`, `ClientDuplexPolicy` (default-deny), and optional `Registry` (`FuncRegistry`, executed via HMAC-scoped `POST <base>/tools`) + `AllowPageTools` / `PageToolPolicy`. See `examples/05-duplex-webrtc/main.go`.
+2. **Browser `LiveSession` (`transport: 'webrtc'`):**
+   ```ts
+   await session.connect({
+     transport: 'webrtc',
+     endpoint: '/api/live/duplex',
+     advertisePageTools: true,
+     initialPayload: { liveModel: 'gemini-live-duplex-1', voiceName: 'Puck', languageCode: 'en-US' },
+     duplex: { backchannel: 'HIGH', interruption: 'LOW', enableVisualHud: true, greetFirst: true },
+     onUsage: (usage) => renderUsage(usage),
+   });
+   ```
+   - Read `session.capabilities` (`fullDuplex`, `supportsTextInput`, `supportsAvatar`, `supportsVisualHud`) to hide unsupported controls (e.g. mid-session text input is unsupported on `duplex-1`).
+   - Render overlapping speech with `RollingCaptionAssembler` (`session.rollingCaptions?.rows` / `.history`).
+   - Send non-verbal visual cues via `VisualHudChannel` (`const hud = session.createHudChannel(); await hud?.sendBurst({ text: 'SLOW DOWN', urgent: false });`) on `stream_id: "hud"`.
+   - Read cumulative multi-leg stats from `session.usage` (`audioSeconds`, `audioVideoSeconds`, `inputTokens`, `outputTokens`, `thoughtTokens`, `googleSearches`, `legs`).
 
 ---
 
@@ -316,5 +342,9 @@ Verification commands:
 4. **`[VIDEO]`-Only Avatar Modality & Non-Square Dimensions:** `ModeAvatar` requests `[VIDEO]` alone (`[AUDIO, VIDEO]` fails upstream with `1007` because speech audio is muxed in fMP4). Custom avatars must be PNG or JPEG in portrait (`>=704x1280`) or landscape (`>=1280x704`)—square (`1024x1024`) images fail with `1007` and WebP fails with `1011`. Always run `await prepareAvatarImage(dataUrl)` on user uploads.
 5. **Backend Feature Matrix (`v1beta` vs Vertex AI `v1beta1`):**
    - `ModeAvatar` (`PresetAvatars`, `CustomizedAvatar`) requires Vertex AI (`GOOGLE_CLOUD_PROJECT`, `us-central1`).
-   - `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO`, `gemini-4-live` `ThinkingConfig`, `SessionResumption`, and `/v1beta/credentials` require Gemini Developer API `v1beta` (`GEMINI_API_KEY`).
+   - `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO`, `gemini-4-live` `ThinkingConfig`, `SessionResumption`, `/v1beta/credentials`, and `livebridge/interactions` WebRTC (`gemini-live-duplex-1`, `gemini-live-1`) require Gemini Developer API `v1beta` (`GEMINI_API_KEY`).
 6. **Prompt-Injection Defense on Background Alerts:** Wrap all external webhook, log, or Managed Agent sandbox text in `livebridge.FormatUntrustedAlert` (or `managedagent.FormatAlert`) before publishing to `AlertBus`.
+7. **Full-Duplex WebRTC Invariants (`gemini-live-duplex-1`):**
+   - **Never send `input.audio.stop`:** `LiveWebRTCTransport` maps `stopMic()` / `toggleMic()` to `track.enabled = false`; never hard-flush remote audio on client VAD (`output.interrupted` is not emitted).
+   - **Avoid the black-frame billing trap:** When stopping native VP8 video (`session.setVideoTrack(null)`), always detach via `sender.replaceTrack(null)` + `track.stop()`, never `videoTrack.enabled = false` (which continues billing `audio+video` black frames).
+   - **DataChannel JPEG ceiling:** `input.video.append` caps raw JPEGs at `Math.floor((pc.sctp?.maxMessageSize ?? 65536) * 0.72)` and keeps `VisualHudChannel` bursts to 2–3 frames (< 48 KiB) so billing drops back to audio-only after ~1 s.

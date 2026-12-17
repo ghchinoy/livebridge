@@ -27,7 +27,16 @@ export interface TranscriptItem {
   type: 'user' | 'assistant' | 'tool';
   text: string;
   isPartial?: boolean;
+  /** Optional stream identifier for concurrent full-duplex transcripts. */
+  streamId?: string;
+  /** Live non-final preview text for concurrent full-duplex transcripts. */
+  interimText?: string;
   toolCard?: TranscriptToolCard;
+}
+
+export interface StreamDeltaOptions {
+  isInterim?: boolean;
+  role?: 'user' | 'assistant';
 }
 
 /**
@@ -88,9 +97,115 @@ export function parseToolCallItem(
  */
 export class TranscriptAssembler {
   entries: TranscriptItem[] = [];
+  private readonly activeStreams = new Map<
+    string,
+    { role: 'user' | 'assistant'; entryIndex: number | null }
+  >();
 
   reset(): TranscriptItem[] {
     this.entries = [];
+    this.activeStreams.clear();
+    return this.entries;
+  }
+
+  /**
+   * Registers a concurrent transcript stream keyed by `streamId` (such as
+   * Live Interactions `output.transcript.start`). No visible entry is created
+   * until the first non-empty delta arrives so empty start/stop pairs do not
+   * leave blank bubbles.
+   */
+  startStreamTurn(
+    streamId: string,
+    role: 'user' | 'assistant',
+  ): TranscriptItem[] {
+    if (!streamId) return this.entries;
+    if (!this.activeStreams.has(streamId)) {
+      this.activeStreams.set(streamId, { role, entryIndex: null });
+    }
+    return this.entries;
+  }
+
+  /**
+   * Appends a final delta or replaces the live `interimText` preview for the
+   * stream identified by `streamId`, updating its own bubble even when other
+   * speakers have interleaved entries concurrently.
+   */
+  appendStreamDelta(
+    streamId: string,
+    text: string,
+    options: StreamDeltaOptions = {},
+  ): TranscriptItem[] {
+    if (!streamId || !text) return this.entries;
+    let stream = this.activeStreams.get(streamId);
+    if (!stream) {
+      stream = { role: options.role ?? 'assistant', entryIndex: null };
+      this.activeStreams.set(streamId, stream);
+    }
+
+    const isInterim = options.isInterim === true;
+    const next = [...this.entries];
+
+    if (
+      stream.entryIndex === null ||
+      stream.entryIndex >= next.length ||
+      next[stream.entryIndex].streamId !== streamId
+    ) {
+      const created: TranscriptItem = {
+        type: stream.role,
+        text: isInterim ? '' : text,
+        isPartial: true,
+        streamId,
+        ...(isInterim ? { interimText: text } : {}),
+      };
+      stream.entryIndex = next.length;
+      next.push(created);
+    } else {
+      const current = next[stream.entryIndex];
+      if (isInterim) {
+        next[stream.entryIndex] = {
+          ...current,
+          isPartial: true,
+          interimText: text,
+        };
+      } else {
+        const updated: TranscriptItem = {
+          type: current.type,
+          text: current.text + text,
+          isPartial: true,
+          streamId,
+        };
+        next[stream.entryIndex] = updated;
+      }
+    }
+
+    this.entries = next;
+    return this.entries;
+  }
+
+  /**
+   * Finalizes the concurrent stream identified by `streamId`, clearing any
+   * trailing `interimText` and setting `isPartial: false`.
+   */
+  stopStreamTurn(streamId: string): TranscriptItem[] {
+    const stream = this.activeStreams.get(streamId);
+    if (!stream) return this.entries;
+    this.activeStreams.delete(streamId);
+
+    if (
+      stream.entryIndex !== null &&
+      stream.entryIndex < this.entries.length &&
+      this.entries[stream.entryIndex].streamId === streamId
+    ) {
+      const current = this.entries[stream.entryIndex];
+      const next = [...this.entries];
+      next[stream.entryIndex] = {
+        type: current.type,
+        text: current.text,
+        isPartial: false,
+        streamId,
+      };
+      this.entries = next;
+    }
     return this.entries;
   }
 

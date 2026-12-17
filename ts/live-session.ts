@@ -23,21 +23,54 @@ import {
   type ThinkingLevel,
   type TurnCoverage,
 } from './live-socket.js';
+import {
+  LiveSocketTransport,
+  type LiveSessionCapabilities,
+  type LiveTransport,
+  type LiveTransportKind,
+} from './live-transport.js';
+import {
+  DUPLEX_MODEL,
+  LiveWebRTCTransport,
+  type LiveWebRTCConnectOptions,
+  type LiveWebRTCTransportOptions,
+  type WebRTCUsageStats,
+} from './live-webrtc.js';
 import { PcmMic } from './pcm-mic.js';
 import { PcmPlayer } from './pcm-player.js';
+import type { RollingCaptionAssembler } from './rolling-captions.js';
 import type { TranscriptItem } from './transcript-assembler.js';
 import {
   VisionCapture,
   type PreviewElementProvider,
 } from './vision-capture.js';
+import type { VisualHudChannel, VisualHudOptions } from './visual-hud.js';
 import type { WebmcpToolHost } from './webmcp-host.js';
 
 export type LiveSessionMode = 'audio' | 'avatar';
+
+export type LiveSessionTransportMode = 'websocket' | 'webrtc' | 'auto';
+
+export type DuplexSteeringLevel = 'LOW' | 'HIGH' | '';
+
+export interface LiveSessionDuplexOptions {
+  backchannel?: DuplexSteeringLevel;
+  interruption?: DuplexSteeringLevel;
+  silentSeedInput?: string;
+  enableVisualHud?: boolean;
+  greetFirst?: boolean;
+  standbyIdleTimeoutSeconds?: number;
+}
 
 export interface LiveSessionInit {
   mode?: LiveSessionMode;
   chimePreset?: ChimePreset;
   toolHost?: WebmcpToolHost<any> | null;
+  /**
+   * Optional custom `LiveTransport` implementation (defaults to
+   * `LiveSocketTransport` backed by `session.socket`).
+   */
+  transport?: LiveTransport;
   visionIntervalMs?: number;
   onStateChange?: () => void;
   onRmsLevel?: (rms: number) => void;
@@ -47,15 +80,31 @@ export interface LiveSessionInit {
 
 export interface LiveSessionConnectOptions {
   mode?: LiveSessionMode;
+  /**
+   * Transport selection for this connection.
+   *
+   * - `'websocket'` (default unless `init.transport` is already WebRTC): uses
+   *   `LiveSocketTransport` over the Go WebSocket switchboard.
+   * - `'webrtc'`: uses `LiveWebRTCTransport` against a Live Interactions
+   *   broker (default endpoint `'/api/live/duplex'`).
+   * - `'auto'`: selects `'webrtc'` when `duplex` or `webrtc` is provided,
+   *   `endpoint` starts with `'/api/'`, or `initialPayload.liveModel` is
+   *   `'gemini-live-duplex-1'`, otherwise `'websocket'`.
+   */
+  transport?: LiveSessionTransportMode;
+  /** Live Interactions duplex steering and startup options. */
+  duplex?: LiveSessionDuplexOptions;
+  /** Optional `LiveWebRTCTransport` configuration overrides. */
+  webrtc?: LiveWebRTCTransportOptions;
   url?: string;
   endpoint?: string;
   initialPayload?: Record<string, unknown>;
   /**
    * When true and a `toolHost` is attached, merges `tools: await toolHost.list()`
-   * into `initialPayload` before opening the WebSocket.
+   * into `initialPayload` before opening the connection.
    */
   advertisePageTools?: boolean;
-  /** Starts the 16 kHz AudioWorklet microphone automatically (default: true). */
+  /** Starts the microphone automatically (default: true). */
   autoStartMic?: boolean;
   /** Optional `<video>` element to attach for `mode === 'avatar'`. */
   videoElement?: HTMLVideoElement | null;
@@ -79,23 +128,26 @@ export interface LiveSessionConnectOptions {
   onGenerationComplete?: () => void;
   onSessionResumptionUpdate?: (update: SessionResumptionUpdate) => void;
   onGoAway?: (timeLeftMs: number) => void;
+  onUsage?: (usage: WebRTCUsageStats) => void;
+  onStep?: (step: Record<string, unknown>) => void;
 }
 
 /**
- * High-level framework-agnostic coordinator combining `LiveSocketClient`,
- * `PcmMic`, `PcmPlayer`, `Fmp4Player`, `VisionCapture`, `ChimeSynth`, and an
- * optional `WebmcpToolHost` into a single reactive `EventTarget`.
+ * High-level framework-agnostic coordinator combining `LiveSocketClient` /
+ * `LiveWebRTCTransport`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, `VisionCapture`,
+ * `ChimeSynth`, and an optional `WebmcpToolHost` into a single reactive
+ * `EventTarget`.
  *
- * Dispatches `'change'`, `'rms'`, `'warning'`, `'alert'`, and `'disconnect'`
- * events so Vanilla JS, Lit, React, or Svelte UIs can subscribe with minimal
- * glue code.
+ * Dispatches `'change'`, `'rms'`, `'warning'`, `'alert'`, `'usage'`, `'step'`,
+ * and `'disconnect'` events so Vanilla JS, Lit, React, or Svelte UIs can
+ * subscribe with minimal glue code.
  */
 export class LiveSession extends EventTarget {
   mode: LiveSessionMode;
   micRms = 0;
   lastWarning = '';
 
-  readonly socket = new LiveSocketClient();
+  readonly socket: LiveSocketClient;
   readonly mic: PcmMic;
   readonly pcmPlayer: PcmPlayer;
   readonly fmp4Player: Fmp4Player;
@@ -104,6 +156,8 @@ export class LiveSession extends EventTarget {
   readonly toolHost: WebmcpToolHost<any> | null;
 
   private readonly initOpts: LiveSessionInit;
+  private readonly socketTransport: LiveSocketTransport;
+  private activeTransport: LiveTransport;
   private attachedVideoEl: HTMLVideoElement | null = null;
   private onFirstVideoChunkCb: (() => void) | undefined;
   private readonly inFlightPageTools = new Map<string, AbortController>();
@@ -112,6 +166,20 @@ export class LiveSession extends EventTarget {
     super();
     this.initOpts = init;
     this.mode = init.mode ?? 'audio';
+    if (init.transport) {
+      this.activeTransport = init.transport;
+      if (init.transport instanceof LiveSocketTransport) {
+        this.socket = init.transport.client;
+        this.socketTransport = init.transport;
+      } else {
+        this.socket = new LiveSocketClient();
+        this.socketTransport = new LiveSocketTransport(this.socket);
+      }
+    } else {
+      this.socket = new LiveSocketClient();
+      this.socketTransport = new LiveSocketTransport(this.socket);
+      this.activeTransport = this.socketTransport;
+    }
     this.chime = new ChimeSynth(init.chimePreset ?? 'soft');
     this.toolHost = init.toolHost ?? null;
 
@@ -123,16 +191,17 @@ export class LiveSession extends EventTarget {
         this.emitChange();
       },
       onRmsLevel: (rms) => {
-        this.micRms = rms;
-        this.initOpts.onRmsLevel?.(rms);
-        this.dispatchEvent(new CustomEvent<number>('rms', { detail: rms }));
+        this.handleRmsLevel(rms);
       },
       onError: (err) => {
         this.initOpts.onError?.('mic', err);
       },
       onAudioStreamEnd: () => {
-        if (this.socket.isConnected && !this.socket.isTerminating) {
-          this.socket.sendAudioStreamEnd();
+        if (
+          this.activeTransport.isConnected &&
+          !this.activeTransport.isTerminating
+        ) {
+          this.activeTransport.sendAudioStreamEnd();
         }
       },
     });
@@ -156,47 +225,75 @@ export class LiveSession extends EventTarget {
     });
   }
 
+  get transport(): LiveTransport {
+    return this.activeTransport;
+  }
+
+  get capabilities(): LiveSessionCapabilities {
+    return this.activeTransport.capabilities;
+  }
+
   get status(): string {
-    return this.socket.status;
+    return this.activeTransport.status;
   }
 
   get isConnected(): boolean {
-    return this.socket.isConnected;
+    return this.activeTransport.isConnected;
   }
 
   get isTerminating(): boolean {
-    return this.socket.isTerminating;
+    return this.activeTransport.isTerminating;
   }
 
   get transcript(): TranscriptItem[] {
-    return this.socket.transcript;
+    return this.activeTransport.transcript;
+  }
+
+  get rollingCaptions(): RollingCaptionAssembler | null {
+    return this.activeTransport instanceof LiveWebRTCTransport
+      ? this.activeTransport.rollingCaptions
+      : null;
+  }
+
+  get usage(): WebRTCUsageStats | null {
+    return this.activeTransport instanceof LiveWebRTCTransport
+      ? this.activeTransport.usage
+      : null;
   }
 
   get sessionModel(): string {
-    return this.socket.sessionModel;
+    return this.activeTransport.sessionModel;
   }
 
   get sessionLocation(): string {
-    return this.socket.sessionLocation;
+    return this.activeTransport.sessionLocation;
   }
 
   get interactionStatus(): InteractionStatus | '' {
-    return this.socket.interactionStatus;
+    return this.activeTransport.interactionStatus;
   }
 
   get resumptionHandle(): string {
-    return this.socket.resumptionHandle;
+    return this.activeTransport.resumptionHandle;
   }
 
   get resumable(): boolean {
-    return this.socket.resumable;
+    return this.activeTransport.resumable;
   }
 
   get isRecording(): boolean {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      return (
+        this.activeTransport.isConnected && !this.activeTransport.isMicMuted
+      );
+    }
     return this.mic.isRecording;
   }
 
   get isMuted(): boolean {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      return this.activeTransport.isMuted;
+    }
     return this.mode === 'avatar'
       ? (this.attachedVideoEl?.muted ?? false)
       : this.pcmPlayer.isMuted;
@@ -219,6 +316,47 @@ export class LiveSession extends EventTarget {
     }
   }
 
+  createHudChannel(options?: VisualHudOptions): VisualHudChannel | null {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      return this.activeTransport.createHudChannel(options);
+    }
+    return null;
+  }
+
+  async setVideoTrack(track: MediaStreamTrack | null): Promise<void> {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      await this.activeTransport.setVideoTrack(track);
+      this.emitChange();
+    }
+  }
+
+  private resolveTransportKind(
+    options: LiveSessionConnectOptions,
+  ): LiveTransportKind {
+    if (options.transport === 'webrtc' || options.transport === 'websocket') {
+      return options.transport;
+    }
+    if (options.transport === 'auto') {
+      if (
+        options.duplex !== undefined ||
+        options.webrtc !== undefined ||
+        (typeof options.endpoint === 'string' &&
+          options.endpoint.startsWith('/api/')) ||
+        options.initialPayload?.liveModel === DUPLEX_MODEL
+      ) {
+        return 'webrtc';
+      }
+      return 'websocket';
+    }
+    return this.initOpts.transport?.kind === 'webrtc' ? 'webrtc' : 'websocket';
+  }
+
+  private handleRmsLevel(rms: number): void {
+    this.micRms = rms;
+    this.initOpts.onRmsLevel?.(rms);
+    this.dispatchEvent(new CustomEvent<number>('rms', { detail: rms }));
+  }
+
   async connect(options: LiveSessionConnectOptions = {}): Promise<void> {
     this.abortInFlightTools();
     if (options.mode) {
@@ -226,10 +364,58 @@ export class LiveSession extends EventTarget {
     }
     this.onFirstVideoChunkCb = options.onFirstVideoChunk;
 
+    const onRmsLevel = (rms: number): void => {
+      options.webrtc?.onRmsLevel?.(rms);
+      this.handleRmsLevel(rms);
+    };
+    const onUsage = (usage: WebRTCUsageStats): void => {
+      options.webrtc?.onUsage?.(usage);
+      options.onUsage?.(usage);
+      this.dispatchEvent(
+        new CustomEvent<WebRTCUsageStats>('usage', { detail: usage }),
+      );
+      this.emitChange();
+    };
+    const onStep = (step: Record<string, unknown>): void => {
+      options.webrtc?.onStep?.(step);
+      options.onStep?.(step);
+      this.dispatchEvent(
+        new CustomEvent<Record<string, unknown>>('step', { detail: step }),
+      );
+    };
+
+    const targetKind = this.resolveTransportKind(options);
+    if (targetKind === 'webrtc') {
+      if (
+        this.activeTransport.kind !== 'webrtc' ||
+        options.webrtc !== undefined
+      ) {
+        this.activeTransport.cleanup();
+        this.activeTransport = new LiveWebRTCTransport({
+          ...options.webrtc,
+          onRmsLevel,
+          onUsage,
+          onStep,
+        });
+      }
+    } else if (this.activeTransport.kind !== 'websocket') {
+      this.activeTransport.cleanup();
+      this.activeTransport = this.socketTransport;
+    }
+
+    const webrtcTransport =
+      this.activeTransport instanceof LiveWebRTCTransport
+        ? this.activeTransport
+        : null;
+    if (webrtcTransport) {
+      this.mic.stop({ emitAudioStreamEnd: false });
+      webrtcTransport.setMicMuted(options.autoStartMic === false);
+    }
+
     if (options.videoElement !== undefined) {
       this.attachVideoElement(options.videoElement);
     }
-    if (this.mode === 'audio') {
+    if (!webrtcTransport && this.mode === 'audio') {
       this.pcmPlayer.init(24000);
     }
 
@@ -258,6 +444,27 @@ export class LiveSession extends EventTarget {
     if (options.mediaResolution !== undefined) {
       setupFields.mediaResolution = options.mediaResolution;
     }
+    if (options.duplex) {
+      if (options.duplex.backchannel) {
+        setupFields.backchannel = options.duplex.backchannel;
+      }
+      if (options.duplex.interruption) {
+        setupFields.interruption = options.duplex.interruption;
+      }
+      if (options.duplex.silentSeedInput !== undefined) {
+        setupFields.silentSeedInput = options.duplex.silentSeedInput;
+      }
+      if (options.duplex.enableVisualHud !== undefined) {
+        setupFields.enableVisualHud = options.duplex.enableVisualHud;
+      }
+      if (options.duplex.greetFirst !== undefined) {
+        setupFields.greetFirst = options.duplex.greetFirst;
+      }
+      if (options.duplex.standbyIdleTimeoutSeconds !== undefined) {
+        setupFields.standbyIdleTimeoutSeconds =
+          options.duplex.standbyIdleTimeoutSeconds;
+      }
+    }
 
     let initialPayload: Record<string, unknown> | undefined =
       options.initialPayload || Object.keys(setupFields).length > 0
@@ -271,12 +478,20 @@ export class LiveSession extends EventTarget {
       };
     }
 
-    const defaultEndpoint = this.mode === 'avatar' ? '/ws' : '/ws/live';
-    this.socket.connect({
+    const defaultEndpoint =
+      this.activeTransport.kind === 'webrtc'
+        ? '/api/live/duplex'
+        : this.mode === 'avatar'
+          ? '/ws'
+          : '/ws/live';
+    const connectOpts: LiveWebRTCConnectOptions = {
       url: options.url,
       endpoint: options.endpoint ?? defaultEndpoint,
       initialPayload,
       terminateTimeoutMs: options.terminateTimeoutMs,
+      onRmsLevel,
+      onUsage,
+      onStep,
       onMediaConfig: (msg) => {
         if (msg.mimeType === 'video/mp4') {
           this.mode = 'avatar';
@@ -357,7 +572,10 @@ export class LiveSession extends EventTarget {
         );
       },
       onProactiveAlert: (alert) => {
-        if (this.mode === 'audio') {
+        if (
+          this.mode === 'audio' &&
+          !(this.activeTransport instanceof LiveWebRTCTransport)
+        ) {
           this.pcmPlayer.init(24000);
           if (this.pcmPlayer.context) {
             const cueSec = this.chime.playAmbientCue(this.pcmPlayer.context);
@@ -386,15 +604,16 @@ export class LiveSession extends EventTarget {
       },
       onStateChange: () => {
         if (
-          this.socket.sessionMode === 'avatar' ||
-          this.socket.sessionMode === 'audio'
+          this.activeTransport.sessionMode === 'avatar' ||
+          this.activeTransport.sessionMode === 'audio'
         ) {
-          this.mode = this.socket.sessionMode;
+          this.mode = this.activeTransport.sessionMode;
         }
         this.emitChange();
       },
       onDisconnected: () => {
         this.mic.stop({ emitAudioStreamEnd: false });
+        this.micRms = 0;
         this.vision.stopAll();
         this.abortInFlightTools();
         this.pcmPlayer.destroy();
@@ -403,26 +622,45 @@ export class LiveSession extends EventTarget {
         this.dispatchEvent(new Event('disconnect'));
         this.emitChange();
       },
-    });
+    };
+    await this.activeTransport.connect(connectOpts);
 
-    if (options.autoStartMic !== false) {
+    if (!webrtcTransport && options.autoStartMic !== false) {
       await this.startMic();
     }
   }
 
   async startMic(): Promise<void> {
-    await this.mic.start((b64) => this.socket.sendAudioChunk(b64));
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      this.activeTransport.setMicMuted(false);
+      this.emitChange();
+      return;
+    }
+    await this.mic.start((b64) => this.activeTransport.sendAudioChunk(b64));
   }
 
   stopMic(): void {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      this.activeTransport.setMicMuted(true);
+      this.emitChange();
+      return;
+    }
     this.mic.stop();
   }
 
   async toggleMic(): Promise<void> {
-    await this.mic.toggle((b64) => this.socket.sendAudioChunk(b64));
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      this.activeTransport.setMicMuted(!this.activeTransport.isMicMuted);
+      this.emitChange();
+      return;
+    }
+    await this.mic.toggle((b64) => this.activeTransport.sendAudioChunk(b64));
   }
 
   setMuted(muted: boolean): void {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      this.activeTransport.setMuted(muted);
+    }
     this.pcmPlayer.setMuted(muted);
     if (this.attachedVideoEl) {
       this.attachedVideoEl.muted = muted;
@@ -436,7 +674,7 @@ export class LiveSession extends EventTarget {
 
   async toggleCamera(getPreviewEl?: PreviewElementProvider): Promise<void> {
     await this.vision.toggleCamera(
-      (jpeg) => this.socket.sendVideoFrame(jpeg),
+      (jpeg) => this.activeTransport.sendVideoFrame(jpeg),
       getPreviewEl,
     );
   }
@@ -445,7 +683,7 @@ export class LiveSession extends EventTarget {
     getPreviewEl?: PreviewElementProvider,
   ): Promise<void> {
     await this.vision.toggleScreenShare(
-      (jpeg) => this.socket.sendVideoFrame(jpeg),
+      (jpeg) => this.activeTransport.sendVideoFrame(jpeg),
       getPreviewEl,
     );
   }
@@ -455,27 +693,27 @@ export class LiveSession extends EventTarget {
   }
 
   sendText(text: string): boolean {
-    return this.socket.sendText(text);
+    return this.activeTransport.sendText(text);
   }
 
   sendPayload(payload: Record<string, unknown>): void {
-    this.socket.sendPayload(payload);
+    this.activeTransport.sendPayload(payload);
   }
 
   updateContext(update: ContextUpdatePayload): boolean {
-    return this.socket.sendContextUpdate(update);
+    return this.activeTransport.sendContextUpdate(update);
   }
 
   sendAudioStreamEnd(): boolean {
-    return this.socket.sendAudioStreamEnd();
+    return this.activeTransport.sendAudioStreamEnd();
   }
 
   terminate(): void {
-    this.socket.terminate();
+    this.activeTransport.terminate();
   }
 
   disconnect(): void {
-    this.socket.disconnect();
+    this.activeTransport.disconnect();
   }
 
   private async maybeExecutePageTool(
@@ -515,7 +753,7 @@ export class LiveSession extends EventTarget {
     if (id && !this.inFlightPageTools.delete(id)) {
       return;
     }
-    this.socket.sendToolResult(id, name, out.result, {
+    this.activeTransport.sendToolResult(id, name, out.result, {
       imageDataUrl: out.imageDataUrl,
       execMs: Math.round(performance.now() - started),
       ...(out.scheduling !== undefined ? { scheduling: out.scheduling } : {}),

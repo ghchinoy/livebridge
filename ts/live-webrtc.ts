@@ -1,0 +1,1063 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import type {
+  ContextUpdatePayload,
+  InteractionStatus,
+  SendToolResultOptions,
+} from './live-socket.js';
+import type {
+  LiveSessionCapabilities,
+  LiveTransport,
+  LiveTransportConnectOptions,
+  LiveTransportKind,
+} from './live-transport.js';
+import {
+  RollingCaptionAssembler,
+  type InteractionsTranscriptEvent,
+} from './rolling-captions.js';
+import {
+  TranscriptAssembler,
+  type TranscriptItem,
+} from './transcript-assembler.js';
+import {
+  VisualHudChannel,
+  base64ByteLength,
+  type VisualHudOptions,
+} from './visual-hud.js';
+import {
+  decodeDataChannelPayload,
+  normalizeWebRTCAnswerSdp,
+  unpackInteractionsEvents,
+} from './webrtc-sdp.js';
+
+/** Model identifier of the full-duplex Live Interactions model. */
+export const DUPLEX_MODEL = 'gemini-live-duplex-1';
+
+/**
+ * Cumulative usage across every WebRTC connection leg of an interaction.
+ * Per-leg counters reset server-side on each warm reconnect, so prior legs are
+ * committed and summed here.
+ */
+export interface WebRTCUsageStats {
+  audioSeconds: number;
+  audioVideoSeconds: number;
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  googleSearches: number;
+  /** Number of connection legs (1 for a session that never reconnected). */
+  legs: number;
+}
+
+/** Callbacks shared by the constructor options and `connect()` options. */
+export interface LiveWebRTCCallbacks {
+  /** Microphone level in `[0, 1]` (same scale as `PcmMic`). */
+  onRmsLevel?: (rms: number) => void;
+  /** Fired with cumulative multi-leg usage after every `usage` event. */
+  onUsage?: (usage: WebRTCUsageStats) => void;
+  /** Fired for every `step.delta` event. */
+  onStep?: (step: Record<string, unknown>) => void;
+}
+
+export interface LiveWebRTCConnectOptions
+  extends LiveTransportConnectOptions, LiveWebRTCCallbacks {}
+
+export interface LiveWebRTCTransportOptions extends LiveWebRTCCallbacks {
+  /** Remote-audio sink; an internal detached `<audio>` is created otherwise. */
+  audioElement?: HTMLAudioElement;
+  rtcConfiguration?: RTCConfiguration;
+  /** Capture the microphone on connect (default `true`). */
+  captureMic?: boolean;
+  /**
+   * Negotiate a send-only video transceiver so `setVideoTrack()` can attach a
+   * native VP8 track via `RTCRtpSender.replaceTrack()` (default `true`).
+   */
+  videoTransceiver?: boolean;
+  /** Max wait for ICE gathering before sending the offer (default 2500). */
+  iceGatheringTimeoutMs?: number;
+  /** Microphone level poll interval in ms (default 50). */
+  rmsIntervalMs?: number;
+  /** Fetch override (defaults to `globalThis.fetch`). */
+  fetch?: typeof fetch;
+  /** `RTCPeerConnection` factory override. */
+  createPeerConnection?: (config?: RTCConfiguration) => RTCPeerConnection;
+  /** `getUserMedia` override. */
+  getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
+}
+
+interface Session {
+  interactionId: string;
+  model: string;
+  sessionToken: string;
+  toolEndpoint: string;
+  reconnectEndpoint: string;
+  closeEndpoint: string;
+  serverTools: Set<string>;
+  authToken: string;
+  webrtcUrl: string;
+}
+
+const DEFAULT_SCTP_MAX_MESSAGE_SIZE = 65536;
+const SCTP_RAW_JPEG_RATIO = 0.72;
+const MAX_BUFFERED_AMOUNT = 1 << 20;
+
+function str(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function num(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function emptyUsage(): WebRTCUsageStats {
+  return {
+    audioSeconds: 0,
+    audioVideoSeconds: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    thoughtTokens: 0,
+    googleSearches: 0,
+    legs: 0,
+  };
+}
+
+function errMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Zero-dependency `LiveTransport` for the Live Interactions API over WebRTC
+ * (`gemini-live-duplex-1`, `gemini-live-1`).
+ *
+ * - Handshake: server-proxied SDP (`POST endpoint` with `{ offerSdp, ... }` ->
+ *   `{ answerSdp, sessionToken, ... }`) or direct-token mode (broker returns
+ *   `{ authToken, webrtcUrl }` and the browser POSTs `{ offer_sdp }` itself).
+ * - Two `"events"` DataChannels: the client-created channel (id 0) carries
+ *   outbound JSON; the server-initiated channel (id 1) carries inbound JSON as
+ *   binary UTF-8. Both are decoded and unpacked.
+ * - Opus RTP audio with native AEC/NS/AGC, `AnalyserNode` metering, and
+ *   `track.enabled` muting (never `input.audio.stop`).
+ * - Native VP8 video via `RTCRtpSender.replaceTrack()`; detaching always uses
+ *   `replaceTrack(null)` + `track.stop()` so black frames are never billed.
+ */
+export class LiveWebRTCTransport implements LiveTransport {
+  readonly kind: LiveTransportKind = 'webrtc';
+  readonly transcriptAssembler = new TranscriptAssembler();
+  readonly rollingCaptions = new RollingCaptionAssembler();
+
+  status = 'Idle';
+  isTerminating = false;
+  sessionMode = 'voice';
+  sessionModel = '';
+  sessionLocation = '';
+  interactionStatus: InteractionStatus | '' = '';
+  resumptionHandle = '';
+  resumable = false;
+
+  private readonly settings: LiveWebRTCTransportOptions;
+  private options: LiveWebRTCConnectOptions = {};
+  private session: Session | null = null;
+  private pc: RTCPeerConnection | null = null;
+  private clientDC: RTCDataChannel | null = null;
+  private generation = 0;
+  private connectToken = 0;
+  private inbox: Promise<void> = Promise.resolve();
+
+  private micStream: MediaStream | null = null;
+  private micTrack: MediaStreamTrack | null = null;
+  private micMuted = false;
+  private audioContext: AudioContext | null = null;
+  private rmsTimer: ReturnType<typeof setInterval> | null = null;
+  private audioEl: HTMLAudioElement | null = null;
+  private muted = false;
+
+  private videoSender: RTCRtpSender | null = null;
+  private videoTrack: MediaStreamTrack | null = null;
+
+  private committedUsage = emptyUsage();
+  private legUsage = emptyUsage();
+  private legCount = 0;
+
+  private reconnecting = false;
+  private tokenRevoked = false;
+  private finalized = false;
+  private notifiedDisconnect = false;
+  private completionWaiter: (() => void) | null = null;
+  private terminateTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly seenCalls = new Set<string>();
+
+  constructor(options: LiveWebRTCTransportOptions = {}) {
+    this.settings = options;
+    if (options.audioElement) {
+      this.audioEl = options.audioElement;
+    }
+  }
+
+  // ---- LiveTransport state -------------------------------------------------
+
+  get capabilities(): LiveSessionCapabilities {
+    const duplex = this.sessionModel === DUPLEX_MODEL;
+    return {
+      transport: 'webrtc',
+      fullDuplex: duplex,
+      supportsTextInput: !duplex,
+      supportsAvatar: false,
+      supportsContextUpdate: false,
+      supportsVisualHud: true,
+    };
+  }
+
+  get isConnected(): boolean {
+    return this.clientDC !== null && this.clientDC.readyState === 'open';
+  }
+
+  get transcript(): TranscriptItem[] {
+    return this.transcriptAssembler.entries;
+  }
+
+  /** Cumulative usage across all connection legs. */
+  get usage(): WebRTCUsageStats {
+    const a = this.committedUsage;
+    const b = this.legUsage;
+    return {
+      audioSeconds: a.audioSeconds + b.audioSeconds,
+      audioVideoSeconds: a.audioVideoSeconds + b.audioVideoSeconds,
+      inputTokens: a.inputTokens + b.inputTokens,
+      outputTokens: a.outputTokens + b.outputTokens,
+      thoughtTokens: a.thoughtTokens + b.thoughtTokens,
+      googleSearches: a.googleSearches + b.googleSearches,
+      legs: this.legCount,
+    };
+  }
+
+  get interactionId(): string {
+    return this.session?.interactionId ?? '';
+  }
+
+  get isMuted(): boolean {
+    return this.muted;
+  }
+
+  get isMicMuted(): boolean {
+    return this.micMuted;
+  }
+
+  // ---- Connection ----------------------------------------------------------
+
+  async connect(options: LiveWebRTCConnectOptions): Promise<void> {
+    this.release(false);
+    const token = ++this.connectToken;
+    this.options = options;
+    this.finalized = false;
+    this.notifiedDisconnect = false;
+    this.tokenRevoked = false;
+    this.isTerminating = false;
+    this.status = 'Connecting...';
+    this.sessionModel = '';
+    this.interactionStatus = '';
+    this.resumptionHandle = '';
+    this.resumable = false;
+    this.session = null;
+    this.committedUsage = emptyUsage();
+    this.legUsage = emptyUsage();
+    this.legCount = 0;
+    this.seenCalls.clear();
+    this.transcriptAssembler.reset();
+    this.rollingCaptions.reset();
+    this.options.onStateChange?.();
+
+    try {
+      const endpoint = options.endpoint ?? options.url;
+      if (!endpoint) {
+        throw new Error('LiveWebRTCTransport requires an endpoint.');
+      }
+      await this.openPeer(async (offerSdp) => {
+        const extra = asRecord(options.initialPayload) ?? {};
+        const body = await this.postJson(endpoint, { ...extra, offerSdp });
+        const session: Session = {
+          interactionId: str(body.interactionId),
+          model: str(body.model),
+          sessionToken: str(body.sessionToken),
+          toolEndpoint: str(body.toolEndpoint),
+          reconnectEndpoint: str(body.reconnectEndpoint),
+          closeEndpoint: str(body.closeEndpoint),
+          serverTools: new Set(
+            Array.isArray(body.serverTools)
+              ? body.serverTools.filter(
+                  (t): t is string => typeof t === 'string',
+                )
+              : [],
+          ),
+          authToken: str(body.authToken),
+          webrtcUrl: str(body.webrtcUrl),
+        };
+        this.session = session;
+        this.sessionModel = session.model;
+        this.resumptionHandle = session.interactionId;
+        this.resumable = Boolean(
+          session.reconnectEndpoint || (session.authToken && session.webrtcUrl),
+        );
+        if (Array.isArray(body.warnings)) {
+          for (const w of body.warnings) {
+            if (typeof w === 'string' && w) this.options.onWarning?.(w);
+          }
+        }
+        const answer = str(body.answerSdp);
+        if (answer) return answer;
+        if (session.authToken && session.webrtcUrl) {
+          return this.directAnswer(offerSdp, session);
+        }
+        throw new Error('Broker response had no answerSdp or authToken.');
+      }, token);
+      if (token !== this.connectToken) return;
+      this.legCount = 1;
+      this.status = this.isConnected ? 'Connected' : 'Negotiating...';
+      this.options.onStateChange?.();
+    } catch (err) {
+      if (token !== this.connectToken) return;
+      this.status = 'Error connecting';
+      this.options.onWarning?.(`WebRTC connection failed: ${errMessage(err)}`);
+      this.options.onStateChange?.();
+      this.finalize();
+    }
+  }
+
+  /**
+   * Builds a fresh `RTCPeerConnection`, creates the client `"events"` channel,
+   * attaches media, produces an offer, exchanges it via `exchange`, and applies
+   * the normalized answer.
+   */
+  private async openPeer(
+    exchange: (offerSdp: string) => Promise<string>,
+    token: number,
+  ): Promise<void> {
+    const create =
+      this.settings.createPeerConnection ??
+      ((config?: RTCConfiguration) => new RTCPeerConnection(config));
+    const pc = create(this.settings.rtcConfiguration);
+    const gen = ++this.generation;
+    this.pc = pc;
+    this.videoSender = null;
+
+    const dc = pc.createDataChannel('events');
+    this.clientDC = dc;
+    this.wireChannel(dc, gen, true);
+    pc.addEventListener('datachannel', (ev: RTCDataChannelEvent) => {
+      if (gen !== this.generation) return;
+      this.wireChannel(ev.channel, gen, false);
+    });
+    pc.addEventListener('track', (ev: RTCTrackEvent) => {
+      if (gen !== this.generation || ev.track.kind !== 'audio') return;
+      const el = this.ensureAudioElement();
+      el.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
+      el.muted = this.muted;
+      void el.play?.().catch(() => {});
+    });
+    pc.addEventListener('connectionstatechange', () => {
+      if (gen !== this.generation) return;
+      if (pc.connectionState === 'failed') {
+        this.options.onWarning?.('WebRTC connection failed.');
+        this.status = 'Disconnected';
+        this.finalize();
+      }
+    });
+
+    await this.attachMic(pc);
+    if (this.settings.videoTransceiver !== false) {
+      const tr = pc.addTransceiver('video', { direction: 'sendonly' });
+      this.videoSender = tr.sender;
+      if (this.videoTrack) {
+        await tr.sender.replaceTrack(this.videoTrack);
+      }
+    }
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await this.waitForIce(pc);
+    const offerSdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
+
+    const answer = await exchange(offerSdp);
+    if (token !== this.connectToken || gen !== this.generation) return;
+    await pc.setRemoteDescription({
+      type: 'answer',
+      sdp: normalizeWebRTCAnswerSdp(answer),
+    });
+  }
+
+  private async directAnswer(
+    offerSdp: string,
+    session: Session,
+  ): Promise<string> {
+    const url = new URL(session.webrtcUrl, globalThis.location?.href);
+    if (!url.searchParams.has('auth_token')) {
+      url.searchParams.set('auth_token', session.authToken);
+    }
+    const body = await this.postJson(url.toString(), { offer_sdp: offerSdp });
+    const answer = str(body.answer_sdp) || str(body.answerSdp);
+    if (!answer) throw new Error(':webrtc response had no answer_sdp.');
+    return answer;
+  }
+
+  private fetcher(): typeof fetch {
+    return (
+      this.settings.fetch ?? ((input, init) => globalThis.fetch(input, init))
+    );
+  }
+
+  private async postJson(
+    url: string,
+    payload: unknown,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<Record<string, unknown>> {
+    const res = await this.fetcher()(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...extraHeaders },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        detail = (await res.text()).slice(0, 200);
+      } catch {
+        // ignore
+      }
+      throw new Error(`HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+    }
+    return asRecord(await res.json()) ?? {};
+  }
+
+  private waitForIce(pc: RTCPeerConnection): Promise<void> {
+    if (pc.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        pc.removeEventListener('icegatheringstatechange', onChange);
+        resolve();
+      };
+      const onChange = () => {
+        if (pc.iceGatheringState === 'complete') done();
+      };
+      const timer = setTimeout(
+        done,
+        this.settings.iceGatheringTimeoutMs ?? 2500,
+      );
+      pc.addEventListener('icegatheringstatechange', onChange);
+    });
+  }
+
+  private wireChannel(
+    dc: RTCDataChannel,
+    gen: number,
+    isClient: boolean,
+  ): void {
+    dc.binaryType = 'arraybuffer';
+    dc.addEventListener('message', (ev: MessageEvent) => {
+      if (gen !== this.generation) return;
+      this.enqueue(ev.data as string | ArrayBuffer | Blob);
+    });
+    if (isClient) {
+      dc.addEventListener('open', () => {
+        if (gen !== this.generation || this.finalized) return;
+        if (!this.isTerminating) this.status = 'Connected';
+        this.options.onStateChange?.();
+      });
+    }
+  }
+
+  // ---- Inbound events ------------------------------------------------------
+
+  private enqueue(data: string | ArrayBuffer | Blob): void {
+    this.inbox = this.inbox.then(async () => {
+      try {
+        const text = await decodeDataChannelPayload(data);
+        for (const ev of unpackInteractionsEvents(text)) {
+          this.handleEvent(ev);
+        }
+      } catch (err) {
+        console.error('Error handling WebRTC event', err);
+      }
+    });
+  }
+
+  private handleEvent(ev: Record<string, unknown>): void {
+    const type = str(ev.event_type);
+    switch (type) {
+      case 'output.transcript.start':
+      case 'output.transcript.delta':
+      case 'output.transcript.stop':
+        this.handleTranscript(type, ev);
+        break;
+      case 'function_call':
+        this.handleFunctionCall(ev);
+        break;
+      case 'usage':
+        this.handleUsage(ev);
+        break;
+      case 'step.delta':
+        (this.options.onStep ?? this.settings.onStep)?.(ev);
+        break;
+      case 'interaction.requires_reconnection':
+        void this.warmReconnect();
+        break;
+      case 'interaction.completed':
+        this.completionWaiter?.();
+        break;
+      case 'interaction.status_update': {
+        const status = str(ev.status);
+        if (status) {
+          this.interactionStatus = status;
+          this.options.onInteractionStatus?.(status);
+          this.options.onStateChange?.();
+        }
+        break;
+      }
+      case 'proactive_alert':
+        this.options.onProactiveAlert?.(ev);
+        break;
+      case 'error': {
+        const detail = asRecord(ev.error);
+        this.options.onWarning?.(
+          str(detail?.message) || str(ev.message) || 'Live interaction error.',
+        );
+        break;
+      }
+      // Empty wrappers and events with no client-visible effect. Notably,
+      // `output.interrupted` is never used to hard-flush audio on duplex.
+      case 'step.start':
+      case 'step.stop':
+      case 'output.audio.start':
+      case 'output.interrupted':
+        break;
+      default:
+        if (type) this.options.onCustomMessage?.(ev);
+    }
+  }
+
+  private handleTranscript(type: string, ev: Record<string, unknown>): void {
+    const id = str(ev.transcript_id);
+    const role = ev.source === 'user' ? 'user' : 'assistant';
+    if (id) {
+      if (type === 'output.transcript.start') {
+        this.transcriptAssembler.startStreamTurn(id, role);
+      } else if (type === 'output.transcript.delta') {
+        this.transcriptAssembler.appendStreamDelta(id, str(ev.text), {
+          isInterim: ev.transcription_type === 'interim',
+          role,
+        });
+      } else {
+        this.transcriptAssembler.stopStreamTurn(id);
+      }
+    }
+    this.rollingCaptions.handleEvent(
+      ev as unknown as InteractionsTranscriptEvent,
+    );
+    this.options.onStateChange?.();
+  }
+
+  private handleUsage(ev: Record<string, unknown>): void {
+    const u = asRecord(ev.usage) ?? ev;
+    const pick = (...keys: string[]): number => {
+      for (const k of keys) {
+        if (typeof u[k] === 'number') return num(u[k]);
+      }
+      return 0;
+    };
+    this.legUsage = {
+      audioSeconds: pick('total_audio_seconds', 'audio_seconds'),
+      audioVideoSeconds: pick(
+        'total_audio_video_seconds',
+        'audio_video_seconds',
+      ),
+      inputTokens: pick('total_input_tokens', 'input_tokens'),
+      outputTokens: pick('total_output_tokens', 'output_tokens'),
+      thoughtTokens: pick('total_thought_tokens', 'thought_tokens'),
+      googleSearches: pick(
+        'total_google_searches',
+        'google_searches',
+        'total_google_search_calls',
+      ),
+      legs: 0,
+    };
+    const snapshot = this.usage;
+    (this.options.onUsage ?? this.settings.onUsage)?.(snapshot);
+  }
+
+  // ---- Tools ---------------------------------------------------------------
+
+  private handleFunctionCall(ev: Record<string, unknown>): void {
+    const id = str(ev.call_id) || str(ev.id);
+    const name = str(ev.name);
+    if (!id || !name) return;
+    if (this.seenCalls.has(id)) return;
+    this.seenCalls.add(id);
+
+    let args = asRecord(ev.arguments);
+    if (!args && typeof ev.arguments === 'string') {
+      try {
+        args = asRecord(JSON.parse(ev.arguments));
+      } catch {
+        args = null;
+      }
+    }
+    args ??= {};
+
+    this.transcriptAssembler.addToolCall({ id, name, args });
+    this.options.onStateChange?.();
+
+    const session = this.session;
+    if (session && session.toolEndpoint && session.serverTools.has(name)) {
+      void this.relayServerTool(session, id, name, args);
+    } else {
+      this.options.onToolCall?.({ id, name, args });
+    }
+  }
+
+  private async relayServerTool(
+    session: Session,
+    id: string,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<void> {
+    let result: Record<string, unknown>;
+    try {
+      const body = await this.postJson(
+        session.toolEndpoint,
+        {
+          interactionId: session.interactionId,
+          callId: id,
+          name,
+          args,
+        },
+        { Authorization: `Bearer ${session.sessionToken}` },
+      );
+      result = asRecord(body.result) ?? body;
+    } catch (err) {
+      result = { error: errMessage(err) };
+    }
+    this.sendToolResult(id, name, result);
+  }
+
+  sendToolResult(
+    id: string,
+    name: string,
+    result: Record<string, unknown>,
+    _options?: SendToolResultOptions,
+  ): void {
+    this.sendPayload({
+      event_type: 'function_result',
+      call_id: id,
+      name,
+      result,
+    });
+  }
+
+  // ---- Outbound ------------------------------------------------------------
+
+  sendPayload(payload: Record<string, unknown>): void {
+    this.sendJson(payload);
+  }
+
+  private sendJson(payload: Record<string, unknown>): boolean {
+    const dc = this.clientDC;
+    if (!dc || dc.readyState !== 'open') return false;
+    dc.send(JSON.stringify(payload));
+    return true;
+  }
+
+  /** Audio flows over RTP; PCM chunks are ignored on this transport. */
+  sendAudioChunk(_base64Data: string): void {}
+
+  /** Never sends `input.audio.stop` (it silently stalls duplex inference). */
+  sendAudioStreamEnd(): boolean {
+    return false;
+  }
+
+  sendVideoFrame(
+    base64Jpeg: string,
+    mimeType = 'image/jpeg',
+    streamId = 'media',
+  ): void {
+    this.trySendVideoFrame(base64Jpeg, mimeType, streamId);
+  }
+
+  /** Maximum raw JPEG byte size accepted over the events DataChannel. */
+  get maxVideoFrameBytes(): number {
+    const max = this.pc?.sctp?.maxMessageSize ?? DEFAULT_SCTP_MAX_MESSAGE_SIZE;
+    return Math.floor(max * SCTP_RAW_JPEG_RATIO);
+  }
+
+  private trySendVideoFrame(
+    base64Jpeg: string,
+    mimeType: string,
+    streamId: string,
+  ): boolean {
+    const dc = this.clientDC;
+    if (!dc || dc.readyState !== 'open') return false;
+    const bytes = base64ByteLength(base64Jpeg);
+    const ceiling = this.maxVideoFrameBytes;
+    if (bytes > ceiling) {
+      this.options.onWarning?.(
+        `Dropped ${streamId} video frame: ${bytes} bytes exceeds the ${ceiling} byte DataChannel ceiling.`,
+      );
+      return false;
+    }
+    if (dc.bufferedAmount > MAX_BUFFERED_AMOUNT) return false;
+    return this.sendJson({
+      event_type: 'input.video.append',
+      stream_id: streamId,
+      mime_type: mimeType,
+      data: base64Jpeg,
+    });
+  }
+
+  /**
+   * Creates a `VisualHudChannel` that sends cue cards on `stream_id: "hud"`
+   * over this transport's events DataChannel.
+   */
+  createHudChannel(options: VisualHudOptions = {}): VisualHudChannel {
+    const streamId = options.streamId ?? 'hud';
+    return new VisualHudChannel(
+      (base64Jpeg, id) =>
+        this.trySendVideoFrame(base64Jpeg, 'image/jpeg', id || streamId),
+      { ...options, streamId },
+    );
+  }
+
+  /** Text input is only supported on non-duplex models. */
+  sendText(rawText: string): boolean {
+    const text = rawText.trim();
+    if (!text || !this.capabilities.supportsTextInput) return false;
+    if (!this.sendJson({ event_type: 'input.text.append', text })) {
+      return false;
+    }
+    this.transcriptAssembler.addUserText(text);
+    this.options.onStateChange?.();
+    return true;
+  }
+
+  /** Mid-session context updates are not supported over WebRTC. */
+  sendContextUpdate(_update: ContextUpdatePayload): boolean {
+    return false;
+  }
+
+  // ---- Media ---------------------------------------------------------------
+
+  private async attachMic(pc: RTCPeerConnection): Promise<void> {
+    if (this.settings.captureMic === false) {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+      return;
+    }
+    try {
+      if (!this.micStream) {
+        const getUserMedia =
+          this.settings.getUserMedia ??
+          ((c: MediaStreamConstraints) =>
+            navigator.mediaDevices.getUserMedia(c));
+        this.micStream = await getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        this.micTrack = this.micStream.getAudioTracks()[0] ?? null;
+        if (this.micTrack) this.micTrack.enabled = !this.micMuted;
+        this.startMeter();
+      }
+      if (!this.micTrack) throw new Error('no audio track');
+      pc.addTrack(this.micTrack, this.micStream);
+    } catch (err) {
+      this.options.onWarning?.(`Microphone unavailable: ${errMessage(err)}`);
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+    }
+  }
+
+  private startMeter(): void {
+    if (!this.micStream || this.rmsTimer !== null) return;
+    try {
+      const ctx = new AudioContext();
+      this.audioContext = ctx;
+      void ctx.resume().catch(() => {});
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      ctx.createMediaStreamSource(this.micStream).connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      this.rmsTimer = setInterval(() => {
+        let rms = 0;
+        if (!this.micMuted) {
+          analyser.getFloatTimeDomainData(buf);
+          let sumSq = 0;
+          for (let i = 0; i < buf.length; i++) sumSq += buf[i] * buf[i];
+          rms = Math.min(1, Math.sqrt(sumSq / buf.length));
+        }
+        this.emitRms(rms);
+      }, this.settings.rmsIntervalMs ?? 50);
+    } catch (err) {
+      this.options.onWarning?.(`Mic metering unavailable: ${errMessage(err)}`);
+    }
+  }
+
+  /**
+   * Mutes or unmutes the microphone via `track.enabled`. Never sends
+   * `input.audio.stop`.
+   */
+  setMicMuted(muted: boolean): void {
+    this.micMuted = muted;
+    if (this.micTrack) this.micTrack.enabled = !muted;
+    if (muted) this.emitRms(0);
+  }
+
+  private emitRms(rms: number): void {
+    (this.options.onRmsLevel ?? this.settings.onRmsLevel)?.(rms);
+  }
+
+  /** Mutes or unmutes remote model audio playback. */
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.audioEl) this.audioEl.muted = muted;
+  }
+
+  /**
+   * Attaches, swaps (`replaceTrack`, zero renegotiation) or detaches the native
+   * video track. `null` calls `replaceTrack(null)` and stops the previous track
+   * so audio+video billing drops back to audio-only; `track.enabled = false` is
+   * deliberately never used because it still emits billed black frames.
+   */
+  async setVideoTrack(track: MediaStreamTrack | null): Promise<void> {
+    const previous = this.videoTrack;
+    this.videoTrack = track;
+    if (this.videoSender) {
+      await this.videoSender.replaceTrack(track);
+    } else if (track) {
+      this.options.onWarning?.(
+        'No video transceiver is negotiated; the track will attach on the next connection.',
+      );
+    }
+    if (track === null && previous) {
+      previous.stop();
+    }
+  }
+
+  private ensureAudioElement(): HTMLAudioElement {
+    if (!this.audioEl) {
+      const el = document.createElement('audio');
+      el.autoplay = true;
+      el.setAttribute('playsinline', '');
+      this.audioEl = el;
+    }
+    return this.audioEl;
+  }
+
+  // ---- Reconnect -----------------------------------------------------------
+
+  private async warmReconnect(): Promise<void> {
+    const session = this.session;
+    if (!session || this.reconnecting || this.isTerminating || this.finalized) {
+      return;
+    }
+    this.reconnecting = true;
+    const token = this.connectToken;
+    try {
+      this.sendJson({ event_type: 'interaction.disconnect' });
+      this.commitLegUsage();
+      this.status = 'Reconnecting...';
+      this.options.onStateChange?.();
+      this.closePeer();
+
+      await this.openPeer(async (offerSdp) => {
+        if (session.reconnectEndpoint) {
+          const body = await this.postJson(
+            session.reconnectEndpoint,
+            { interactionId: session.interactionId, offerSdp },
+            { Authorization: `Bearer ${session.sessionToken}` },
+          );
+          const refreshed = str(body.sessionToken);
+          if (refreshed) session.sessionToken = refreshed;
+          const answer = str(body.answerSdp);
+          if (!answer) throw new Error('Reconnect response had no answerSdp.');
+          return answer;
+        }
+        if (session.authToken && session.webrtcUrl) {
+          return this.directAnswer(offerSdp, session);
+        }
+        throw new Error('No reconnect route available.');
+      }, token);
+      if (token !== this.connectToken) return;
+      this.legCount++;
+      this.status = this.isConnected ? 'Connected' : 'Negotiating...';
+      this.options.onStateChange?.();
+    } catch (err) {
+      if (token !== this.connectToken) return;
+      this.options.onWarning?.(`WebRTC reconnect failed: ${errMessage(err)}`);
+      this.finalize();
+    } finally {
+      this.reconnecting = false;
+    }
+  }
+
+  private commitLegUsage(): void {
+    const a = this.committedUsage;
+    const b = this.legUsage;
+    this.committedUsage = {
+      audioSeconds: a.audioSeconds + b.audioSeconds,
+      audioVideoSeconds: a.audioVideoSeconds + b.audioVideoSeconds,
+      inputTokens: a.inputTokens + b.inputTokens,
+      outputTokens: a.outputTokens + b.outputTokens,
+      thoughtTokens: a.thoughtTokens + b.thoughtTokens,
+      googleSearches: a.googleSearches + b.googleSearches,
+      legs: 0,
+    };
+    this.legUsage = emptyUsage();
+  }
+
+  // ---- Teardown ------------------------------------------------------------
+
+  /**
+   * Requests a clean shutdown: sends `interaction.complete`, waits (bounded by
+   * `terminateTimeoutMs`, default 5000) for `interaction.completed`, revokes the
+   * session via `DELETE closeEndpoint`, releases media, and closes the peer.
+   */
+  terminate(): void {
+    if (this.isTerminating || this.finalized) return;
+    this.isTerminating = true;
+    this.status = 'Disconnecting...';
+    this.options.onStateChange?.();
+    this.options.onBeforeTerminate?.();
+    if (this.micTrack) this.micTrack.enabled = false;
+
+    if (!this.sendJson({ event_type: 'interaction.complete' })) {
+      this.finalize();
+      return;
+    }
+    const timeoutMs = this.options.terminateTimeoutMs ?? 5000;
+    const done = () => {
+      this.completionWaiter = null;
+      if (this.terminateTimer !== null) {
+        clearTimeout(this.terminateTimer);
+        this.terminateTimer = null;
+      }
+      this.finalize();
+    };
+    this.completionWaiter = done;
+    this.terminateTimer = setTimeout(done, timeoutMs);
+  }
+
+  /** Immediately tears down the session without waiting for a farewell. */
+  disconnect(): void {
+    if (!this.finalized) {
+      this.sendJson({ event_type: 'interaction.complete' });
+    }
+    this.finalize();
+  }
+
+  /** Releases all local resources (and revokes the session best-effort). */
+  cleanup(): void {
+    this.release();
+  }
+
+  private finalize(): void {
+    this.release();
+    this.status = 'Disconnected';
+    this.options.onStateChange?.();
+    if (!this.notifiedDisconnect) {
+      this.notifiedDisconnect = true;
+      this.options.onDisconnected?.();
+    }
+  }
+
+  private release(stopVideo = true): void {
+    this.connectToken++;
+    if (this.terminateTimer !== null) {
+      clearTimeout(this.terminateTimer);
+      this.terminateTimer = null;
+    }
+    this.completionWaiter = null;
+    this.isTerminating = false;
+    this.finalized = true;
+    this.revokeSession();
+    if (stopVideo) this.detachVideo();
+    this.closePeer();
+    this.releaseMic();
+    if (this.audioEl) {
+      this.audioEl.srcObject = null;
+    }
+  }
+
+  private revokeSession(): void {
+    const session = this.session;
+    if (!session || this.tokenRevoked || !session.closeEndpoint) return;
+    this.tokenRevoked = true;
+    try {
+      void Promise.resolve(
+        this.fetcher()(session.closeEndpoint, {
+          method: 'DELETE',
+          headers: session.sessionToken
+            ? { Authorization: `Bearer ${session.sessionToken}` }
+            : {},
+          keepalive: true,
+        }),
+      ).catch(() => {});
+    } catch {
+      // best-effort
+    }
+  }
+
+  private detachVideo(): void {
+    const track = this.videoTrack;
+    this.videoTrack = null;
+    if (track) {
+      void this.videoSender?.replaceTrack(null).catch(() => {});
+      track.stop();
+    }
+    this.videoSender = null;
+  }
+
+  private closePeer(): void {
+    this.generation++;
+    const pc = this.pc;
+    this.pc = null;
+    this.clientDC = null;
+    if (pc) {
+      try {
+        pc.close();
+      } catch {
+        // already closed
+      }
+    }
+  }
+
+  private releaseMic(): void {
+    if (this.rmsTimer !== null) {
+      clearInterval(this.rmsTimer);
+      this.rmsTimer = null;
+      this.emitRms(0);
+    }
+    if (this.audioContext) {
+      void this.audioContext.close().catch(() => {});
+      this.audioContext = null;
+    }
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+    }
+    this.micStream = null;
+    this.micTrack = null;
+  }
+}

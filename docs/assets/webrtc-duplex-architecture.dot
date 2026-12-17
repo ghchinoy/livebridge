@@ -1,0 +1,70 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Brokered Direct WebRTC: browser <-> stateless Go broker <-> Live Interactions edge.
+digraph webrtc_duplex_architecture {
+  label = "Brokered Direct WebRTC · zero-token SDP broker + direct Opus/VP8 media plane";
+  rankdir = LR;
+  ranksep = 0.78;
+  nodesep = 0.42;
+  newrank = true;
+
+  subgraph cluster_browser {
+    label = "Browser tab · @ghchinoy/livebridge (0 deps)";
+    class = "accent";
+
+    session [label="LiveSession\n(transport: 'webrtc')", class="agent-teal"];
+    rtc     [label="LiveWebRTCTransport\n(RTCPeerConnection · replaceTrack)", class="primary code"];
+    caps    [label="RollingCaptionAssembler\n(3 rows · 900 ms · 13 words)", class="code"];
+    hud     [label="VisualHudChannel\n(stream_id: \"hud\")", class="emphasis code"];
+    host    [label="WebmcpToolHost\n(page tools)", class="emphasis code"];
+
+    {rank=same; caps; hud; host;}
+  }
+
+  subgraph cluster_broker {
+    label = "Stateless Go broker · Cloud Run (HTTPS only, 0 UDP)";
+
+    handler [label="interactions.NewWebRTCHandler\n(OriginPolicy · ClientOverridePolicy · auth)", class="primary code"];
+    proxy   [label="Zero-token SDP proxy\n(server-minted auth_token)", class="positive code"];
+    tools   [label="POST /tools relay\n(HMAC · FuncRegistry)", class="store code"];
+
+    {rank=same; proxy; tools;}
+  }
+
+  subgraph cluster_edge {
+    label = "Google Live Interactions edge (v1beta)";
+
+    webrtc [label="POST /v1beta/interactions/{id}:webrtc\n(application/json · offer_sdp)", class="external"];
+    media  [label="Opus 48 kHz + VP8 RTP\n(direct, browser AEC)", class="external"];
+    dcs    [label="\"events\" DataChannels\nid=0 out JSON · id=1 in binary UTF-8", class="external"];
+
+    {rank=same; media; dcs;}
+  }
+
+  session -> rtc     [dir=both];
+  rtc     -> caps    [label="transcript\ndeltas"];
+  rtc     -> hud     [label="HUD frame\nbursts", class="async", dir=both];
+  host    -> rtc     [label="tools &\nsnapshots", dir=both];
+
+  rtc     -> handler [label="HTTPS POST\n{offerSdp, overrides}", class="primary", dir=both];
+  handler -> proxy   [class="primary"];
+  proxy   -> webrtc  [label="offer_sdp →\nanswer_sdp", class="positive", dir=both];
+
+  rtc     -> media   [label="Opus + VP8 RTP\n(no Go hop)", class="primary", dir=both];
+  rtc     -> dcs     [label="events DCs", class="primary", dir=both];
+
+  rtc     -> tools   [label="HTTPS POST /tools\n(sessionToken)", class="async", constraint=false];
+  tools   -> handler [label="allowlisted\nserver tools", class="weak", constraint=false];
+}

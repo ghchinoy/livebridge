@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- **Brokered Direct WebRTC & Full-Duplex Go Subpackage (`interactions/`):**
+  - Added `github.com/ghchinoy/livebridge/interactions` providing a zero-external-dependency HTTPS broker (`Client`, `BuildInteractionRequest`, `DuplexOptions`, `NewWebRTCHandler`) for the Gemini Live Interactions API (`v1beta`, `gemini-live-duplex-1` and `gemini-live-1`, `GEMINI_API_KEY`).
+  - Defaults to **zero-token server-proxied SDP exchange** (`POST <base>`) so neither `GEMINI_API_KEY` nor upstream ephemeral `auth_tokens` ever reach browser JavaScript (with opt-in `ExposeAuthToken` direct-token mode and explicit `AllowTrustedAPIKeySDPProxy` opt-in).
+  - Enforces `OriginPolicy`, safe default-deny `ClientOverridePolicy` / `ClientDuplexPolicy`, `AllowedModels`, `PageToolPolicy`, and `livebridge/auth` middleware compatibility; enforces `store: false`, 1-element `speech_config` array serialization, `thinking_level != "minimal"` guards for `gemini-live-duplex-1`, plain-string `input_mode: "silent"` seeding, and verbatim `BC`/`INT` steering blocks.
+  - Added HMAC-authenticated warm WebRTC reconnect (`POST <base>/reconnect`), server-side `FuncRegistry` tool relay (`POST <base>/tools`), and session token revocation (`DELETE <base>`), plus an opt-in live smoke test (`interactions/live_duplex_smoke_test.go`).
+- **Zero-Dependency TypeScript WebRTC Transport & Full-Duplex Primitives (`ts/`, `browser/`):**
+  - Extracted the `LiveTransport` interface, `LiveSessionCapabilities`, and `LiveSocketTransport` adapter (`ts/live-transport.ts`) behind `LiveSession` and `@ghchinoy/livebridge/lit` `LiveSessionController` with 100% backwards compatibility (`session.socket` preserved).
+  - Added `LiveWebRTCTransport` (`ts/live-webrtc.ts`) supporting single-option `session.connect({ transport: 'webrtc' | 'websocket' | 'auto', duplex: { ... } })`, dual `"events"` DataChannels (`id=0` outbound JSON + `pc.ondatachannel` `id=1` binary UTF-8 inbound with batched `{"events": [...]}` unpacking), defensive RFC 8839 SDP candidate normalization (`ts/webrtc-sdp.ts`), native `getUserMedia` AEC + `AnalyserNode` RMS metering, native `RTCRtpSender` VP8 track swapping (`setVideoTrack`) with `replaceTrack(null)` + `track.stop()` black-frame billing protection, dynamic `0.72 * maxMessageSize` SCTP DataChannel video guard, cumulative multi-leg usage tracking across `interaction.requires_reconnection`, and unified `WebmcpToolHost` + Go HMAC server-tool execution.
+  - Added `VisualHudChannel` (`ts/visual-hud.ts`) for non-verbal cues and proactive visual alerts over an independent `stream_id: "hud"` DataChannel feed (burst and 1 FPS modes under `< 46 KiB`).
+  - Upgraded `TranscriptAssembler` (`ts/transcript-assembler.ts`) with concurrent ID-keyed stream turns (`startStreamTurn`, `appendStreamDelta` with `interimText`, `stopStreamTurn`) and added `RollingCaptionAssembler` (`ts/rolling-captions.ts`, 3-row rolling window + committed history log).
+  - Rebuilt the zero-dependency embedded browser bundle (`browser/dist/livebridge.esm.js`, `94.18 kB` / `23.82 kB` gzip, verified Lit-free).
+- **Standalone Duplex WebRTC Example, Best Practices Guide & Diagrams (`examples/05-duplex-webrtc/`, `docs/`):**
+  - Added zero-Node standalone example [`examples/05-duplex-webrtc`](examples/05-duplex-webrtc/) (`livebridge/interactions` + `/livebridge.js`, Go `FuncRegistry` tool + browser `WebmcpToolHost` tool, `BC`/`INT` steering, Rolling Captions, 1 FPS camera/screen, and Visual HUD cues).
+  - Added [`docs/ws-webrtc-best-practices.md`](docs/ws-webrtc-best-practices.md), [`docs/adr/0001-webrtc-live-interactions.md`](docs/adr/0001-webrtc-live-interactions.md), and two Luminous Graphviz light/dark architecture diagram sets (`docs/assets/webrtc-duplex-architecture.*` and `docs/assets/ws-vs-webrtc-planes.*`), and updated `README.md`, `docs/developers-guide.md`, `docs/wire-protocol.md`, `docs/recipes.md`, and `.agents/skills/livebridge/SKILL.md`.
+
+### Security
+
+- **Go Stdlib & Module Vulnerability Remediation (`go.mod`, `go.work`, `examples/*/go.mod`):**
+  - Raised minimum Go floor from `go 1.26.10` to **`go 1.26.12`** and upgraded `golang.org/x/net` (`v0.63.0 -> v0.65.0`), `google.golang.org/grpc` (`v1.85.0 -> v1.86.0`), and `golang.org/x/crypto` (`v0.59.0 -> v0.62.0`), resolving 6 reachable stdlib/`x/net` advisories (`GO-2026-7052`, `GO-2026-7051`, `GO-2026-7049`, `GO-2026-7039`, `GO-2026-7038`, `GO-2026-7037`; `govulncheck` `0 / 0 / 0` across all 6 Go modules).
+
+### Changed
+
+- **Dependency Freshness (`go.mod`, `package.json`, `package-lock.json`):**
+  - Upgraded `google.golang.org/genai` (`v1.79.1 -> v1.84.0`) and `google.golang.org/api` (`v0.316.0 -> v0.319.0`).
+  - Upgraded Node devDependencies (`vite 8.3.8 -> 8.4.4`, `vitest` / `@vitest/browser-playwright 5.1.1 -> 5.1.2`, `prettier 3.10.1 -> 3.10.3`, `playwright 1.65.1 -> 1.66.0`) with `0` `npm audit` findings.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
@@ -190,6 +220,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.5.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.4.0
 [0.3.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.3.1
 [0.3.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.3.0

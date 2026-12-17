@@ -5,7 +5,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-ESM%20%7C%200%20Deps-3178C6?logo=typescript&logoColor=white)](package.json)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Paired Go (`github.com/ghchinoy/livebridge`) and TypeScript (`@ghchinoy/livebridge`) libraries that bridge browser Web Audio, MSE avatar video, 1 FPS vision, and WebMCP page tools to the Gemini Live Bidi API through a credential-isolated WebSocket switchboard.
+Paired Go (`github.com/ghchinoy/livebridge`) and TypeScript (`@ghchinoy/livebridge`) libraries that bridge browser Web Audio, MSE avatar video, 1 FPS vision, and WebMCP page tools to the Gemini Live Bidi API through a credential-isolated WebSocket switchboard, plus Brokered Direct WebRTC (`livebridge/interactions`) for full-duplex `gemini-live-duplex-1` sessions.
 
 ## Contents
 
@@ -114,13 +114,26 @@ go run .
   <img alt="LiveBridge architecture: Browser tab (@ghchinoy/livebridge + WebmcpToolHost), stateless Go switchboard (OriginPolicy, Bridge, ToolRunner, AlertBus), and Gemini 3.8 Live Bidi stream" src="docs/assets/livebridge-architecture-light.webp">
 </picture>
 
+### Two Transport Planes: WebSocket Switchboard vs. Brokered Direct WebRTC
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ws-vs-webrtc-planes-dark.webp">
+  <img alt="Side-by-side comparison of BidiGenerateContent WebSocket switchboard and Brokered Direct WebRTC over Live Interactions v1beta" src="docs/assets/ws-vs-webrtc-planes-light.webp">
+</picture>
+
+- **WebSocket Switchboard (`github.com/ghchinoy/livebridge`):** Supports both Vertex AI `v1beta1` (`ModeAvatar` talking avatars, Cloud ADC/IAM) and Gemini Developer API `v1beta`. All media and tool calls flow through the Go `Bridge`.
+- **Brokered Direct WebRTC (`github.com/ghchinoy/livebridge/interactions`):** Targets the Gemini Live Interactions API (`v1beta`, `gemini-live-duplex-1`, `gemini-live-1`, `GEMINI_API_KEY`; Gemini Developer API only). Go brokers session creation, zero-token SDP exchange, HMAC `POST /tools` relay, and token revocation over HTTPS while Opus/VP8 RTP and dual `"events"` DataChannels flow directly between the browser and Google.
+
+See [WebSocket vs. WebRTC Best Practices](docs/ws-webrtc-best-practices.md) and [ADR 0001](docs/adr/0001-webrtc-live-interactions.md) for the full transport decision matrix.
+
 ### Package Entry Points
 
 - **`github.com/ghchinoy/livebridge`** — `NewFixedHandler`, `NewDynamicHandler`, `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `WebmcpHeaders`, `SniffMP4`, `ParseImageDimensions`.
+- **`github.com/ghchinoy/livebridge/interactions`** — `NewWebRTCHandler`, `Client`, `BuildInteractionRequest`, `SteeringBlock`, `DuplexOptions`, `ClientDuplexPolicy`, `ModelDuplex` (`gemini-live-duplex-1`), `ModelLive` (`gemini-live-1`).
 - **`github.com/ghchinoy/livebridge/browser`** — `browser.Handler()` and `browser.JS()` serving the embedded `@ghchinoy/livebridge` ES module with SHA-256 `ETag` (`304 Not Modified`) caching.
 - **`github.com/ghchinoy/livebridge/auth`** — Composable zero-trust HTTP and WebSocket authentication, DNS-rebinding defenses, and quota guardrails (`IAPAuthenticator`, single-use HMAC `TicketStore`, `HostGuard`, `LoopbackBootstrap`, `IPRateLimiter`, `SessionCap`).
 - **`github.com/ghchinoy/livebridge/managedagent`** — Stateful [Gemini Managed Agents](https://aistudio.google.com/docs/managed-agents-quickstart) bridge (`GenAIRunner`, `Coordinator`, bounded HTTP `ArtifactStore`, and write-only egress-proxy `GenAICredentialsClient` / `BuildCredentialEnvironment`).
-- **`@ghchinoy/livebridge`** *(0 runtime dependencies)* — `LiveSession`, `LiveSocketClient`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, `VisionCapture`, `prepareAvatarImage`, `WebmcpToolHost`, `TranscriptAssembler`, `ChimeSynth`.
+- **`@ghchinoy/livebridge`** *(0 runtime dependencies)* — `LiveSession`, `LiveSocketClient`, `LiveWebRTCTransport`, `RollingCaptionAssembler`, `VisualHudChannel`, `normalizeWebRTCAnswerSdp`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, `VisionCapture`, `prepareAvatarImage`, `WebmcpToolHost`, `TranscriptAssembler`, `ChimeSynth`.
 - **`@ghchinoy/livebridge/lit`** *(optional `lit ^3.0.0` peer dependency)* — `LiveSessionController`, `LiveSocketController`, `PcmMicController`, `PcmPlayerController`, `Fmp4PlayerController`, `VisionCaptureController`.
 - **[`.agents/skills/livebridge/SKILL.md`](.agents/skills/livebridge/SKILL.md)** — Repository-mountable Agent Skill (`type: repository` in Gemini Managed Agents or local coding agents) for scaffolding, race-testing, hardening, and deploying `livebridge` apps.
 
@@ -136,6 +149,7 @@ go run .
 | **Avatar video freezes or stutters between speech turns** | `SniffMP4` extracts `avcC` codecs on the first fragment; `Fmp4Player` buffers a jitter pre-roll cushion (`preRollMs` + `notifyTurnComplete()`), performs range-aware PTS gap recovery, trims buffered future media on barge-in, and evicts old ranges on `QuotaExceededError`. |
 | **Untrusted clients overriding server persona / billing flags or pinning idle WebSockets** | `NewDynamicHandler` enforces a safe-by-default `ClientOverridePolicy` (explicit opt-ins per field group, optional `1007` rejection) and a `10s` `InitialConfigTimeout` (closing idle upgraded sockets with `1008`). |
 | **Browser tools lack visual grounding** | `WebmcpToolHost` + `ToolRunner` (`SeeVisualResults: true`) embed `<canvas>` PNG/JPEG snapshots inline inside `FunctionResponse.Parts` for same-turn visual grounding (with `VisualResultRealtimeVideo` fallback). |
+| **Full-duplex WebRTC interop & billing traps (`duplex-1`)** | `interactions.NewWebRTCHandler` + `LiveWebRTCTransport` keep `GEMINI_API_KEY` on Go, decode dual `"events"` DataChannels (`id=0`/`id=1`), normalize `:webrtc` SDP candidates, detach video via `replaceTrack(null)` (avoiding black-frame billing), stream `RollingCaptionAssembler` + `VisualHudChannel`, and accumulate multi-leg usage. |
 
 In [`examples/03-code-assistant`](examples/03-code-assistant/), replacing copy-pasted switchboard files and inline Web Audio/MSE scripts with `livebridge` + `livebridge/browser` reduced total application code from **~3,100+ lines (18 files) to ~360 lines (3 files)**.
 
@@ -155,6 +169,7 @@ Minimal, single-concept modules wired into [`go.work`](go.work) and verified on 
 | **[`02-avatar-desk`](examples/02-avatar-desk/)** | `:8082` / Vite `:5174` | `NewDynamicHandler` + Vite TS (`@ghchinoy/livebridge`); preset & custom `704x1280` / `1280x704` avatars (`prepareAvatarImage`), `Fmp4Player`, 1 FPS camera & screen `VisionCapture`. |
 | **[`03-code-assistant`](examples/03-code-assistant/)** | `:8083` | `FuncRegistry` (`list_directory` & `read_file` confined via `os.OpenRoot`, `generate_diagram`) + `GoogleSearch` + `livebridge/browser`; voice or `?avatar=Kira` video mode. |
 | **[`04-ops-watchtower`](examples/04-ops-watchtower/)** | `:8084` / Vite `:5175` | Lit 3 (`@ghchinoy/livebridge/lit` `LiveSessionController`), `WebmcpToolHost` `<canvas>` tools (`SeeVisualResults`), `AlertBus` + `FormatUntrustedAlert` + `ChimeSynth`. |
+| **[`05-duplex-webrtc`](examples/05-duplex-webrtc/)** | `:8085` | Zero-Node Go (`interactions.NewWebRTCHandler` + `livebridge/browser`) + `LiveSession({ transport: 'webrtc' })`; `gemini-live-duplex-1` full-duplex voice, `BC`/`INT` steering, `RollingCaptionAssembler`, `VisualHudChannel`, `FuncRegistry` HMAC `/tools` + WebMCP `add_note`, multi-leg usage. |
 
 ### 2. Companion Multi-Framework Showcase ([`ghchinoy/livebridge-examples`](https://github.com/ghchinoy/livebridge-examples))
 
@@ -180,7 +195,7 @@ For a complete, end-to-end production reference application—including persona 
 - **Node.js** `22.23.4` or newer and **npm** `10+` (`node -v`)
 - **Authentication** (to run examples or `make test-live`):
   - **Google Cloud ([Gemini 3.8 Live Guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live); recommended, required for video avatars):** `gcloud auth application-default login` and `export GOOGLE_CLOUD_PROJECT="your-project-id"`
-  - **Gemini Developer API ([Gemini Live API Docs](https://aistudio.google.com/docs/live-api); `gemini-4-live` & `gemini-3.8-live` audio/tool sessions over `v1beta`):** `export GEMINI_API_KEY="your-api-key"`
+  - **Gemini Developer API ([Gemini Live API Docs](https://aistudio.google.com/docs/live-api); `gemini-4-live`, `gemini-3.8-live` & Live Interactions WebRTC `gemini-live-duplex-1` over `v1beta`):** `export GEMINI_API_KEY="your-api-key"`
 
 ### Clone, Install, Test & Run
 
@@ -194,7 +209,7 @@ npm install
 # Build dist/ + embedded browser/dist/livebridge.esm.js
 make bundle
 
-# Run Go race tests, Vitest headless Chromium tests, and all 4 example builds
+# Run Go race tests, Vitest headless Chromium tests, and all 5 example builds
 make lint
 make test
 
@@ -255,10 +270,12 @@ npm publish --access public
 
 ### `livebridge` Guides & Specs
 
-- **[Developer Guide (Architecture & Implementor Walkthrough)](docs/developers-guide.md)** — Decision matrix (`NewFixedHandler` vs `NewDynamicHandler`, `livebridge/browser` vs `@ghchinoy/livebridge` vs `/lit`), step-by-step build walkthrough, the 7 under-the-hood invariants, hermetic testing without quota, and Cloud Run deployment settings.
+- **[Developer Guide (Architecture & Implementor Walkthrough)](docs/developers-guide.md)** — Decision matrix (`NewFixedHandler` vs `NewDynamicHandler` vs `interactions.NewWebRTCHandler`, `livebridge/browser` vs `@ghchinoy/livebridge` vs `/lit`), step-by-step build walkthrough, the 7 under-the-hood invariants, hermetic testing without quota, and Cloud Run deployment settings.
+- **[WebSocket vs. WebRTC Best Practices](docs/ws-webrtc-best-practices.md)** — Transport decision matrix, full-duplex UX (`RollingCaptionAssembler`, `BC`/`INT` steering), WebRTC wire interop sharp edges, black-frame billing trap (`replaceTrack(null)`), `VisualHudChannel`, and security posture.
+- **[ADR 0001 — Multi-Transport WebRTC & Full-Duplex Architecture](docs/adr/0001-webrtc-live-interactions.md)** — Settled empirical findings and architectural decisions for `livebridge/interactions` and `LiveWebRTCTransport`.
 - **[Deployment & Zero-Trust Hardening Guide](docs/deployment.md)** — Cloud Run packaging ([`deploy/cloudrun/`](deploy/cloudrun/) with `--timeout=900`), IAP + single-use WebSocket tickets (`livebridge/auth`), local loopback DNS-rebinding defenses, `WebmcpHeaders`, and Self-Hosted Environment sidecars.
-- **[Recipes & How-To Guide](docs/recipes.md)** — Voice, Talking Avatars, Server Tools, WebMCP Visual Snapshots, Proactive `AlertBus`, and Lit 3 `ReactiveController`s.
-- **[Wire Protocol & API Reference](docs/wire-protocol.md)** — JSON control frames, binary PCM / fMP4 framing, and RFC 6455 close codes.
+- **[Recipes & How-To Guide](docs/recipes.md)** — Voice, Talking Avatars, Server Tools, WebMCP Visual Snapshots, Proactive `AlertBus`, Brokered Direct WebRTC, and Lit 3 `ReactiveController`s.
+- **[Wire Protocol & API Reference](docs/wire-protocol.md)** — JSON control frames, binary PCM / fMP4 framing, RFC 6455 close codes, and `livebridge/interactions` HTTP + DataChannel summary.
 - **[Mountable Agent Skill](.agents/skills/livebridge/SKILL.md)** — Mount `github.com/ghchinoy/livebridge` into Gemini Managed Agents (`type: repository`) or load locally to scaffold, `-race`-test, harden, and package custom Go + TypeScript Live apps.
 
 ### Official Gemini Live & Reference Application Resources
