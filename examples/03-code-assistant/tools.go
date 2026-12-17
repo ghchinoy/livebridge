@@ -35,7 +35,11 @@ import (
 
 const maxReadBytes = 10000
 
-var diagramNameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9_\-]+`)
+var (
+	diagramNameSanitizer   = regexp.MustCompile(`[^a-zA-Z0-9_\-]+`)
+	disallowedDOTAttrRe    = regexp.MustCompile(`(?i)\b(?:image|shapefile|imagepath)"?\s*=`)
+	disallowedDOTHTMLImgRe = regexp.MustCompile(`(?i)<\s*img\b`)
+)
 
 // buildCodebaseRegistry registers list_directory, read_file (confined to
 // rootDir), and generate_diagram directly onto a livebridge.FuncRegistry.
@@ -166,6 +170,9 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 		if strings.TrimSpace(dotCode) == "" {
 			return nil, errors.New("dot_code is required")
 		}
+		if err := validateDOTCode(dotCode); err != nil {
+			return nil, err
+		}
 		title, _ := args["title"].(string)
 		if title == "" {
 			title = "Architecture Diagram"
@@ -175,11 +182,15 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 		if clean == "" {
 			clean = fmt.Sprintf("diagram_%d", time.Now().UnixNano())
 		}
-		if err := os.MkdirAll(diagramsDir, 0o755); err != nil {
+		absDiagramsDir, err := filepath.Abs(diagramsDir)
+		if err != nil {
 			return nil, err
 		}
-		dotPath := filepath.Join(diagramsDir, clean+".dot")
-		pngPath := filepath.Join(diagramsDir, clean+".png")
+		if err := os.MkdirAll(absDiagramsDir, 0o755); err != nil {
+			return nil, err
+		}
+		dotPath := filepath.Join(absDiagramsDir, clean+".dot")
+		pngPath := filepath.Join(absDiagramsDir, clean+".png")
 		if err := os.WriteFile(dotPath, []byte(dotCode), 0o644); err != nil {
 			return nil, err
 		}
@@ -191,7 +202,13 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 				"dot_code": dotCode,
 			}, nil
 		}
-		out, err := exec.CommandContext(ctx, dotBin, "-Tpng", dotPath, "-o", pngPath).CombinedOutput()
+		sandboxDir, err := os.MkdirTemp("", "livebridge-gv-sandbox-*")
+		if err != nil {
+			return nil, fmt.Errorf("creating graphviz sandbox directory: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(sandboxDir) }()
+
+		out, err := newDotCommand(ctx, dotBin, dotPath, pngPath, sandboxDir).CombinedOutput()
 		if err != nil {
 			return map[string]any{
 				"error":    fmt.Sprintf("graphviz failed: %s", strings.TrimSpace(string(out))),
@@ -211,6 +228,31 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 	})
 
 	return reg, nil
+}
+
+func validateDOTCode(dotCode string) error {
+	if disallowedDOTAttrRe.MatchString(dotCode) || disallowedDOTHTMLImgRe.MatchString(dotCode) {
+		return errors.New("dot_code must not contain Graphviz external file-loading directives (image, shapefile, imagepath, or <img>)")
+	}
+	return nil
+}
+
+func newDotCommand(ctx context.Context, dotBin, dotPath, pngPath, sandboxDir string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, dotBin, "-Tpng", dotPath, "-o", pngPath)
+	cmd.Dir = sandboxDir
+	cmd.Env = withEnvVar(os.Environ(), "GV_FILE_PATH", sandboxDir)
+	return cmd
+}
+
+func withEnvVar(env []string, key, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if k, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(k, key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, key+"="+value)
 }
 
 func cleanRelativePath(requested string) (string, error) {
