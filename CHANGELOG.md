@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-16
+
+### Security
+
+- **Bounded Page Tool Validation & `tools_rejected` Output (`tools.go`, `config.go`, `handler.go`, PR #14):**
+  - Hardened `DeclarationsFromPageTools`, `MergeSessionSpecWithPolicy`, and `NewDynamicHandler` against pre-dial and mid-session `context_update` memory exhaustion and WebSocket response amplification (CWE-770): bounds `seen` map pre-allocation, caps scanned entries at `4×maxTools` with early exit, caps `tools_rejected` output with a single omitted-count summary, defers JSON schema unwrapping until after cheap checks, and closes oversized initial `SessionSpec.PageTools` pre-dial with WebSocket `1007` (`"Too many page tools"`). Automatically protects `interactions.NewWebRTCHandler` as well.
+- **Graphviz File-Loading Restriction & Confined Diagram Serving in `03-code-assistant` (`examples/03-code-assistant/`, PRs #13 & #15):**
+  - Added `validateDOTCode` blocking Graphviz external file-loading directives (`image=`, `shapefile=`, `imagepath=`, `<img ...>`), isolated `dot` execution to a cleaned empty temporary sandbox directory (stripping deprecated `GV_FILE_PATH` so Graphviz ≥ 10 renders cleanly), and replaced inline base64 PNG responses with an `os.OpenRoot`-confined `GET /diagrams/{name}` route (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`) and 50-file retention pruning (`pruneDiagramsDir`).
+
 ## [0.5.1] - 2026-12-16
 
 ### Fixed
@@ -238,6 +247,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.5.2]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.2
 [0.5.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.4.0
