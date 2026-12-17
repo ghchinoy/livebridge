@@ -666,7 +666,16 @@ func (h *webrtcHandler) basePath(r *http.Request) string {
 }
 
 func (h *webrtcHandler) upstreamError(w http.ResponseWriter, op string, err error) {
-	h.logger.Warn("live interactions upstream error", "op", op, "status", apiStatus(err), "err_type", fmt.Sprintf("%T", errors.Unwrap(err)))
+	errType := fmt.Sprintf("%T", err)
+	if inner := errors.Unwrap(err); inner != nil {
+		errType = fmt.Sprintf("%T", inner)
+	}
+	attrs := []any{"op", op, "status", apiStatus(err), "err_type", errType}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Message != "" {
+		attrs = append(attrs, "detail", livebridge.TruncateRunes(apiErr.Message, 200))
+	}
+	h.logger.Warn("live interactions upstream error", attrs...)
 	switch {
 	case errors.Is(err, ErrMissingAPIKey):
 		writeError(w, http.StatusInternalServerError, "server is missing a Gemini API key")

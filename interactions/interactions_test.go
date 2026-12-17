@@ -89,6 +89,14 @@ func (f *fakeUpstream) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = io.WriteString(w, `{"id":"`+testIID+`","model":"gemini-live-duplex-1","status":"in_progress"}`)
 	case r.Method == http.MethodPost && path == "/interactions/"+testIID+"/auth_tokens":
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if _, hasTTL := body["ttl"]; hasTTL {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"Unknown parameter 'ttl'."}}`)
+			return
+		}
 		f.mintCalls++
 		exp := ""
 		if !f.skipExpires {
@@ -285,6 +293,49 @@ func TestBuildInteractionRequestShapes(t *testing.T) {
 	}
 }
 
+func TestFunctionToolsNormalizesGenAISchemaTypes(t *testing.T) {
+	tools := FunctionTools([]*genai.FunctionDeclaration{{
+		Name:        "get_server_time",
+		Description: "Returns server time.",
+		Parameters: &genai.Schema{
+			Type: genai.TypeObject,
+			Properties: map[string]*genai.Schema{
+				"tags": {
+					Type:  genai.TypeArray,
+					Items: &genai.Schema{Type: genai.TypeString},
+				},
+				"mode": {
+					Type: genai.TypeString,
+					Enum: []string{"UTC", "LOCAL"},
+				},
+			},
+		},
+	}})
+	if len(tools) != 1 {
+		t.Fatalf("len(tools) = %d, want 1", len(tools))
+	}
+	params := tools[0]["parameters"].(map[string]any)
+	if params["type"] != "object" {
+		t.Errorf("parameters.type = %v, want object", params["type"])
+	}
+	props := params["properties"].(map[string]any)
+	tags := props["tags"].(map[string]any)
+	if tags["type"] != "array" {
+		t.Errorf("tags.type = %v, want array", tags["type"])
+	}
+	if items := tags["items"].(map[string]any); items["type"] != "string" {
+		t.Errorf("tags.items.type = %v, want string", items["type"])
+	}
+	mode := props["mode"].(map[string]any)
+	if mode["type"] != "string" {
+		t.Errorf("mode.type = %v, want string", mode["type"])
+	}
+	enums := mode["enum"].([]any)
+	if len(enums) != 2 || enums[0] != "UTC" || enums[1] != "LOCAL" {
+		t.Errorf("mode.enum = %v, want [UTC LOCAL] preserved", enums)
+	}
+}
+
 func contains(ss []string, s string) bool {
 	for _, v := range ss {
 		if v == s {
@@ -341,9 +392,13 @@ func TestBuildInteractionRequestGuards(t *testing.T) {
 	if err != nil || req.GenerationConfig.ThinkingLevel != "high" || len(req.Tools) != 0 || req.Model != ModelDuplex {
 		t.Errorf("unexpected request: %+v %v", req, err)
 	}
-	req, _ = BuildInteractionRequest(livebridge.SessionSpec{WelcomeMessage: "Hi there"}, DuplexOptions{GreetFirst: true})
+	req, _ = BuildInteractionRequest(livebridge.SessionSpec{Model: ModelLive, WelcomeMessage: "Hi there"}, DuplexOptions{GreetFirst: true})
 	if req.InputMode != "" || !strings.Contains(req.Input, "Hi there") {
-		t.Errorf("greetFirst input = %q mode=%q", req.Input, req.InputMode)
+		t.Errorf("gemini-live-1 greetFirst input = %q mode=%q", req.Input, req.InputMode)
+	}
+	req, _ = BuildInteractionRequest(livebridge.SessionSpec{Model: ModelDuplex, WelcomeMessage: "Hi there"}, DuplexOptions{GreetFirst: true})
+	if req.Input != "" || req.InputMode != "" || !contains(req.Warnings, "greetFirst") {
+		t.Errorf("gemini-live-duplex-1 greetFirst must be dropped with warning: input=%q mode=%q warnings=%v", req.Input, req.InputMode, req.Warnings)
 	}
 }
 
@@ -392,6 +447,9 @@ func TestClientEndpoints(t *testing.T) {
 	}
 	if _, err := c.MintAuthToken(ctx, "../evil", 0); err == nil {
 		t.Error("path-traversal interaction id must be rejected")
+	}
+	if got := extractAuthToken(map[string]any{"name": "interactions/" + testIID + "/auth_tokens/" + testAuthTok}); got != testAuthTok {
+		t.Errorf("extractAuthToken(name) = %q, want %q", got, testAuthTok)
 	}
 }
 
@@ -722,7 +780,10 @@ func TestDeleteRevokesUpstreamToken(t *testing.T) {
 
 func TestUpstreamFailureRevokesAndMapsTo502(t *testing.T) {
 	f := newFakeUpstream(t)
-	h := NewWebRTCHandler(baseConfig(f))
+	var logBuf bytes.Buffer
+	cfg := baseConfig(f)
+	cfg.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+	h := NewWebRTCHandler(cfg)
 	f.failWebRTC = 400
 	rec := postJSON(t, h, "/api/live/duplex", map[string]any{"offerSdp": "o"}, nil)
 	if rec.Code != http.StatusBadGateway {
@@ -733,6 +794,10 @@ func TestUpstreamFailureRevokesAndMapsTo502(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "nope") {
 		t.Errorf("upstream message must not be echoed: %s", rec.Body)
+	}
+	logOut := logBuf.String()
+	if strings.Contains(logOut, "err_type=<nil>") || !strings.Contains(logOut, "err_type=*interactions.APIError") || !strings.Contains(logOut, "detail=nope") {
+		t.Errorf("server log missing upstream error detail: %s", logOut)
 	}
 	f.failWebRTC = 0
 	f.failCreate = 500

@@ -73,8 +73,11 @@ type DuplexOptions struct {
 	SilentSeedInput string `json:"silentSeedInput,omitempty"`
 	// EnableVisualHUD tells the model about the stream_id "hud" cue channel.
 	EnableVisualHUD bool `json:"enableVisualHud,omitempty"`
-	// GreetFirst makes the model speak first using SessionSpec's greeting
-	// prompt (WelcomeMessage / GreetingPrompt). Ignored with SilentSeedInput.
+	// GreetFirst makes non-duplex Live Interactions models (e.g. gemini-live-1)
+	// speak first using SessionSpec's greeting prompt (WelcomeMessage /
+	// GreetingPrompt). Ignored with a warning on gemini-live-duplex-* (which
+	// requires input_mode "silent" for any create-time input) and when
+	// SilentSeedInput is set.
 	GreetFirst bool `json:"greetFirst,omitempty"`
 	// StandbyIdleTimeoutSeconds, when positive, is sent as
 	// standby_idle_timeout_seconds.
@@ -239,7 +242,12 @@ func BuildInteractionRequest(spec livebridge.SessionSpec, opts DuplexOptions) (*
 			warn("greetFirst")
 		}
 	case opts.GreetFirst:
-		req.Input = spec.EffectiveGreetingPrompt()
+		if IsDuplexModel(model) {
+			// gemini-live-duplex-* rejects create-time input unless input_mode is "silent".
+			warn("greetFirst")
+		} else {
+			req.Input = spec.EffectiveGreetingPrompt()
+		}
 	}
 	if opts.StandbyIdleTimeoutSeconds > 0 {
 		req.StandbyIdleTimeoutSeconds = opts.StandbyIdleTimeoutSeconds
@@ -370,8 +378,31 @@ func declParameters(d *genai.FunctionDeclaration) any {
 		}
 		var v any
 		if json.Unmarshal(b, &v) == nil {
+			normalizeSchemaTypes(v)
 			return v
 		}
 	}
 	return nil
+}
+
+// normalizeSchemaTypes converts uppercase google.golang.org/genai Schema.Type
+// enum values (e.g. "OBJECT", "STRING") into standard lowercase JSON Schema
+// types expected by the Live Interactions REST API.
+func normalizeSchemaTypes(v any) {
+	switch node := v.(type) {
+	case map[string]any:
+		if typ, ok := node["type"].(string); ok {
+			switch typ {
+			case "OBJECT", "STRING", "NUMBER", "INTEGER", "BOOLEAN", "ARRAY", "NULL":
+				node["type"] = strings.ToLower(typ)
+			}
+		}
+		for _, child := range node {
+			normalizeSchemaTypes(child)
+		}
+	case []any:
+		for _, elem := range node {
+			normalizeSchemaTypes(elem)
+		}
+	}
 }

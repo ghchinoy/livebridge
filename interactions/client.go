@@ -45,7 +45,7 @@ var (
 	ErrMissingAPIKey = errors.New("interactions: client has no API key")
 
 	interactionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$`)
-	tokenPattern         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	tokenPattern         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.~+=-]*$`)
 )
 
 func validToken(tok string) bool {
@@ -145,25 +145,23 @@ func (c *Client) Create(ctx context.Context, req *CreateRequest) (*Interaction, 
 	return &Interaction{ID: id, Model: raw.Model, Status: raw.Status}, nil
 }
 
-// MintAuthToken creates an ephemeral auth token for interactionID that is valid
-// for roughly ttl (POST /interactions/{id}/auth_tokens). A non-positive ttl
-// lets the API pick its default.
+// MintAuthToken creates an ephemeral auth token for interactionID
+// (POST /interactions/{id}/auth_tokens). The ttl argument is retained for API
+// compatibility; the v1beta endpoint rejects a "ttl" request field and assigns
+// its own token expiry.
 func (c *Client) MintAuthToken(ctx context.Context, interactionID string, ttl time.Duration) (*AuthToken, error) {
 	if !interactionIDPattern.MatchString(interactionID) {
 		return nil, errors.New("interactions: invalid interaction id")
 	}
-	body := map[string]any{}
-	if ttl > 0 {
-		body["ttl"] = fmt.Sprintf("%ds", int64(ttl.Seconds()))
-	}
+	_ = ttl
 	var raw map[string]any
 	path := "/interactions/" + url.PathEscape(interactionID) + "/auth_tokens"
-	if err := c.do(ctx, http.MethodPost, path, nil, true, body, &raw); err != nil {
+	if err := c.do(ctx, http.MethodPost, path, nil, true, map[string]any{}, &raw); err != nil {
 		return nil, err
 	}
-	tok := firstString(raw, "auth_token", "authToken", "token", "hex")
+	tok := extractAuthToken(raw)
 	if !validToken(tok) {
-		return nil, errors.New("interactions: auth token response had no usable token")
+		return nil, fmt.Errorf("interactions: auth token response had no usable token (keys=%v)", sortedKeys(raw))
 	}
 	out := &AuthToken{Token: tok}
 	if exp := firstString(raw, "expire_time", "expireTime", "expires_at", "expiresAt"); exp != "" {
@@ -307,4 +305,25 @@ func firstString(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func extractAuthToken(raw map[string]any) string {
+	tok := firstString(raw, "auth_token", "authToken", "token", "secret", "hex", "name", "id", "value")
+	if _, after, ok := strings.Cut(tok, "auth_tokens/"); ok {
+		tok = after
+	}
+	return tok
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+			keys[j], keys[j-1] = keys[j-1], keys[j]
+		}
+	}
+	return keys
 }
