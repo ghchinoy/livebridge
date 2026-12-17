@@ -19,10 +19,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1497,4 +1499,272 @@ func TestDynamicHandler_GatesTurnCoverageByConnectorBackend(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeclarationsFromPageTools_BoundsOversizedInputs(t *testing.T) {
+	t.Run("100k_empty_tools", func(t *testing.T) {
+		tools := make([]PageTool, 100_000)
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		decls, rejected := DeclarationsFromPageTools(tools, PageToolPolicy{})
+		runtime.ReadMemStats(&after)
+
+		if len(decls) != 0 {
+			t.Errorf("len(decls) = %d, want 0", len(decls))
+		}
+		if want := DefaultMaxPageTools + 1; len(rejected) != want {
+			t.Fatalf("len(rejected) = %d, want %d", len(rejected), want)
+		}
+		wantSummary := fmt.Sprintf("... and %d more tools omitted", len(tools)-DefaultMaxPageTools)
+		if got := rejected[len(rejected)-1]; got != wantSummary {
+			t.Errorf("rejected[last] = %q, want %q", got, wantSummary)
+		}
+		// Bounded map pre-allocation and early loop termination must avoid
+		// multi-megabyte heap allocations (was ~58.9 MB before fix).
+		if delta := after.TotalAlloc - before.TotalAlloc; delta > 4<<20 {
+			t.Errorf("TotalAlloc delta = %d bytes, want <= %d bytes", delta, 4<<20)
+		}
+	})
+
+	t.Run("100k_excess_valid_tools", func(t *testing.T) {
+		tools := make([]PageTool, 100_000)
+		for i := range tools {
+			tools[i] = PageTool{
+				Name:        fmt.Sprintf("tool_%d", i),
+				Description: "Valid page tool",
+				InputSchema: json.RawMessage(`{"type":"object"}`),
+			}
+		}
+
+		decls, rejected := DeclarationsFromPageTools(tools, PageToolPolicy{})
+		if len(decls) != DefaultMaxPageTools {
+			t.Errorf("len(decls) = %d, want %d", len(decls), DefaultMaxPageTools)
+		}
+		if want := DefaultMaxPageTools + 1; len(rejected) != want {
+			t.Fatalf("len(rejected) = %d, want %d", len(rejected), want)
+		}
+		wantSummary := fmt.Sprintf("... and %d more tools omitted", len(tools)-2*DefaultMaxPageTools)
+		if got := rejected[len(rejected)-1]; got != wantSummary {
+			t.Errorf("rejected[last] = %q, want %q", got, wantSummary)
+		}
+	})
+
+	t.Run("custom_max_tools_boundaries", func(t *testing.T) {
+		policy := PageToolPolicy{MaxTools: 2}
+
+		// Exactly maxTools valid + maxTools rejected => no omitted summary.
+		exact := []PageTool{
+			{Name: "t1"},
+			{Name: "t2"},
+			{Name: "t3"},
+			{Name: "t4"},
+		}
+		decls, rejected := DeclarationsFromPageTools(exact, policy)
+		if len(decls) != 2 || len(rejected) != 2 {
+			t.Fatalf("exact: got (decls=%d, rejected=%d), want (2, 2)", len(decls), len(rejected))
+		}
+
+		// One over maxTools rejected => singular summary entry.
+		oneOver := append(slices.Clone(exact), PageTool{Name: "t5"})
+		decls, rejected = DeclarationsFromPageTools(oneOver, policy)
+		if len(decls) != 2 || len(rejected) != 3 {
+			t.Fatalf("oneOver: got (decls=%d, rejected=%d), want (2, 3)", len(decls), len(rejected))
+		}
+		if got := rejected[2]; got != "... and 1 more tool omitted" {
+			t.Errorf("oneOver rejected[2] = %q, want singular omitted summary", got)
+		}
+
+		// All invalid beyond maxScan => capped at maxTools + 1 with omitted count.
+		allInvalid := make([]PageTool, 10)
+		decls, rejected = DeclarationsFromPageTools(allInvalid, policy)
+		if len(decls) != 0 || len(rejected) != 3 {
+			t.Fatalf("allInvalid: got (decls=%d, rejected=%d), want (0, 3)", len(decls), len(rejected))
+		}
+		if got := rejected[2]; got != "... and 8 more tools omitted" {
+			t.Errorf("allInvalid rejected[2] = %q, want %q", got, "... and 8 more tools omitted")
+		}
+	})
+}
+
+func TestMergeSessionSpecWithPolicy_CapsPageTools(t *testing.T) {
+	client := SessionSpec{
+		PageTools: make([]PageTool, 10_000),
+	}
+	merged, _ := MergeSessionSpecWithPolicy(SessionSpec{Mode: ModeAudio}, client, nil, nil, ClientOverridePolicy{})
+	if len(merged.PageTools) != defaultMaxPageToolScan {
+		t.Errorf("len(merged.PageTools) = %d, want %d", len(merged.PageTools), defaultMaxPageToolScan)
+	}
+}
+
+func TestNewDynamicHandler_BoundsOversizedPageTools(t *testing.T) {
+	t.Run("100k_empty_tools_closes_1007_before_dial", func(t *testing.T) {
+		fc := &fakeConnector{session: newFakeLiveSession()}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector:      fc,
+			Defaults:       SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+			AllowPageTools: true,
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		payload := `{"tools":[` + strings.Repeat(`{},`, 99_999) + `{}]}`
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
+			t.Fatalf("WriteMessage() failed: %v", err)
+		}
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, closeErr := conn.ReadMessage()
+		var ce *websocket.CloseError
+		if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseInvalidFramePayloadData {
+			t.Errorf("NewDynamicHandler(100k empty tools) closeErr = %v, want CloseInvalidFramePayloadData (1007)", closeErr)
+		}
+		if fc.connectHits != 0 {
+			t.Errorf("NewDynamicHandler(100k empty tools) Connector.Connect calls = %d, want 0", fc.connectHits)
+		}
+	})
+
+	t.Run("excess_valid_tools_closes_1007_before_dial", func(t *testing.T) {
+		fc := &fakeConnector{session: newFakeLiveSession()}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector:      fc,
+			Defaults:       SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+			AllowPageTools: true,
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		tools := make([]PageTool, defaultMaxPageToolScan+50)
+		for i := range tools {
+			tools[i] = PageTool{Name: fmt.Sprintf("tool_%d", i), Description: "Valid"}
+		}
+		if err := conn.WriteJSON(SessionSpec{PageTools: tools}); err != nil {
+			t.Fatalf("WriteJSON() failed: %v", err)
+		}
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, closeErr := conn.ReadMessage()
+		var ce *websocket.CloseError
+		if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseInvalidFramePayloadData {
+			t.Errorf("NewDynamicHandler(excess valid tools) closeErr = %v, want CloseInvalidFramePayloadData (1007)", closeErr)
+		}
+		if fc.connectHits != 0 {
+			t.Errorf("NewDynamicHandler(excess valid tools) Connector.Connect calls = %d, want 0", fc.connectHits)
+		}
+	})
+
+	t.Run("moderate_excess_tools_returns_bounded_tools_rejected", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector:      fc,
+			Defaults:       SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+			AllowPageTools: true,
+			PageToolPolicy: PageToolPolicy{MaxTools: 4},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		// 16 invalid tools is within maxScan (4*4=16) but above MaxTools (4).
+		tools := make([]PageTool, 16)
+		for i := range tools {
+			tools[i] = PageTool{Name: fmt.Sprintf("123_bad_tool_%d", i), Description: strings.Repeat("x", 64)}
+		}
+		payloadBytes, err := json.Marshal(SessionSpec{PageTools: tools})
+		if err != nil {
+			t.Fatalf("json.Marshal() failed: %v", err)
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, payloadBytes); err != nil {
+			t.Fatalf("WriteMessage() failed: %v", err)
+		}
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, respBytes, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ReadMessage() failed: %v", err)
+		}
+		if len(respBytes) >= len(payloadBytes) {
+			t.Errorf("tools_rejected frame size = %d >= input payload size %d", len(respBytes), len(payloadBytes))
+		}
+		var frame struct {
+			Type  string   `json:"type"`
+			Tools []string `json:"tools"`
+		}
+		if err := json.Unmarshal(respBytes, &frame); err != nil {
+			t.Fatalf("json.Unmarshal(respBytes) failed: %v", err)
+		}
+		if frame.Type != "tools_rejected" {
+			t.Fatalf("frame.Type = %q, want %q", frame.Type, "tools_rejected")
+		}
+		if len(frame.Tools) != 5 {
+			t.Errorf("len(frame.Tools) = %d, want 5 (MaxTools + 1 summary)", len(frame.Tools))
+		}
+	})
+
+	t.Run("mid_session_context_update_bounds_oversized_tools", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector:      fc,
+			Defaults:       SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+			AllowPageTools: true,
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		if err := conn.WriteJSON(map[string]any{}); err != nil {
+			t.Fatalf("WriteJSON(setup) failed: %v", err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+			t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+		}
+
+		payload := `{"type":"context_update","tools":[` + strings.Repeat(`{},`, 9_999) + `{}]}`
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
+			t.Fatalf("WriteMessage(context_update) failed: %v", err)
+		}
+
+		_, respBytes, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ReadMessage(tools_rejected) failed: %v", err)
+		}
+		if len(respBytes) >= len(payload) {
+			t.Errorf("context_update tools_rejected size = %d >= input payload size %d", len(respBytes), len(payload))
+		}
+		var frame struct {
+			Type  string   `json:"type"`
+			Tools []string `json:"tools"`
+		}
+		if err := json.Unmarshal(respBytes, &frame); err != nil {
+			t.Fatalf("json.Unmarshal(respBytes) failed: %v", err)
+		}
+		if frame.Type != "tools_rejected" {
+			t.Fatalf("frame.Type = %q, want %q", frame.Type, "tools_rejected")
+		}
+		if want := DefaultMaxPageTools + 1; len(frame.Tools) != want {
+			t.Errorf("len(frame.Tools) = %d, want %d", len(frame.Tools), want)
+		}
+	})
 }

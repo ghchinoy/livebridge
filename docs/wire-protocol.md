@@ -6,8 +6,10 @@ Specification for the WebSocket wire protocol shared between **`github.com/ghchi
 >
 > - **Tutorial (First 60 Seconds):** [Quickstart](../README.md#quickstart)
 > - **Explanation & Decision Guide:** [Developer Guide](developers-guide.md)
+> - **WebSocket vs. WebRTC Best Practices:** [Choosing and Operating a Transport](ws-webrtc-best-practices.md)
 > - **How-To Guides (Copy-Paste Patterns):** [Recipes](recipes.md)
 > - **Reference (Framing & Close Codes):** *You are here*
+> - **Design Record:** [ADR 0001 — Multi-Transport WebRTC & Full-Duplex Architecture](adr/0001-webrtc-live-interactions.md)
 
 ---
 
@@ -131,3 +133,33 @@ Preceded once by `{"type": "media_config", ...}`, media streams down as raw bina
 | `"proactive_alert"` | Application-defined (`id`, `source`, `summary`, ...) | Browser payload returned by `FormatAlert` alongside an upstream alert prompt |
 | `"status"` | `error: "session_limit_reached"`, `message: "session_limit_reached"` | Announces impending `9m55s` session cap closure |
 | `"pong"` | — | Heartbeat response to `"ping"` |
+
+---
+
+## 4. Brokered Direct WebRTC (`livebridge/interactions`)
+
+`github.com/ghchinoy/livebridge/interactions` brokers browser WebRTC sessions against the Gemini Live Interactions API (`v1beta`, `gemini-live-duplex-1` and `gemini-live-1`, `GEMINI_API_KEY`; Gemini Developer API only). See [WebSocket vs. WebRTC Best Practices](ws-webrtc-best-practices.md) and [ADR 0001](adr/0001-webrtc-live-interactions.md) for wire invariants and billing behavior.
+
+### HTTPS Control Plane (`NewWebRTCHandler`)
+
+Mount `h := interactions.NewWebRTCHandler(cfg)` on both `<base>` and `<base>/`. All responses carry `Cache-Control: no-store` and enforce `OriginPolicy`, `ClientOverridePolicy`, `ClientDuplexPolicy`, `AllowedModels`, and `PageToolPolicy`.
+
+| Endpoint | Auth | Request Body | Response (`200 OK`) |
+| :--- | :--- | :--- | :--- |
+| `POST <base>` | `OriginPolicy` (+ optional `livebridge/auth`) | Flattened `SessionSpec` + `{ offerSdp?, backchannel?, interruption?, silentSeedInput?, enableVisualHud?, greetFirst?, standbyIdleTimeoutSeconds? }` | `{ interactionId, model, answerSdp?, authToken?, webrtcUrl?, sessionToken, expiresAt, serverTools?, toolsRejected?, warnings?, toolEndpoint?, reconnectEndpoint?, closeEndpoint? }` |
+| `POST <base>/reconnect` | `X-Livebridge-Session` or `Authorization: Bearer <sessionToken>` | `{ interactionId?, offerSdp }` | `{ interactionId, answerSdp }` |
+| `POST <base>/tools` | Same HMAC `sessionToken` (requires `Registry != nil`) | `{ interactionId?, callId?, name, args? }` | `{ callId, name, isError, result }` |
+| `DELETE <base>` | Same HMAC `sessionToken` | Optional `{ interactionId? }` | `{"revoked": true}` |
+
+### Dual `"events"` DataChannel Summary
+
+1. **Client-created `"events"` (`id=0`, outbound JSON):**
+   - `input.video.append` (`stream_id: "media"` for 1 FPS `VisionCapture` JPEGs, or `stream_id: "hud"` for `VisualHudChannel` cue bursts; raw JPEG capped at `Math.floor((pc.sctp?.maxMessageSize ?? 65536) * 0.72)`).
+   - `function_result` (browser `WebmcpToolHost` and Go `POST /tools` relay results).
+   - `interaction.complete` (session teardown; `input.audio.stop` is **never** sent on `gemini-live-duplex-1` because it stalls inference).
+   - `interaction.update` (only accepted upstream when the broker explicitly opts into `AllowTrustedAPIKeySDPProxy: true`).
+2. **Server-initiated `"events"` (`id=1`, inbound binary UTF-8 JSON / batched `{"events": [...]}`):**
+   - `output.transcript.start` / `output.transcript.delta` / `output.transcript.stop` (keyed by `transcript_id` + `source` into `TranscriptAssembler` and `RollingCaptionAssembler`).
+   - `function_call` (dispatched concurrently to `POST <base>/tools` for server tools or `WebmcpToolHost` for page tools).
+   - `usage` (per-leg `total_audio_seconds`, `total_audio_video_seconds`, token, and search counts accumulated across warm reconnect legs).
+   - `interaction.requires_reconnection` / `interaction.disconnect` (triggers warm `POST <base>/reconnect` on the same `interactionId`).

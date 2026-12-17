@@ -6,8 +6,10 @@ Practical decision guide and architectural explanation for engineers building re
 >
 > - **Tutorial (First 60 Seconds):** [Quickstart](../README.md#quickstart)
 > - **Explanation & Decision Guide:** *You are here*
+> - **WebSocket vs. WebRTC Best Practices:** [Choosing and Operating a Transport](ws-webrtc-best-practices.md)
 > - **How-To Guides (Copy-Paste Patterns):** [Recipes](recipes.md)
 > - **Reference (Framing & Close Codes):** [Wire Protocol & API Reference](wire-protocol.md)
+> - **Design Record:** [ADR 0001 — Multi-Transport WebRTC & Full-Duplex Architecture](adr/0001-webrtc-live-interactions.md)
 
 ## Contents
 
@@ -29,7 +31,7 @@ Practical decision guide and architectural explanation for engineers building re
   <img alt="LiveBridge switchboard architecture across Browser Tab, Go Server, and Gemini 3.8 Live" src="assets/livebridge-architecture-light.webp">
 </picture>
 
-Before writing code, pick one option from each of the four axes below. Every combination speaks the exact same WebSocket wire protocol.
+Before writing code, pick a transport plane and one option from each axis below. Every WebSocket entry point speaks the exact same WebSocket wire protocol, while Brokered Direct WebRTC uses `livebridge/interactions` behind the same browser `LiveSession` API (`transport: 'webrtc'`, read `session.capabilities` for adaptive controls). See [WebSocket vs. WebRTC Best Practices](ws-webrtc-best-practices.md) for the complete transport comparison.
 
 ### A. Go Backend Entry Point
 
@@ -38,6 +40,7 @@ Before writing code, pick one option from each of the four axes below. Every com
 | **`livebridge.NewFixedHandler`** | Your server controls the persona, model, and tools (optionally varied via URL query params in `SpecFromRequest`). Dials Gemini Live immediately on WebSocket upgrade with zero setup frame. | [`01-minimal-voice`](../examples/01-minimal-voice/), [`03-code-assistant`](../examples/03-code-assistant/) |
 | **`livebridge.NewDynamicHandler`** | Your UI lets users pick avatars, upload custom `704x1280` / `1280x704` portraits, edit system instructions, or advertise browser WebMCP tools on connect. Reads one `16 MiB` `SessionSpec` JSON frame, enforces server model/location allowlists and a safe-by-default `ClientOverridePolicy`, tightens the read limit to `8 MiB`, and dials. | [`02-avatar-desk`](../examples/02-avatar-desk/), [`04-ops-watchtower`](../examples/04-ops-watchtower/) |
 | **`livebridge.NewBridge`** | You have custom pre-dial authentication, multi-step handshake messages, or custom session lifecycle hooks before handing the upgraded `*SafeConn` and upstream `Session` to the switchboard. | Custom BFF gateways |
+| **`interactions.NewWebRTCHandler`** | You want full-duplex, overlapping voice & 1 FPS vision with `gemini-live-duplex-1` (or `gemini-live-1`) over the Live Interactions API (`v1beta`, `GEMINI_API_KEY`; Gemini Developer API only). Go brokers zero-token `:webrtc` SDP exchange, HMAC `POST /tools`, and `DELETE` revocation over HTTPS while Opus/VP8 RTP flows directly between browser and Google. | [`05-duplex-webrtc`](../examples/05-duplex-webrtc/) |
 
 > [!NOTE]
 > **Safe-by-Default `ClientOverridePolicy` (Breaking Behavior in `v0.2.0`):** `DynamicHandlerConfig.ClientOverridePolicy` (and direct calls to `MergeSessionSpec`) default to denying all policy-sensitive client overrides (`Mode`, `AvatarType`/`AvatarData`, `VoiceName`/`LanguageCode`/`AdaptationPhrases`, `SystemInstruction`, `GroundingContext`, `WelcomeMessage`, `EnableGoogleSearch`, `EnableToolCalling`, `ProactiveAudio`, VAD parameters, and sampling/compression/bitrate limits) while still honoring `AllowedModels`, `AllowedLocations`, and `AllowPageTools` / `PageToolPolicy`. Explicitly opt in to only the field groups your UI needs (`AllowMode`, `AllowAvatar`, `AllowVoiceAndLanguage`, `AllowSystemInstruction`, `AllowGroundingContext`, `AllowWelcomeMessage`, `AllowGoogleSearch`, `AllowToolCalling`, `AllowSamplingAndLimits`, `AllowVAD`, `AllowProactiveAudio`), or call `MergeSessionSpecWithPolicy` directly when using `NewBridge`. Optionally set `RejectDisallowed: true` to close with WebSocket `1007` instead of ignoring disallowed overrides with a structured warning. `NewDynamicHandler` also enforces `InitialConfigTimeout` (default `DefaultInitialConfigTimeout = 10s`, closing idle sockets with `1008` `"Initial session config timeout"` before clearing the deadline for long-lived streams).
@@ -54,7 +57,7 @@ Before writing code, pick one option from each of the four axes below. Every com
 
 | Pattern | How It Works | Best For |
 | :--- | :--- | :--- |
-| **Server Tools (`FuncRegistry`)** | Go functions run asynchronously off `Session.Receive()` with a per-call `context.Context` that cancels automatically if the user barges in. | Database queries, local filesystem/CLI tools, authenticated internal RPCs, secret-bearing APIs. |
+| **Server Tools (`FuncRegistry`)** | On WebSocket (`Bridge`), Go functions run asynchronously off `Session.Receive()` with a per-call `context.Context` that cancels on barge-in. On WebRTC (`interactions.NewWebRTCHandler`), the browser relays server tool calls via HMAC-scoped `POST <base>/tools`. | Database queries, local filesystem/CLI tools, authenticated internal RPCs, secret-bearing APIs. |
 | **Browser / WebMCP Tools (`WebmcpToolHost` + `AllowPageTools: true`)** | Browser advertises JSON Schema tools on connect and registers them on the browser's W3C WebMCP `document.modelContext` (supporting `waitForToolsUntil`, `title`, `outputSchema`, `Tool` WebIDL handles, and Chrome 154 string-schema compat). When `SeeVisualResults: true`, any returned `imageDataUrl` (`canvas.toDataURL('image/jpeg')`) is embedded inline in `FunctionResponse.Parts` for same-turn visual grounding (or sent via `{Video}` when `VisualResultDelivery: VisualResultRealtimeVideo` is explicitly set). | Editing an HTML5 `<canvas>`, inspecting DOM state, opening a file picker (`coalesceInFlight: true`), interactive visual workspaces. |
 
 ### D. Upstream Authentication (`ClientPool`)
@@ -62,7 +65,7 @@ Before writing code, pick one option from each of the four axes below. Every com
 | Credential Source | Default API Version | Models & Audio (`ModeAudio`) | Voices Catalog | Talking Video Avatars (`ModeAvatar`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Google Cloud ADC (`GOOGLE_CLOUD_PROJECT`)** — [Guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live) · [Model Card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live) | `v1beta1` (SDK default) | `gemini-3.8-live` (`us-central1`) | Standard prebuilt voices (`Puck`, `Kore`, etc.); rejects extended Developer API names such as `Fola` | **Yes** (`gemini-3.8-live` in `us-central1`; custom avatars require project allowlisting) |
-| **Gemini API Key (`GEMINI_API_KEY`)** — [AI Studio Docs](https://aistudio.google.com/docs/models/gemini-3.8-live) | `v1beta` (`DefaultGeminiAPIVersion`) | `gemini-4-live` & `gemini-3.8-live` (note: `v1` does **not** serve `BidiGenerateContent` and fails handshake) | Extended 2,000+ prebuilt catalog (e.g., `Fola`) via `client.Voices.List(ctx, operations.ListVoicesRequest{Type: []string{"prebuilt"}})` (up to `PageSize: 1000`; `"prompted"`/designed voices unsupported on `gemini-4-live`) | No (Google Cloud only; `AvatarConfig` returns `1007` on Developer API `v1beta`) |
+| **Gemini API Key (`GEMINI_API_KEY`)** — [AI Studio Docs](https://aistudio.google.com/docs/models/gemini-3.8-live) | `v1beta` (`DefaultGeminiAPIVersion`) | `gemini-4-live` & `gemini-3.8-live` (WS), plus `gemini-live-duplex-1` & `gemini-live-1` (WebRTC `interactions`) | Extended 2,000+ prebuilt catalog (e.g., `Fola`) via `client.Voices.List(...)` (`BidiGenerateContent`); standard prebuilt voices (`Puck`, `Kore`, etc.) on `interactions` | No (Google Cloud only; `AvatarConfig` returns `1007` on Developer API `v1beta`) |
 
 > [!NOTE]
 > **API Version Overrides:** `ClientPool` automatically sets `HTTPOptions.APIVersion = DefaultGeminiAPIVersion` (`"v1beta"`) for `BackendGeminiAPI` so `google.golang.org/genai` does not dial `v1`. Pass `ClientPoolOptions{APIVersion: ...}` if you need to target `v1alpha` or a future `v1` endpoint.

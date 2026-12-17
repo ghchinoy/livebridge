@@ -6,8 +6,10 @@ Task-oriented recipes pairing **`github.com/ghchinoy/livebridge`** on the server
 >
 > - **Tutorial (First 60 Seconds):** [Quickstart](../README.md#quickstart)
 > - **Explanation & Decision Guide:** [Developer Guide](developers-guide.md)
+> - **WebSocket vs. WebRTC Best Practices:** [Choosing and Operating a Transport](ws-webrtc-best-practices.md)
 > - **How-To Guides (Copy-Paste Patterns):** *You are here*
 > - **Reference (Framing & Close Codes):** [Wire Protocol & API Reference](wire-protocol.md)
+> - **Design Record:** [ADR 0001 — Multi-Transport WebRTC & Full-Duplex Architecture](adr/0001-webrtc-live-interactions.md)
 
 ---
 
@@ -246,3 +248,75 @@ FormatAlert: func(a livebridge.Alert) (string, any) {
 ```
 
 On the browser side, `LiveSession` automatically plays a warm procedural Web Audio cue via `ChimeSynth` and calls `PcmPlayer.deferPlayback(cueSeconds)` so spoken audio never overlaps the notification tone. See [`examples/04-ops-watchtower/`](../examples/04-ops-watchtower/), the external showcase apps in [`ghchinoy/livebridge-examples`](https://github.com/ghchinoy/livebridge-examples), and the full [Gemini Live Studio reference app](https://github.com/GoogleCloudPlatform/generative-ai/tree/main/gemini/multimodal-live-api/gemini-live-studio) (plus [Google AI Studio `gemini-3.8-live` docs](https://aistudio.google.com/docs/models/gemini-3.8-live) for API-key audio deployments).
+
+---
+
+## 6. Brokered Direct WebRTC with `gemini-live-duplex-1` (Full-Duplex + Visual HUD)
+
+Use `github.com/ghchinoy/livebridge/interactions` on the server and `transport: 'webrtc'` on `LiveSession` for overlapping full-duplex conversations over the Gemini Live Interactions API (`v1beta`, `GEMINI_API_KEY`). *(Currently available on the Gemini Developer API only; Vertex AI deployments use the `BidiGenerateContent` WebSocket transport.)*
+
+### Backend (`interactions.NewWebRTCHandler`)
+
+```go
+h := interactions.NewWebRTCHandler(interactions.WebRTCHandlerConfig{
+  AllowedModels: interactions.DefaultAllowedModels(),
+  Registry:      reg, // Executed via HMAC-scoped POST /api/live/duplex/tools
+  AllowPageTools: true,
+  PageToolPolicy: livebridge.PageToolPolicy{
+    AllowedNames: map[string]bool{"add_note": true},
+  },
+  ClientOverridePolicy: livebridge.ClientOverridePolicy{
+    AllowVoiceAndLanguage:  true,
+    AllowSystemInstruction: true,
+    AllowGoogleSearch:      true,
+  },
+  ClientDuplexPolicy: interactions.ClientDuplexPolicy{
+    AllowBackchannel:     true,
+    AllowInterruption:    true,
+    AllowSilentSeedInput: true,
+    AllowVisualHUD:       true,
+    AllowGreetFirst:      true,
+  },
+})
+
+mux.Handle("/api/live/duplex", h)
+mux.Handle("/api/live/duplex/", h)
+```
+
+### Browser (`LiveSession` + `RollingCaptionAssembler` + `VisualHudChannel`)
+
+```ts
+import { LiveSession } from '@ghchinoy/livebridge'; // or '/livebridge.js'
+
+const session = new LiveSession({ mode: 'audio', toolHost });
+
+session.addEventListener('change', () => {
+  // 3-row rolling window for overlapping user & model speech
+  renderRollingCaptions(session.rollingCaptions?.rows ?? []);
+});
+
+await session.connect({
+  transport: 'webrtc',
+  endpoint: '/api/live/duplex',
+  advertisePageTools: true,
+  initialPayload: {
+    liveModel: 'gemini-live-duplex-1',
+    voiceName: 'Puck',
+    languageCode: 'en-US',
+    systemInstruction: 'You are a concise full-duplex voice partner.',
+  },
+  duplex: {
+    backchannel: 'HIGH',
+    interruption: 'LOW',
+    enableVisualHud: true,
+    greetFirst: true,
+  },
+  onUsage: (usage) => renderCumulativeUsage(usage),
+});
+
+// Burst 2-3 silent cue frames on stream_id: "hud" (returns to audio-only billing after ~1s)
+const hud = session.createHudChannel();
+await hud?.sendBurst({ text: 'SLOW DOWN', urgent: false });
+```
+
+See [`examples/05-duplex-webrtc/`](../examples/05-duplex-webrtc/) and [WebSocket vs. WebRTC Best Practices](ws-webrtc-best-practices.md).

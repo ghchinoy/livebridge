@@ -1,4 +1,4 @@
-go 1.26.10
+go 1.26.12
 
 use (
 	.
@@ -6,4 +6,5 @@ use (
 	./examples/02-avatar-desk
 	./examples/03-code-assistant
 	./examples/04-ops-watchtower
+	./examples/05-duplex-webrtc
 )

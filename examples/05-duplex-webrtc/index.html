@@ -1,0 +1,488 @@
+<!doctype html>
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>05 · Duplex WebRTC — livebridge</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1120;
+        --panel: #131c31;
+        --surface: #0f172a;
+        --border: #26344d;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --user: #60a5fa;
+        --model: #34d399;
+        --warn: #fbbf24;
+        --danger: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        min-height: 100vh;
+        padding: 1.5rem;
+        display: flex;
+        justify-content: center;
+      }
+      main {
+        width: min(960px, 100%);
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 1rem 1.2rem;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        flex-wrap: wrap;
+      }
+      h1 { font-size: 1.15rem; margin: 0; }
+      h2 { font-size: 0.9rem; margin: 0 0 0.6rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+      .badge {
+        font-size: 0.78rem;
+        color: var(--muted);
+        font-family: ui-monospace, monospace;
+        background: var(--surface);
+        padding: 0.28rem 0.6rem;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 0.75rem;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+      select, input, textarea {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.48rem 0.65rem;
+        font: inherit;
+        font-size: 0.88rem;
+      }
+      textarea { resize: vertical; min-height: 54px; }
+      .row { display: flex; gap: 0.55rem; flex-wrap: wrap; align-items: center; }
+      button {
+        padding: 0.52rem 0.95rem;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 0.85rem;
+      }
+      button.primary { background: var(--accent); color: #082f49; border-color: transparent; }
+      button.danger { background: var(--danger); color: #450a0a; border-color: transparent; }
+      button.warn { border-color: var(--warn); color: var(--warn); }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .meter { flex: 1; height: 8px; background: var(--surface); border-radius: 999px; overflow: hidden; min-width: 110px; }
+      .meter > div { height: 100%; width: 0%; background: var(--accent); transition: width 60ms linear; }
+      .columns {
+        display: grid;
+        grid-template-columns: 1.5fr 1fr;
+        gap: 1rem;
+      }
+      @media (max-width: 760px) {
+        .columns { grid-template-columns: 1fr; }
+      }
+      .captions {
+        min-height: 150px;
+        background: var(--surface);
+        border-radius: 10px;
+        padding: 0.85rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+        gap: 0.5rem;
+      }
+      .cap-row { font-size: 0.95rem; line-height: 1.45; }
+      .cap-row .who {
+        font-weight: 700;
+        font-size: 0.76rem;
+        text-transform: uppercase;
+        margin-right: 0.45rem;
+        font-family: ui-monospace, monospace;
+      }
+      .cap-row.user .who { color: var(--user); }
+      .cap-row.model .who { color: var(--model); }
+      .cap-row .interim { color: var(--muted); font-style: italic; }
+      .notes {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.45rem;
+        max-height: 180px;
+        overflow-y: auto;
+      }
+      .notes li {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.45rem 0.65rem;
+        font-size: 0.85rem;
+      }
+      .usage {
+        display: flex;
+        gap: 1rem;
+        flex-wrap: wrap;
+        font-family: ui-monospace, monospace;
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+      .usage strong { color: var(--text); }
+      #preview {
+        width: 100%;
+        max-height: 160px;
+        border-radius: 8px;
+        background: #000;
+        display: none;
+        object-fit: contain;
+        margin-top: 0.5rem;
+      }
+      .foot { font-size: 0.78rem; color: var(--muted); line-height: 1.4; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header class="card">
+        <div>
+          <h1>05 · Brokered Direct WebRTC (Full-Duplex)</h1>
+        </div>
+        <div class="row">
+          <span id="caps" class="badge">transport: webrtc</span>
+          <span id="status" class="badge">Idle</span>
+        </div>
+      </header>
+
+      <section class="card" style="display:flex;flex-direction:column;gap:0.75rem;">
+        <div class="grid">
+          <label>
+            Model
+            <select id="model">
+              <option value="gemini-live-duplex-1">gemini-live-duplex-1</option>
+              <option value="gemini-live-1">gemini-live-1</option>
+            </select>
+          </label>
+          <label>
+            Voice
+            <select id="voice">
+              <option value="Puck">Puck</option>
+              <option value="Kore">Kore</option>
+              <option value="Charon">Charon</option>
+              <option value="Aoede">Aoede</option>
+              <option value="Fenrir">Fenrir</option>
+            </select>
+          </label>
+          <label>
+            Backchannel (BC)
+            <select id="bc">
+              <option value="LOW">LOW (quiet)</option>
+              <option value="HIGH">HIGH (active mm-hmm)</option>
+            </select>
+          </label>
+          <label>
+            Interruption (INT)
+            <select id="int">
+              <option value="LOW">LOW (wait for turn)</option>
+              <option value="HIGH">HIGH (collaborative)</option>
+            </select>
+          </label>
+          <label>
+            Thinking Level
+            <select id="thinking">
+              <option value="">Default</option>
+              <option value="LOW">LOW</option>
+              <option value="MEDIUM">MEDIUM</option>
+              <option value="HIGH">HIGH</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="grid">
+          <label>
+            System Instruction
+            <textarea id="instruction">You are a concise, natural full-duplex voice collaborator. Use get_server_time for server clock questions and add_note to save scratchpad notes.</textarea>
+          </label>
+          <label>
+            Silent Seed Input (optional)
+            <textarea id="seed" placeholder="Optional silent context injected at session start (disables greetFirst)..."></textarea>
+          </label>
+        </div>
+
+        <div class="row">
+          <label style="flex-direction:row;align-items:center;gap:0.4rem;">
+            <input type="checkbox" id="gsearch" checked />
+            Google Search
+          </label>
+          <button id="start" class="primary">Start Duplex</button>
+          <button id="mic" disabled>Mute Mic</button>
+          <button id="speaker" disabled>Mute Audio</button>
+          <button id="cam" disabled>Camera 1 FPS</button>
+          <button id="screen" disabled>Screen 1 FPS</button>
+          <button id="end" class="danger" disabled>End Session</button>
+          <div class="meter" aria-label="Microphone level"><div id="rms"></div></div>
+        </div>
+
+        <div class="row">
+          <span style="font-size:0.8rem;color:var(--muted);">Visual HUD Cue Burst (<code>stream_id: "hud"</code>):</span>
+          <button id="hud-slow" class="hud-btn" disabled>SLOW DOWN</button>
+          <button id="hud-deep" class="hud-btn" disabled>GO DEEPER</button>
+          <button id="hud-alert" class="hud-btn warn" disabled>RED ALERT</button>
+        </div>
+      </section>
+
+      <div class="columns">
+        <section class="card">
+          <h2>Rolling Captions (3-Row Full-Duplex Window)</h2>
+          <div id="captions" class="captions" aria-live="polite"></div>
+          <video id="preview" playsinline muted></video>
+        </section>
+
+        <section class="card">
+          <h2>WebMCP Scratchpad (<code>add_note</code>)</h2>
+          <ul id="notes" class="notes">
+            <li style="color:var(--muted);">Ask the assistant to add a note, or ask for the server time (Go <code>FuncRegistry</code>).</li>
+          </ul>
+        </section>
+      </div>
+
+      <section class="card">
+        <h2>Cumulative Multi-Leg Usage</h2>
+        <div id="usage" class="usage">
+          <span>Legs: <strong>0</strong></span>
+          <span>Audio: <strong>0.0s</strong></span>
+          <span>Audio+Video: <strong>0.0s</strong></span>
+          <span>Tokens (in/out/thought): <strong>0 / 0 / 0</strong></span>
+          <span>Google Searches: <strong>0</strong></span>
+        </div>
+      </section>
+
+      <p class="foot">
+        Runs over the Gemini Live Interactions API (<code>v1beta</code>, <code>GEMINI_API_KEY</code>; Gemini Developer API) with server-proxied WebRTC SDP exchange (no API keys or auth tokens exposed to the browser).
+      </p>
+    </main>
+
+    <script type="module">
+      import { LiveSession, WebmcpToolHost } from '/livebridge.js';
+
+      const el = (id) => document.getElementById(id);
+      const notes = [];
+      let hudChannel = null;
+
+      const toolHost = new WebmcpToolHost();
+      const toolsReady = toolHost.register([
+        {
+          name: 'add_note',
+          title: 'Add Scratchpad Note',
+          description: 'Saves a concise note to the browser scratchpad list.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: 'Short note text to display.' },
+            },
+            required: ['text'],
+          },
+          outputSchema: {
+            type: 'object',
+            properties: {
+              saved: { type: 'boolean' },
+              count: { type: 'number' },
+            },
+            required: ['saved', 'count'],
+          },
+          execute: async (args) => {
+            const text = String(args.text ?? '').trim();
+            if (!text) return { result: { saved: false, count: notes.length } };
+            notes.unshift(text);
+            renderNotes();
+            return { result: { saved: true, count: notes.length } };
+          },
+        },
+      ]);
+      toolHost.waitForToolsUntil(toolsReady);
+      window.addEventListener('beforeunload', () => toolHost.unregisterAll());
+
+      const session = new LiveSession({ mode: 'audio', toolHost });
+
+      function renderNotes() {
+        const list = el('notes');
+        list.replaceChildren(
+          ...notes.map((text) => {
+            const li = document.createElement('li');
+            li.textContent = text;
+            return li;
+          }),
+        );
+      }
+
+      function renderUsage(u) {
+        if (!u) return;
+        el('usage').innerHTML = [
+          `<span>Legs: <strong>${u.legs ?? 0}</strong></span>`,
+          `<span>Audio: <strong>${(u.audioSeconds ?? 0).toFixed(1)}s</strong></span>`,
+          `<span>Audio+Video: <strong>${(u.audioVideoSeconds ?? 0).toFixed(1)}s</strong></span>`,
+          `<span>Tokens (in/out/thought): <strong>${u.inputTokens ?? 0} / ${u.outputTokens ?? 0} / ${u.thoughtTokens ?? 0}</strong></span>`,
+          `<span>Google Searches: <strong>${u.googleSearches ?? 0}</strong></span>`,
+        ].join('');
+      }
+
+      function renderCaptions() {
+        const pane = el('captions');
+        const rows = session.rollingCaptions?.rows ?? [];
+        if (rows.length > 0) {
+          pane.replaceChildren(
+            ...rows.map((r) => {
+              const div = document.createElement('div');
+              div.className = `cap-row ${r.source}`;
+              const who = document.createElement('span');
+              who.className = 'who';
+              who.textContent = r.source === 'user' ? 'You' : 'Gemini';
+              const text = document.createElement('span');
+              text.textContent = r.text;
+              div.append(who, text);
+              if (r.interim) {
+                const interim = document.createElement('span');
+                interim.className = 'interim';
+                interim.textContent = (r.text ? ' ' : '') + r.interim;
+                div.append(interim);
+              }
+              return div;
+            }),
+          );
+          return;
+        }
+        pane.replaceChildren(
+          ...session.transcript.slice(-3).map((item) => {
+            const div = document.createElement('div');
+            div.className = `cap-row ${item.type === 'user' ? 'user' : 'model'}`;
+            const who = document.createElement('span');
+            who.className = 'who';
+            who.textContent = item.type === 'user' ? 'You' : 'Gemini';
+            const text = document.createElement('span');
+            text.textContent = item.text;
+            div.append(who, text);
+            return div;
+          }),
+        );
+      }
+
+      session.addEventListener('rms', (e) => {
+        el('rms').style.width = `${Math.min(100, Math.round(e.detail * 260))}%`;
+      });
+
+      session.addEventListener('change', () => {
+        const active = session.isConnected && !session.isTerminating;
+        const caps = session.capabilities;
+        el('caps').textContent = `transport: ${caps.transport}${caps.fullDuplex ? ' · duplex' : ''}`;
+        el('status').textContent = session.sessionModel
+          ? `${session.status} · ${session.sessionModel}`
+          : session.status;
+
+        el('start').disabled = session.isConnected || session.isTerminating;
+        el('mic').disabled = !active;
+        el('mic').textContent = session.isRecording ? 'Mute Mic' : 'Unmute Mic';
+        el('speaker').disabled = !active;
+        el('speaker').textContent = session.isMuted ? 'Unmute Audio' : 'Mute Audio';
+        el('cam').disabled = !active;
+        el('cam').textContent = session.isCameraActive ? 'Stop Camera' : 'Camera 1 FPS';
+        el('screen').disabled = !active;
+        el('screen').textContent = session.isScreenShareActive ? 'Stop Screen' : 'Screen 1 FPS';
+        el('end').disabled = !active;
+        for (const btn of document.querySelectorAll('.hud-btn')) {
+          btn.disabled = !active || !caps.supportsVisualHud;
+        }
+        el('preview').style.display =
+          session.isCameraActive || session.isScreenShareActive ? 'block' : 'none';
+
+        renderCaptions();
+        renderUsage(session.usage);
+      });
+
+      el('start').onclick = async () => {
+        const model = el('model').value;
+        const voice = el('voice').value;
+        const backchannel = el('bc').value;
+        const interruption = el('int').value;
+        const thinking = el('thinking').value;
+        const systemInstruction = el('instruction').value.trim();
+        const silentSeedInput = el('seed').value.trim();
+        const googleSearch = el('gsearch').checked;
+
+        await session.connect({
+          transport: 'webrtc',
+          endpoint: '/api/live/duplex',
+          advertisePageTools: true,
+          initialPayload: {
+            liveModel: model,
+            voiceName: voice,
+            languageCode: 'en-US',
+            ...(thinking ? { thinkingLevel: thinking } : {}),
+            systemInstruction,
+            enableGoogleSearch: googleSearch,
+          },
+          duplex: {
+            backchannel,
+            interruption,
+            ...(silentSeedInput ? { silentSeedInput } : {}),
+            enableVisualHud: true,
+            greetFirst: !silentSeedInput,
+          },
+          onUsage: (usage) => renderUsage(usage),
+        });
+        hudChannel = session.createHudChannel();
+      };
+
+      el('mic').onclick = () => session.toggleMic();
+      el('speaker').onclick = () => session.toggleMute();
+      el('cam').onclick = () => session.toggleCamera(() => el('preview'));
+      el('screen').onclick = () => session.toggleScreenShare(() => el('preview'));
+      el('end').onclick = () => {
+        hudChannel?.stop();
+        session.terminate();
+      };
+
+      el('hud-slow').onclick = () => hudChannel?.sendBurst({ text: 'SLOW DOWN', detail: 'Pause briefly after each point', urgent: false });
+      el('hud-deep').onclick = () => hudChannel?.sendBurst({ text: 'GO DEEPER', detail: 'Give a concrete technical example', urgent: false });
+      el('hud-alert').onclick = () => hudChannel?.sendBurst({ text: 'RED ALERT', title: 'ALERT', detail: 'Check error budget immediately', urgent: true });
+    </script>
+  </body>
+</html>

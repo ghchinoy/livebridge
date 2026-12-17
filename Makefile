@@ -21,9 +21,10 @@
 LUMINOUS_THEME ?= ../graphviz-style/theme/luminous.gvpr
 DOT_SOURCES := $(wildcard docs/assets/*.dot)
 
-PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/...
+PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/... ./interactions/...
 EXAMPLES_GO := examples/01-minimal-voice examples/02-avatar-desk \
-	examples/03-code-assistant examples/04-ops-watchtower
+	examples/03-code-assistant examples/04-ops-watchtower \
+	examples/05-duplex-webrtc
 EXAMPLES_FE := examples/02-avatar-desk/frontend examples/04-ops-watchtower/frontend
 
 LICENSE_IGNORES := -ignore '**/node_modules/**' -ignore '**/dist/**' \
@@ -40,11 +41,11 @@ help:
 	@echo "  make check-bundle  - Verify browser/dist/livebridge.esm.js is fresh & framework-free"
 	@echo "  make check-version - Verify version.go, ts/index.ts, and package.json match"
 	@echo "  make diagrams      - Render docs/assets/*.dot to light/dark .webp (needs graphviz-style)"
-	@echo "  make build         - Build root libraries and all 4 standalone examples"
+	@echo "  make build         - Build root libraries and all 5 standalone examples"
 	@echo ""
 	@echo "Quality Gates:"
 	@echo "  make lint          - gofmt -s, go vet, golangci-lint, tsc --noEmit, prettier, license-check"
-	@echo "  make test          - Go race tests + Vitest headless Chromium + all 4 examples"
+	@echo "  make test          - Go race tests + Vitest headless Chromium + all 5 examples"
 	@echo "  make test-go       - Root Go library + browser subpackage race tests"
 	@echo "  make test-ts       - Vitest headless Chromium tests"
 	@echo "  make test-examples - Go race tests + Vite builds across examples/*"

@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -173,6 +174,197 @@ func TestCodeAssistant_ConfinementToolsAndAvatarQuery(t *testing.T) {
 	}
 	if entries, ok := listSymlinkRes["entries"].([]any); ok && len(entries) > 0 {
 		t.Errorf("list_directory(\"outside_dir_link\") leaked outside directory entries: %+v", entries)
+	}
+
+	wsBlockedDOT := `digraph G { n [shape=box, label="", image="/outside/canary.png"] }`
+	wsBlockedRes := callTool("call-diagram-blocked", "generate_diagram", map[string]any{
+		"dot_code": wsBlockedDOT,
+		"filename": "ws_blocked",
+	})
+	if _, hasErr := wsBlockedRes["error"]; !hasErr {
+		t.Errorf("newAppMux generate_diagram(image=) = %+v, want error key", wsBlockedRes)
+	}
+
+	wsAllowedDOT := `digraph G { a [label="Docker image service"]; a -> b; }`
+	wsAllowedRes := callTool("call-diagram-allowed", "generate_diagram", map[string]any{
+		"dot_code": wsAllowedDOT,
+		"filename": "ws_allowed",
+	})
+	if _, hasErr := wsAllowedRes["error"]; hasErr {
+		t.Errorf("newAppMux generate_diagram(valid DOT) returned unexpected error: %+v", wsAllowedRes)
+	}
+}
+
+func TestCodeAssistant_GenerateDiagramRestrictsFileLoading(t *testing.T) {
+	root := t.TempDir()
+	diagrams := t.TempDir()
+
+	reg, err := buildCodebaseRegistry(root, diagrams)
+	if err != nil {
+		t.Fatalf("buildCodebaseRegistry(%q, %q) failed: %v", root, diagrams, err)
+	}
+
+	blockedCases := []struct {
+		name    string
+		dotCode string
+	}{
+		{
+			name:    "image_attribute",
+			dotCode: `digraph G { n [shape=box, label="", image="/outside/canary.png"] }`,
+		},
+		{
+			name:    "image_attribute_mixed_case_and_spaces",
+			dotCode: `digraph G { n [IMAGE   =   "/outside/canary.png"] }`,
+		},
+		{
+			name:    "image_attribute_quoted_name",
+			dotCode: `digraph G { n ["image" = "/outside/canary.png"] }`,
+		},
+		{
+			name:    "shapefile_attribute",
+			dotCode: `digraph G { n [shape=epsf, shapefile="/outside/canary.ps"] }`,
+		},
+		{
+			name:    "shapefile_attribute_mixed_case",
+			dotCode: `digraph G { n [ShapeFile = "/outside/canary.ps"] }`,
+		},
+		{
+			name:    "imagepath_attribute",
+			dotCode: `digraph G { imagepath="/outside"; a -> b }`,
+		},
+		{
+			name:    "imagepath_attribute_mixed_case",
+			dotCode: `digraph G { IMAGEPATH = "/outside"; a -> b }`,
+		},
+		{
+			name:    "html_img_tag_uppercase",
+			dotCode: `digraph G { n [label=<<TABLE><TR><TD><IMG SRC="/outside/canary.png"/></TD></TR></TABLE>>] }`,
+		},
+		{
+			name:    "html_img_tag_lowercase_with_space",
+			dotCode: `digraph G { n [label=< < img src="/outside/canary.png" /> >] }`,
+		},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := reg.Execute(t.Context(), "generate_diagram", map[string]any{
+				"dot_code": tc.dotCode,
+				"filename": tc.name,
+			})
+			if _, hasErr := res["error"]; !hasErr {
+				t.Fatalf("generate_diagram(%s) = %+v, want error key", tc.name, res)
+			}
+			dotFile := filepath.Join(diagrams, tc.name+".dot")
+			if _, statErr := os.Stat(dotFile); !os.IsNotExist(statErr) {
+				t.Errorf("generate_diagram(%s) wrote %s despite validation failure", tc.name, dotFile)
+			}
+		})
+	}
+
+	allowedCases := []struct {
+		name    string
+		dotCode string
+	}{
+		{
+			name:    "basic_digraph",
+			dotCode: `digraph G { a -> b; b -> c; }`,
+		},
+		{
+			name:    "prose_mentioning_image",
+			dotCode: `digraph G { api [label="Docker image builder"]; api -> registry; }`,
+		},
+	}
+
+	for _, tc := range allowedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := reg.Execute(t.Context(), "generate_diagram", map[string]any{
+				"dot_code": tc.dotCode,
+				"filename": tc.name,
+			})
+			if _, hasErr := res["error"]; hasErr {
+				t.Fatalf("generate_diagram(%s) returned unexpected error: %+v", tc.name, res)
+			}
+			if got, _ := res["dot_code"].(string); got != tc.dotCode {
+				t.Errorf("generate_diagram(%s).dot_code = %q, want %q", tc.name, got, tc.dotCode)
+			}
+		})
+	}
+}
+
+func TestCodeAssistant_GenerateDiagramHardensDotSubprocess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake dot helper requires POSIX /bin/sh")
+	}
+
+	root := t.TempDir()
+	diagrams := t.TempDir()
+	binDir := t.TempDir()
+	recordFile := filepath.Join(t.TempDir(), "dot_env.txt")
+
+	fakeDot := filepath.Join(binDir, "dot")
+	script := `#!/bin/sh
+set -eu
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then
+    out="$arg"
+  fi
+  prev="$arg"
+done
+printf 'GV_FILE_PATH=%s\nPWD=%s\nENTRIES=%s\n' "${GV_FILE_PATH:-}" "$(pwd)" "$(ls -A "${GV_FILE_PATH}" | wc -l | tr -d ' ')" > "` + recordFile + `"
+printf '\211PNG\r\n\032\n' > "$out"
+`
+	if err := os.WriteFile(fakeDot, []byte(script), 0o755); err != nil {
+		t.Fatalf("os.WriteFile(fake dot) failed: %v", err)
+	}
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GV_FILE_PATH", "/tmp/should-be-overridden")
+
+	reg, err := buildCodebaseRegistry(root, diagrams)
+	if err != nil {
+		t.Fatalf("buildCodebaseRegistry failed: %v", err)
+	}
+
+	res := reg.Execute(t.Context(), "generate_diagram", map[string]any{
+		"dot_code": `digraph G { client -> server; }`,
+		"filename": "sandbox_check",
+	})
+	if _, hasErr := res["error"]; hasErr {
+		t.Fatalf("generate_diagram returned unexpected error: %+v", res)
+	}
+	if imgURL, _ := res["image_url"].(string); !strings.HasPrefix(imgURL, "/diagrams/sandbox_check.png?v=") {
+		t.Errorf("generate_diagram image_url = %q, want /diagrams/sandbox_check.png?v=...", imgURL)
+	}
+	if _, hasBase64 := res["image_base64"]; hasBase64 {
+		t.Errorf("generate_diagram unexpectedly included image_base64")
+	}
+
+	raw, err := os.ReadFile(recordFile)
+	if err != nil {
+		t.Fatalf("reading fake dot record failed: %v", err)
+	}
+	kv := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			kv[k] = v
+		}
+	}
+
+	gvPath := kv["GV_FILE_PATH"]
+	if gvPath == "" || gvPath == "/tmp/should-be-overridden" || gvPath == diagrams {
+		t.Fatalf("dot GV_FILE_PATH = %q, want dedicated sandbox directory", gvPath)
+	}
+	if kv["PWD"] != gvPath {
+		t.Errorf("dot working directory = %q, want GV_FILE_PATH %q", kv["PWD"], gvPath)
+	}
+	if kv["ENTRIES"] != "0" {
+		t.Errorf("sandbox directory entry count = %q, want \"0\"", kv["ENTRIES"])
+	}
+	if _, err := os.Stat(gvPath); !os.IsNotExist(err) {
+		t.Errorf("sandbox directory %q was not cleaned up after generate_diagram", gvPath)
 	}
 }
 

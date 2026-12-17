@@ -22,8 +22,12 @@ import type {
   ContextUpdatePayload,
   InteractionStatus,
 } from '../live-socket.js';
+import type { LiveSessionCapabilities } from '../live-transport.js';
+import type { WebRTCUsageStats } from '../live-webrtc.js';
+import type { RollingCaptionAssembler } from '../rolling-captions.js';
 import type { TranscriptItem } from '../transcript-assembler.js';
 import type { PreviewElementProvider } from '../vision-capture.js';
+import type { VisualHudChannel, VisualHudOptions } from '../visual-hud.js';
 
 /**
  * Lit 3 `ReactiveController` wrapping `LiveSession`, automatically scheduling
@@ -46,6 +50,10 @@ export class LiveSessionController implements ReactiveController {
     host.addController(this);
   }
 
+  get capabilities(): LiveSessionCapabilities {
+    return this.session.capabilities;
+  }
+
   get status(): string {
     return this.session.status;
   }
@@ -60,6 +68,14 @@ export class LiveSessionController implements ReactiveController {
 
   get transcript(): TranscriptItem[] {
     return this.session.transcript;
+  }
+
+  get rollingCaptions(): RollingCaptionAssembler | null {
+    return this.session.rollingCaptions;
+  }
+
+  get usage(): WebRTCUsageStats | null {
+    return this.session.usage;
   }
 
   get sessionModel(): string {
@@ -114,6 +130,14 @@ export class LiveSessionController implements ReactiveController {
 
   attachVideoElement(videoEl: HTMLVideoElement | null): void {
     this.session.attachVideoElement(videoEl);
+  }
+
+  createHudChannel(options?: VisualHudOptions): VisualHudChannel | null {
+    return this.session.createHudChannel(options);
+  }
+
+  async setVideoTrack(track: MediaStreamTrack | null): Promise<void> {
+    await this.session.setVideoTrack(track);
   }
 
   async toggleMic(): Promise<void> {
