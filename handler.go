@@ -249,8 +249,18 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		}
 
 		var rejectedTools []string
-		if cfg.AllowPageTools && len(spec.PageTools) > 0 {
-			spec.PageDeclarations, rejectedTools = DeclarationsFromPageTools(spec.PageTools, cfg.PageToolPolicy)
+		if cfg.AllowPageTools {
+			if maxScan := maxPageToolScanLimit(cfg.PageToolPolicy); len(clientSpec.PageTools) > maxScan {
+				logger.Warn("client sent too many page tools",
+					"count", len(clientSpec.PageTools),
+					"max", maxScan,
+				)
+				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, "Too many page tools")
+				return
+			}
+			if len(spec.PageTools) > 0 {
+				spec.PageDeclarations, rejectedTools = DeclarationsFromPageTools(spec.PageTools, cfg.PageToolPolicy)
+			}
 		}
 
 		if cfg.TransformSpec != nil {
