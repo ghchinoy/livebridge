@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +25,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/genai"
@@ -33,12 +33,16 @@ import (
 	"github.com/ghchinoy/livebridge"
 )
 
-const maxReadBytes = 10000
+const (
+	maxReadBytes    = 10000
+	maxDiagramFiles = 50
+)
 
 var (
 	diagramNameSanitizer   = regexp.MustCompile(`[^a-zA-Z0-9_\-]+`)
 	disallowedDOTAttrRe    = regexp.MustCompile(`(?i)\b(?:image|shapefile|imagepath)"?\s*=`)
 	disallowedDOTHTMLImgRe = regexp.MustCompile(`(?i)<\s*img\b`)
+	lastDiagramVersion     atomic.Int64
 )
 
 // buildCodebaseRegistry registers list_directory, read_file (confined to
@@ -207,6 +211,9 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 			return nil, fmt.Errorf("creating graphviz sandbox directory: %w", err)
 		}
 		defer func() { _ = os.RemoveAll(sandboxDir) }()
+		if resolved, err := filepath.EvalSymlinks(sandboxDir); err == nil {
+			sandboxDir = resolved
+		}
 
 		out, err := newDotCommand(ctx, dotBin, dotPath, pngPath, sandboxDir).CombinedOutput()
 		if err != nil {
@@ -215,15 +222,12 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 				"dot_code": dotCode,
 			}, nil
 		}
-		pngBytes, err := os.ReadFile(pngPath)
-		if err != nil {
-			return nil, err
-		}
+		pruneDiagramsDir(absDiagramsDir, maxDiagramFiles)
 		return map[string]any{
-			"title":        title,
-			"summary":      "Rendered Graphviz PNG",
-			"dot_code":     dotCode,
-			"image_base64": "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes),
+			"title":     title,
+			"summary":   "Rendered Graphviz PNG",
+			"dot_code":  dotCode,
+			"image_url": fmt.Sprintf("/diagrams/%s.png?v=%d", clean, nextDiagramVersion()),
 		}, nil
 	})
 
@@ -240,19 +244,79 @@ func validateDOTCode(dotCode string) error {
 func newDotCommand(ctx context.Context, dotBin, dotPath, pngPath, sandboxDir string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, dotBin, "-Tpng", dotPath, "-o", pngPath)
 	cmd.Dir = sandboxDir
-	cmd.Env = withEnvVar(os.Environ(), "GV_FILE_PATH", sandboxDir)
+	// Modern Graphviz (>= 10) aborts whenever GV_FILE_PATH is set in the
+	// environment; strip it while isolating relative paths to empty sandboxDir.
+	cmd.Env = withoutEnvVar(os.Environ(), "GV_FILE_PATH")
 	return cmd
 }
 
-func withEnvVar(env []string, key, value string) []string {
-	out := make([]string, 0, len(env)+1)
+func withoutEnvVar(env []string, key string) []string {
+	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		if k, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(k, key) {
 			continue
 		}
 		out = append(out, entry)
 	}
-	return append(out, key+"="+value)
+	return out
+}
+
+func nextDiagramVersion() int64 {
+	for {
+		now := time.Now().UnixNano()
+		prev := lastDiagramVersion.Load()
+		next := now
+		if next <= prev {
+			next = prev + 1
+		}
+		if lastDiagramVersion.CompareAndSwap(prev, next) {
+			return next
+		}
+	}
+}
+
+func pruneDiagramsDir(diagramsDir string, maxKeep int) {
+	if maxKeep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(diagramsDir)
+	if err != nil {
+		return
+	}
+	type diagramFile struct {
+		base    string
+		modTime time.Time
+	}
+	var pngs []diagramFile
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".png") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		pngs = append(pngs, diagramFile{
+			base:    strings.TrimSuffix(e.Name(), ".png"),
+			modTime: info.ModTime(),
+		})
+	}
+	if len(pngs) <= maxKeep {
+		return
+	}
+	slices.SortFunc(pngs, func(a, b diagramFile) int {
+		if a.modTime.Before(b.modTime) {
+			return -1
+		}
+		if a.modTime.After(b.modTime) {
+			return 1
+		}
+		return strings.Compare(a.base, b.base)
+	})
+	for _, old := range pngs[:len(pngs)-maxKeep] {
+		_ = os.Remove(filepath.Join(diagramsDir, old.base+".png"))
+		_ = os.Remove(filepath.Join(diagramsDir, old.base+".dot"))
+	}
 }
 
 func cleanRelativePath(requested string) (string, error) {

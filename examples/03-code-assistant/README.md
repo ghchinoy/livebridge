@@ -11,7 +11,7 @@ Rebuilds `gemini-live-avatar/examples/local-code-assistant` directly on **`githu
 
 ## Capabilities
 
-- **Sandboxed Workspace Tools (`FuncRegistry`):** `list_directory` and `read_file` (confined to `WORKSPACE_ROOT` via `filepath.Rel`), plus `generate_diagram` (Graphviz DOT -> PNG; install `dot` via `brew install graphviz` for PNG rendering).
+- **Sandboxed Workspace Tools (`FuncRegistry`):** `list_directory` and `read_file` (confined to `WORKSPACE_ROOT` via `os.OpenRoot`), plus `generate_diagram` (Graphviz DOT -> PNG; install `dot` via `brew install graphviz` for PNG rendering). Rendered PNGs are served over a confined `GET /diagrams/{name}` route (`os.OpenRoot` + `Cache-Control: no-store`), and `diagramsDir` automatically prunes the oldest `.png`/`.dot` pairs beyond the 50 most recent diagrams to bound disk growth during long-running local sessions.
 - **Google Search Grounding:** Enabled alongside function declarations via `SessionSpec.EnableGoogleSearch`.
 - **Voice or Talking Avatar (`?avatar=Kira`):** `SpecFromRequest` upgrades the session from 24 kHz binary PCM to muxed H.264/AAC fMP4 video on demand.
 
