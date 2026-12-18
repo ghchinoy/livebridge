@@ -30,7 +30,8 @@ Options (or corresponding environment variables):
   --region REGION               Cloud Run / Vertex region (default: us-central1, env: REGION)
   --service NAME                Cloud Run service name (default: livebridge, env: SERVICE_NAME)
   --image URI                   Prebuilt container image URI (skips --source upload)
-  --source DIR                  Source directory to build via Cloud Build (default: .)
+  --source DIR                  Source directory with Dockerfile or package main Go file (default: .)
+  --backend MODE                Live API backend: vertex | gemini-api (default: gemini-api when --gemini-api-key-secret is set, else vertex; env: BACKEND)
   --sa-name NAME                Service account name without domain (default: livebridge-sa)
   --timeout SECONDS             Request timeout in seconds (default: 900; >= 600 for 9m55s sessions)
   --ingress MODE                all | internal | internal-and-cloud-load-balancing (default: all)
@@ -57,6 +58,7 @@ REGION="${REGION:-us-central1}"
 SERVICE_NAME="${SERVICE_NAME:-livebridge}"
 IMAGE="${IMAGE:-}"
 SOURCE_DIR="${SOURCE_DIR:-.}"
+BACKEND="${BACKEND:-}"
 SA_NAME="${SA_NAME:-livebridge-sa}"
 TIMEOUT="${TIMEOUT:-900}"
 INGRESS="${INGRESS:-all}"
@@ -82,6 +84,7 @@ while [[ $# -gt 0 ]]; do
     --service) SERVICE_NAME="$2"; shift 2 ;;
     --image) IMAGE="$2"; shift 2 ;;
     --source) SOURCE_DIR="$2"; shift 2 ;;
+    --backend) BACKEND="$2"; shift 2 ;;
     --sa-name) SA_NAME="$2"; shift 2 ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
     --ingress) INGRESS="$2"; shift 2 ;;
@@ -125,6 +128,46 @@ case "${INGRESS}" in
     exit 2
     ;;
 esac
+
+if [[ -z "${BACKEND}" ]]; then
+  if [[ -n "${GEMINI_API_KEY_SECRET}" ]]; then
+    BACKEND="gemini-api"
+  else
+    BACKEND="vertex"
+  fi
+fi
+
+case "${BACKEND}" in
+  vertex|gemini-api) ;;
+  *)
+    echo "Error: --backend must be one of: vertex, gemini-api (got: ${BACKEND})" >&2
+    exit 2
+    ;;
+esac
+
+has_package_main() {
+  local dir="$1"
+  local f
+  while IFS= read -r -d '' f; do
+    [[ "${f}" == *_test.go ]] && continue
+    if grep -Eq '^[[:space:]]*package[[:space:]]+main([[:space:]]|$|//|/\*)' "${f}"; then
+      return 0
+    fi
+  done < <(find "${dir}" -maxdepth 1 -type f -name '*.go' -print0)
+  return 1
+}
+
+if [[ -z "${IMAGE}" ]]; then
+  if [[ ! -d "${SOURCE_DIR}" ]]; then
+    echo "Error: --source directory does not exist: ${SOURCE_DIR}" >&2
+    exit 2
+  fi
+  if [[ ! -f "${SOURCE_DIR}/Dockerfile" ]] && ! has_package_main "${SOURCE_DIR}"; then
+    echo "Error: --source '${SOURCE_DIR}' contains neither a Dockerfile nor a 'package main' Go file." >&2
+    echo "Pass --image <uri> (built with deploy/cloudrun/Dockerfile) or --source <dir> pointing to a runnable app (for example: --source examples/01-minimal-voice)." >&2
+    exit 2
+  fi
+fi
 
 if [[ -n "${WEBMCP_OT_TOKEN}" && -n "${WEBMCP_OT_TOKEN_SECRET}" ]]; then
   echo "Error: specify either --webmcp-ot-token or --webmcp-ot-token-secret, not both." >&2
@@ -187,6 +230,9 @@ env_pairs=(
   "GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
   "GOOGLE_CLOUD_LOCATION=${REGION}"
 )
+if [[ "${BACKEND}" == "gemini-api" ]]; then
+  env_pairs+=("GOOGLE_GENAI_USE_VERTEXAI=false")
+fi
 [[ -n "${IAP_AUDIENCE}" ]] && env_pairs+=("IAP_AUDIENCE=${IAP_AUDIENCE}")
 [[ -n "${ALLOWED_ORIGINS}" ]] && env_pairs+=("ALLOWED_ORIGINS=${ALLOWED_ORIGINS}")
 [[ -n "${ALLOWED_HOSTS}" ]] && env_pairs+=("ALLOWED_HOSTS=${ALLOWED_HOSTS}")

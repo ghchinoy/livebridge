@@ -15,7 +15,7 @@
 # livebridge: Paired Go (github.com/ghchinoy/livebridge) & TypeScript
 # (@ghchinoy/livebridge) libraries + standalone examples for Gemini Live.
 
-.PHONY: help build bundle check-bundle check-version diagrams lint license license-check \
+.PHONY: help build bundle check-bundle check-deploy check-version diagrams lint license license-check \
 	test test-go test-ts test-examples test-live vulncheck
 
 LUMINOUS_THEME ?= ../graphviz-style/theme/luminous.gvpr
@@ -39,6 +39,7 @@ help:
 	@echo "Build & Bundle:"
 	@echo "  make bundle        - Compile TS ESM (dist/) + embedded browser bundle (browser/dist/)"
 	@echo "  make check-bundle  - Verify browser/dist/livebridge.esm.js is fresh & framework-free"
+	@echo "  make check-deploy  - Verify Cloud Run Dockerfile, deploy.sh, and service.sidecar.yaml"
 	@echo "  make check-version - Verify version.go, ts/index.ts, and package.json match"
 	@echo "  make diagrams      - Render docs/assets/*.dot to light/dark .webp (needs graphviz-style)"
 	@echo "  make build         - Build root libraries and all 5 standalone examples"
@@ -68,6 +69,9 @@ check-bundle:
 		after="$$(shasum -a 256 browser/dist/livebridge.esm.js)"; \
 		test "$$before" = "$$after" || { echo "browser/dist/livebridge.esm.js was stale; re-built"; exit 1; }
 	@go test ./browser/...
+
+check-deploy:
+	@./deploy/cloudrun/verify.sh
 
 check-version:
 	@node -e 'const fs=require("node:fs"); const pkg=JSON.parse(fs.readFileSync("package.json","utf8")).version; const go=(fs.readFileSync("version.go","utf8").match(/Version\s*=\s*"([^"]+)"/)||[])[1]; const ts=(fs.readFileSync("ts/index.ts","utf8").match(/VERSION\s*=\s*\x27([^\x27]+)\x27/)||[])[1]; if(!pkg||pkg!==go||pkg!==ts){console.error("Version mismatch:",{pkg,go,ts});process.exit(1);} console.log("Lockstep version verified:",pkg);'

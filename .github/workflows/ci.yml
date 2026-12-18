@@ -58,3 +58,13 @@ jobs:
         run: |
           make test
           make build
+
+  check-deploy:
+    name: Cloud Run Templates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Cloud Run Deployment Templates
+        run: make check-deploy
