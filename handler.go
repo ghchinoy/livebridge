@@ -27,6 +27,48 @@ import (
 	"google.golang.org/genai"
 )
 
+// SessionHooks holds per-session resources, tools, alerts, bridge callbacks,
+// and teardown logic returned by FixedHandlerConfig.SessionSetup or
+// DynamicHandlerConfig.SessionSetup.
+type SessionHooks struct {
+	// Registry supplies per-session server-side tools. When both a handler-level
+	// Registry and SessionHooks.Registry are configured, they are merged into a
+	// per-session registry (with SessionHooks.Registry taking precedence on name
+	// collisions) and the combined declarations are attached to SessionSpec
+	// before BuildConnectConfig runs.
+	Registry *FuncRegistry
+
+	// Tools optionally overrides the per-session ToolRunner constructed from
+	// Registry and handler config.
+	Tools *ToolRunner
+
+	// ToolTimeout optionally overrides the handler-level ToolTimeout for this
+	// session when constructing a ToolRunner.
+	ToolTimeout time.Duration
+
+	// AlertBus and FormatAlert optionally attach a per-session AlertBus
+	// (isolated from other concurrent sessions) to BridgeConfig. When AlertBus
+	// is non-nil and FormatAlert is nil, the handler-level FormatAlert is used
+	// as a fallback.
+	AlertBus    *AlertBus
+	FormatAlert func(Alert) (prompt string, browserMsg any)
+
+	// OnBridge is invoked immediately after NewBridge constructs the session's
+	// Bridge and before bridge.Run() starts.
+	OnBridge func(b *Bridge)
+
+	// OnSetupComplete is invoked when upstream SetupComplete arrives for this
+	// session. When the handler-level BridgeConfig.OnSetupComplete is also set,
+	// both callbacks run (handler-level first, then per-session).
+	OnSetupComplete func(b *Bridge)
+
+	// Close releases per-session resources (for example, Coordinator.Close).
+	// Guaranteed to run via defer on every exit path after SessionSetup
+	// succeeds, including BuildConnectConfig errors, Connector.Connect errors,
+	// and normal bridge.Run() exits (after bridge.Shutdown completes).
+	Close func()
+}
+
 // FixedHandlerConfig configures an http.Handler that dials Gemini Live
 // immediately on WebSocket upgrade without waiting for a client setup JSON frame.
 type FixedHandlerConfig struct {
@@ -39,9 +81,16 @@ type FixedHandlerConfig struct {
 	// the WebSocket with 1007 before dialing.
 	SpecFromRequest func(r *http.Request, base SessionSpec) (SessionSpec, error)
 
+	// SessionSetup optionally constructs per-session tools, isolated alerts,
+	// bridge callbacks, and teardown hooks. It runs after SpecFromRequest and
+	// before BuildConnectConfig and Connector.Connect so per-session tool
+	// declarations are registered before dialing Gemini Live. Returning an error
+	// closes the WebSocket with 1007 before dialing.
+	SessionSetup func(ctx context.Context, r *http.Request, spec SessionSpec) (SessionHooks, error)
+
 	// Registry optionally supplies server-side tools; each session automatically
 	// receives Registry.Declarations() and a per-session ToolRunner unless
-	// NewTools overrides it.
+	// NewTools or SessionHooks.Tools overrides it.
 	Registry    *FuncRegistry
 	ToolTimeout time.Duration
 	NewTools    func(r *http.Request, spec SessionSpec) *ToolRunner
@@ -109,6 +158,25 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 
 		logger = logger.With("mode", spec.Mode, "model", spec.Model, "location", spec.Location)
 
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+
+		var hooks SessionHooks
+		if cfg.SessionSetup != nil {
+			hooks, err = cfg.SessionSetup(ctx, r, spec)
+			if err != nil {
+				logger.Warn("setting up session hooks", "err", err)
+				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, sanitizeCloseReason(err.Error(), "Invalid session config"))
+				return
+			}
+			if hooks.Close != nil {
+				defer hooks.Close()
+			}
+			if hooks.Registry != nil {
+				spec.ServerDeclarations = mergeFunctionDeclarations(spec.ServerDeclarations, hooks.Registry.Declarations())
+			}
+		}
+
 		liveCfg, err := BuildConnectConfig(spec)
 		if err != nil {
 			logger.Warn("invalid session config", "err", err)
@@ -119,9 +187,6 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 			logger = logger.With("voice", voice)
 		}
 
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-
 		upstream, err := cfg.Connector.Connect(ctx, spec.Model, spec.Location, liveCfg)
 		if err != nil {
 			logger.Error("connecting to Gemini Live", "err", err)
@@ -130,19 +195,26 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 			return
 		}
 
-		toolRunner := buildFixedToolRunner(cfg, r, spec)
+		toolRunner := buildFixedToolRunner(cfg, hooks, r, spec)
 		bCfg := populateBridgeConfig(cfg.Bridge, spec, !cfg.DisableSessionInfo, toolRunner, logger)
 		bCfg.AllowClientSystemInstructionUpdate = false
 		bCfg.AllowClientToolUpdate = false
-		if cfg.AlertBus != nil && cfg.FormatAlert != nil {
-			alerts, unsub := cfg.AlertBus.Subscribe()
+		if hooks.OnSetupComplete != nil {
+			bCfg.OnSetupComplete = chainBridgeCallbacks(bCfg.OnSetupComplete, hooks.OnSetupComplete)
+		}
+		alertBus, formatAlert := resolveAlertConfig(cfg.AlertBus, cfg.FormatAlert, hooks)
+		if alertBus != nil && formatAlert != nil {
+			alerts, unsub := alertBus.Subscribe()
 			defer unsub()
 			bCfg.Alerts = alerts
-			bCfg.FormatAlert = cfg.FormatAlert
+			bCfg.FormatAlert = formatAlert
 		}
 
 		bridge := NewBridge(ctx, ws, upstream, bCfg)
 		defer bridge.Shutdown(0, "")
+		if hooks.OnBridge != nil {
+			hooks.OnBridge(bridge)
+		}
 		bridge.Run()
 	})
 }
@@ -173,6 +245,13 @@ type DynamicHandlerConfig struct {
 	// TransformSpec optionally inspects or adjusts the merged SessionSpec before
 	// BuildConnectConfig runs. Returning an error closes with 1007.
 	TransformSpec func(r *http.Request, merged SessionSpec) (SessionSpec, error)
+
+	// SessionSetup optionally constructs per-session tools, isolated alerts,
+	// bridge callbacks, and teardown hooks. It runs after TransformSpec and
+	// before BuildConnectConfig and Connector.Connect so per-session tool
+	// declarations are registered before dialing Gemini Live. Returning an error
+	// closes the WebSocket with 1007 before dialing.
+	SessionSetup func(ctx context.Context, r *http.Request, spec SessionSpec) (SessionHooks, error)
 
 	// Registry optionally supplies server-side tools.
 	Registry *FuncRegistry
@@ -280,6 +359,25 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 
 		logger = logger.With("mode", spec.Mode, "model", spec.Model, "location", spec.Location)
 
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+
+		var hooks SessionHooks
+		if cfg.SessionSetup != nil {
+			hooks, err = cfg.SessionSetup(ctx, r, spec)
+			if err != nil {
+				logger.Warn("setting up session hooks", "err", err)
+				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, sanitizeCloseReason(err.Error(), "Invalid session config"))
+				return
+			}
+			if hooks.Close != nil {
+				defer hooks.Close()
+			}
+			if hooks.Registry != nil {
+				spec.ServerDeclarations = mergeFunctionDeclarations(spec.ServerDeclarations, hooks.Registry.Declarations())
+			}
+		}
+
 		liveCfg, err := BuildConnectConfig(spec)
 		if err != nil {
 			logger.Warn("invalid session config", "err", err)
@@ -297,9 +395,6 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 			})
 		}
 
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-
 		upstream, err := cfg.Connector.Connect(ctx, spec.Model, spec.Location, liveCfg)
 		if err != nil {
 			logger.Error("connecting to Gemini Live", "err", err)
@@ -308,20 +403,27 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 			return
 		}
 
-		toolRunner := buildDynamicToolRunner(cfg, r, spec)
+		toolRunner := buildDynamicToolRunner(cfg, hooks, r, spec)
 		bCfg := populateBridgeConfig(cfg.Bridge, spec, !cfg.DisableSessionInfo, toolRunner, logger)
 		bCfg.AllowClientSystemInstructionUpdate = cfg.ClientOverridePolicy.AllowSystemInstruction
 		bCfg.AllowClientToolUpdate = cfg.AllowPageTools && (spec.EnableToolCalling == nil || *spec.EnableToolCalling)
 		bCfg.PageToolPolicy = cfg.PageToolPolicy
-		if cfg.AlertBus != nil && cfg.FormatAlert != nil {
-			alerts, unsub := cfg.AlertBus.Subscribe()
+		if hooks.OnSetupComplete != nil {
+			bCfg.OnSetupComplete = chainBridgeCallbacks(bCfg.OnSetupComplete, hooks.OnSetupComplete)
+		}
+		alertBus, formatAlert := resolveAlertConfig(cfg.AlertBus, cfg.FormatAlert, hooks)
+		if alertBus != nil && formatAlert != nil {
+			alerts, unsub := alertBus.Subscribe()
 			defer unsub()
 			bCfg.Alerts = alerts
-			bCfg.FormatAlert = cfg.FormatAlert
+			bCfg.FormatAlert = formatAlert
 		}
 
 		bridge := NewBridge(ctx, ws, upstream, bCfg)
 		defer bridge.Shutdown(0, "")
+		if hooks.OnBridge != nil {
+			hooks.OnBridge(bridge)
+		}
 		bridge.Run()
 	})
 }
@@ -357,29 +459,37 @@ func sanitizeCloseReason(raw, fallback string) string {
 	return truncateUTF8Bytes(cleaned, maxCloseReasonBytes)
 }
 
-func buildFixedToolRunner(cfg FixedHandlerConfig, r *http.Request, spec SessionSpec) *ToolRunner {
+func buildFixedToolRunner(cfg FixedHandlerConfig, hooks SessionHooks, r *http.Request, spec SessionSpec) *ToolRunner {
+	if hooks.Tools != nil {
+		return hooks.Tools
+	}
 	if cfg.NewTools != nil {
 		return cfg.NewTools(r, spec)
 	}
-	if cfg.Registry != nil {
+	reg := mergeFuncRegistries(cfg.Registry, hooks.Registry)
+	if reg != nil {
 		return NewToolRunner(ToolRunnerConfig{
-			Registry:       cfg.Registry,
-			Timeout:        cfg.ToolTimeout,
+			Registry:       reg,
+			Timeout:        resolveToolTimeout(cfg.ToolTimeout, hooks.ToolTimeout),
 			OmitScheduling: IsDeepThinking(spec),
 		})
 	}
 	return nil
 }
 
-func buildDynamicToolRunner(cfg DynamicHandlerConfig, r *http.Request, spec SessionSpec) *ToolRunner {
+func buildDynamicToolRunner(cfg DynamicHandlerConfig, hooks SessionHooks, r *http.Request, spec SessionSpec) *ToolRunner {
+	if hooks.Tools != nil {
+		return hooks.Tools
+	}
 	if cfg.NewTools != nil {
 		return cfg.NewTools(r, spec)
 	}
-	if cfg.Registry != nil || cfg.AllowPageTools {
+	reg := mergeFuncRegistries(cfg.Registry, hooks.Registry)
+	if reg != nil || cfg.AllowPageTools {
 		return NewToolRunner(ToolRunnerConfig{
-			Registry:             cfg.Registry,
+			Registry:             reg,
 			AllowPageRelay:       cfg.AllowPageTools,
-			Timeout:              cfg.ToolTimeout,
+			Timeout:              resolveToolTimeout(cfg.ToolTimeout, hooks.ToolTimeout),
 			SeeVisualResults:     cfg.SeeVisualResults,
 			VisualResultDelivery: cfg.VisualResultDelivery,
 			EmitTiming:           cfg.EmitToolTiming,
@@ -387,6 +497,42 @@ func buildDynamicToolRunner(cfg DynamicHandlerConfig, r *http.Request, spec Sess
 		})
 	}
 	return nil
+}
+
+func resolveToolTimeout(base, override time.Duration) time.Duration {
+	if override > 0 {
+		return override
+	}
+	return base
+}
+
+func resolveAlertConfig(
+	baseBus *AlertBus,
+	baseFormat func(Alert) (string, any),
+	hooks SessionHooks,
+) (*AlertBus, func(Alert) (string, any)) {
+	bus := baseBus
+	format := baseFormat
+	if hooks.AlertBus != nil {
+		bus = hooks.AlertBus
+	}
+	if hooks.FormatAlert != nil {
+		format = hooks.FormatAlert
+	}
+	return bus, format
+}
+
+func chainBridgeCallbacks(first, second func(*Bridge)) func(*Bridge) {
+	if first == nil {
+		return second
+	}
+	if second == nil {
+		return first
+	}
+	return func(b *Bridge) {
+		first(b)
+		second(b)
+	}
 }
 
 func resolvedVoiceName(cfg *genai.LiveConnectConfig) string {

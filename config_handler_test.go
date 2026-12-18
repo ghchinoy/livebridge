@@ -1768,3 +1768,284 @@ func TestNewDynamicHandler_BoundsOversizedPageTools(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionSetup_FixedAndDynamicHandlers(t *testing.T) {
+	handlerModes := []string{"fixed", "dynamic"}
+
+	for _, mode := range handlerModes {
+		t.Run(mode+"/pre_connect_declarations_merged_registry_callbacks_and_teardown", func(t *testing.T) {
+			fake := newFakeLiveSession()
+			fc := &fakeConnector{session: fake}
+
+			baseReg := NewFuncRegistry()
+			baseReg.Register(&genai.FunctionDeclaration{Name: "handler_tool"}, func(_ context.Context, _ map[string]any) (map[string]any, error) {
+				return map[string]any{"source": "handler"}, nil
+			})
+			baseReg.Register(&genai.FunctionDeclaration{Name: "override_tool"}, func(_ context.Context, _ map[string]any) (map[string]any, error) {
+				return map[string]any{"source": "handler"}, nil
+			})
+
+			var (
+				mu         sync.Mutex
+				order      []string
+				closeCh    = make(chan struct{})
+				sessionBus = NewAlertBus(4)
+			)
+			record := func(step string) {
+				mu.Lock()
+				order = append(order, step)
+				mu.Unlock()
+			}
+
+			setupFn := func(_ context.Context, _ *http.Request, _ SessionSpec) (SessionHooks, error) {
+				perSessionReg := NewFuncRegistry()
+				perSessionReg.Register(&genai.FunctionDeclaration{Name: "session_tool"}, func(_ context.Context, _ map[string]any) (map[string]any, error) {
+					return map[string]any{"source": "session"}, nil
+				})
+				perSessionReg.Register(&genai.FunctionDeclaration{Name: "override_tool"}, func(_ context.Context, _ map[string]any) (map[string]any, error) {
+					return map[string]any{"source": "session"}, nil
+				})
+				return SessionHooks{
+					Registry:    perSessionReg,
+					ToolTimeout: 5 * time.Second,
+					AlertBus:    sessionBus,
+					FormatAlert: func(a Alert) (string, any) {
+						return "Alert: " + a.Title, map[string]any{"type": "session_alert", "id": a.ID}
+					},
+					OnBridge: func(*Bridge) {
+						record("on_bridge")
+					},
+					OnSetupComplete: func(*Bridge) {
+						record("hook_setup_complete")
+					},
+					Close: func() {
+						record("close")
+						close(closeCh)
+					},
+				}, nil
+			}
+
+			var h http.Handler
+			if mode == "fixed" {
+				h = NewFixedHandler(FixedHandlerConfig{
+					Connector:    fc,
+					Spec:         SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+					Registry:     baseReg,
+					SessionSetup: setupFn,
+					Bridge: BridgeConfig{
+						OnSetupComplete: func(*Bridge) {
+							record("base_setup_complete")
+						},
+					},
+				})
+			} else {
+				h = NewDynamicHandler(DynamicHandlerConfig{
+					Connector:    fc,
+					Defaults:     SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+					Registry:     baseReg,
+					SessionSetup: setupFn,
+					Bridge: BridgeConfig{
+						OnSetupComplete: func(*Bridge) {
+							record("base_setup_complete")
+						},
+					},
+				})
+			}
+
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("websocket.Dial() failed: %v", err)
+			}
+			if mode == "dynamic" {
+				if err := conn.WriteJSON(map[string]any{}); err != nil {
+					t.Fatalf("WriteJSON(setup) failed: %v", err)
+				}
+			}
+
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var info map[string]any
+			if err := conn.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+				t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+			}
+
+			// Verify merged server declarations were attached before Connector.Connect.
+			fc.mu.Lock()
+			gotCfg := fc.lastCfg
+			fc.mu.Unlock()
+			var declNames []string
+			if gotCfg != nil {
+				for _, tool := range gotCfg.Tools {
+					for _, fd := range tool.FunctionDeclarations {
+						declNames = append(declNames, fd.Name)
+					}
+				}
+			}
+			for _, want := range []string{"handler_tool", "override_tool", "session_tool"} {
+				if !slices.Contains(declNames, want) {
+					t.Errorf("Connect config declarations = %v, want %q present", declNames, want)
+				}
+			}
+
+			// Trigger SetupComplete and publish an isolated alert.
+			fake.recvCh <- &genai.LiveServerMessage{SetupComplete: &genai.LiveServerSetupComplete{}}
+			sessionBus.Publish(Alert{ID: "sa-1", Title: "Isolated"})
+
+			var alertFrame map[string]any
+			if err := conn.ReadJSON(&alertFrame); err != nil || alertFrame["type"] != "session_alert" || alertFrame["id"] != "sa-1" {
+				t.Fatalf("alert frame = %+v (err=%v), want session_alert id=sa-1", alertFrame, err)
+			}
+
+			// Execute handler_tool, session_tool, and override_tool.
+			fake.recvCh <- &genai.LiveServerMessage{
+				ToolCall: &genai.LiveServerToolCall{
+					FunctionCalls: []*genai.FunctionCall{
+						{ID: "c1", Name: "handler_tool"},
+						{ID: "c2", Name: "session_tool"},
+						{ID: "c3", Name: "override_tool"},
+					},
+				},
+			}
+			gotSources := make(map[string]any)
+			for range 3 {
+				var toolFrame map[string]any
+				if err := conn.ReadJSON(&toolFrame); err != nil {
+					t.Fatalf("ReadJSON(tool_call) failed: %v", err)
+				}
+				name, _ := toolFrame["name"].(string)
+				res, _ := toolFrame["result"].(map[string]any)
+				gotSources[name] = res["source"]
+			}
+			if gotSources["handler_tool"] != "handler" || gotSources["session_tool"] != "session" || gotSources["override_tool"] != "session" {
+				t.Errorf("merged tool results = %+v, want handler/session/session", gotSources)
+			}
+
+			_ = conn.Close()
+
+			select {
+			case <-closeCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for SessionHooks.Close after WS close")
+			}
+
+			mu.Lock()
+			gotOrder := slices.Clone(order)
+			mu.Unlock()
+			wantOrder := []string{"on_bridge", "base_setup_complete", "hook_setup_complete", "close"}
+			if diff := cmp.Diff(wantOrder, gotOrder); diff != "" {
+				t.Errorf("callback order diff (-want +got):\n%s", diff)
+			}
+		})
+
+		t.Run(mode+"/close_runs_on_build_connect_config_error", func(t *testing.T) {
+			fc := &fakeConnector{session: newFakeLiveSession()}
+			closeCh := make(chan struct{})
+			setupFn := func(_ context.Context, _ *http.Request, _ SessionSpec) (SessionHooks, error) {
+				return SessionHooks{Close: func() { close(closeCh) }}, nil
+			}
+			badSpec := SessionSpec{Mode: ModeAvatar, AvatarType: "custom", AvatarData: "invalid-avatar"}
+
+			var h http.Handler
+			if mode == "fixed" {
+				h = NewFixedHandler(FixedHandlerConfig{Connector: fc, Spec: badSpec, SessionSetup: setupFn})
+			} else {
+				h = NewDynamicHandler(DynamicHandlerConfig{Connector: fc, Defaults: badSpec, SessionSetup: setupFn})
+			}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("websocket.Dial() failed: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+			if mode == "dynamic" {
+				_ = conn.WriteJSON(map[string]any{})
+			}
+
+			select {
+			case <-closeCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("SessionHooks.Close did not run on BuildConnectConfig error")
+			}
+			if fc.connectHits != 0 {
+				t.Errorf("Connector.Connect hits = %d, want 0", fc.connectHits)
+			}
+		})
+
+		t.Run(mode+"/close_runs_on_connect_error", func(t *testing.T) {
+			fc := &fakeConnector{connectErr: errors.New("upstream dial failed")}
+			closeCh := make(chan struct{})
+			setupFn := func(_ context.Context, _ *http.Request, _ SessionSpec) (SessionHooks, error) {
+				return SessionHooks{Close: func() { close(closeCh) }}, nil
+			}
+			spec := SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation}
+
+			var h http.Handler
+			if mode == "fixed" {
+				h = NewFixedHandler(FixedHandlerConfig{Connector: fc, Spec: spec, SessionSetup: setupFn})
+			} else {
+				h = NewDynamicHandler(DynamicHandlerConfig{Connector: fc, Defaults: spec, SessionSetup: setupFn})
+			}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("websocket.Dial() failed: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+			if mode == "dynamic" {
+				_ = conn.WriteJSON(map[string]any{})
+			}
+
+			select {
+			case <-closeCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("SessionHooks.Close did not run on Connector.Connect error")
+			}
+		})
+
+		t.Run(mode+"/setup_error_closes_1007_without_calling_close", func(t *testing.T) {
+			fc := &fakeConnector{session: newFakeLiveSession()}
+			closeCalled := false
+			setupFn := func(_ context.Context, _ *http.Request, _ SessionSpec) (SessionHooks, error) {
+				return SessionHooks{Close: func() { closeCalled = true }}, errors.New("setup rejected")
+			}
+			spec := SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation}
+
+			var h http.Handler
+			if mode == "fixed" {
+				h = NewFixedHandler(FixedHandlerConfig{Connector: fc, Spec: spec, SessionSetup: setupFn})
+			} else {
+				h = NewDynamicHandler(DynamicHandlerConfig{Connector: fc, Defaults: spec, SessionSetup: setupFn})
+			}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("websocket.Dial() failed: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+			if mode == "dynamic" {
+				_ = conn.WriteJSON(map[string]any{})
+			}
+
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_, _, closeErr := conn.ReadMessage()
+			var ce *websocket.CloseError
+			if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseInvalidFramePayloadData {
+				t.Errorf("closeErr = %v, want CloseInvalidFramePayloadData (1007)", closeErr)
+			}
+			if closeCalled {
+				t.Error("SessionHooks.Close was called despite SessionSetup returning an error")
+			}
+			if fc.connectHits != 0 {
+				t.Errorf("Connector.Connect hits = %d, want 0", fc.connectHits)
+			}
+		})
+	}
+}

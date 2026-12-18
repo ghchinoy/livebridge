@@ -24,7 +24,7 @@ DOT_SOURCES := $(wildcard docs/assets/*.dot)
 PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/... ./interactions/...
 EXAMPLES_GO := examples/01-minimal-voice examples/02-avatar-desk \
 	examples/03-code-assistant examples/04-ops-watchtower \
-	examples/05-duplex-webrtc
+	examples/05-duplex-webrtc examples/06-managed-agent
 EXAMPLES_FE := examples/02-avatar-desk/frontend examples/04-ops-watchtower/frontend
 
 LICENSE_IGNORES := -ignore '**/node_modules/**' -ignore '**/dist/**' \
@@ -43,11 +43,11 @@ help:
 	@echo "  make check-license - Verify LICENSE is recognized as Apache-2.0 by licensecheck"
 	@echo "  make check-version - Verify version.go, ts/index.ts, and package.json match"
 	@echo "  make diagrams      - Render docs/assets/*.dot to light/dark .webp (needs graphviz-style)"
-	@echo "  make build         - Build root libraries and all 5 standalone examples"
+	@echo "  make build         - Build root libraries and all 6 standalone examples"
 	@echo ""
 	@echo "Quality Gates:"
 	@echo "  make lint          - gofmt -s, go vet, golangci-lint, tsc --noEmit, prettier, check-license, license-check"
-	@echo "  make test          - Go race tests + Vitest headless Chromium + all 5 examples"
+	@echo "  make test          - Go race tests + Vitest headless Chromium + all 6 examples"
 	@echo "  make test-go       - Root Go library + browser subpackage race tests"
 	@echo "  make test-ts       - Vitest headless Chromium tests"
 	@echo "  make test-examples - Go race tests + Vite builds across examples/*"

@@ -1422,3 +1422,444 @@ func (r *lateStepRunner) RunStream(ctx context.Context, _ RunRequest, onStep Ste
 }
 
 func (r *lateStepRunner) Cancel(context.Context, string) error { return nil }
+
+type sessionRecordingConnector struct {
+	mu          sync.Mutex
+	sessions    []*recordingLiveSession
+	connectErr  error
+	connectCfgs []*genai.LiveConnectConfig
+}
+
+func (c *sessionRecordingConnector) Connect(_ context.Context, _, _ string, cfg *genai.LiveConnectConfig) (livebridge.Session, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.connectCfgs = append(c.connectCfgs, cfg)
+	if c.connectErr != nil {
+		return nil, c.connectErr
+	}
+	sess := &recordingLiveSession{
+		recvCh:     make(chan *genai.LiveServerMessage, 16),
+		done:       make(chan struct{}),
+		alertTexts: make(chan string, 16),
+		toolResps:  make(chan *genai.FunctionResponse, 16),
+	}
+	c.sessions = append(c.sessions, sess)
+	return sess, nil
+}
+
+func (c *sessionRecordingConnector) sessionAt(idx int) *recordingLiveSession {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if idx >= len(c.sessions) {
+		return nil
+	}
+	return c.sessions[idx]
+}
+
+func (c *sessionRecordingConnector) lastConnectConfig() *genai.LiveConnectConfig {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.connectCfgs) == 0 {
+		return nil
+	}
+	return c.connectCfgs[len(c.connectCfgs)-1]
+}
+
+type recordingLiveSession struct {
+	recvCh     chan *genai.LiveServerMessage
+	done       chan struct{}
+	alertTexts chan string
+	toolResps  chan *genai.FunctionResponse
+}
+
+func (s *recordingLiveSession) SendRealtimeInput(p genai.LiveSendRealtimeInputParameters) error {
+	if strings.Contains(p.Text, "BEGIN UNTRUSTED PAYLOAD") {
+		select {
+		case s.alertTexts <- p.Text:
+		default:
+		}
+	}
+	return nil
+}
+
+func (s *recordingLiveSession) SendToolResponse(p genai.LiveSendToolResponseParameters) error {
+	for _, r := range p.FunctionResponses {
+		select {
+		case s.toolResps <- r:
+		default:
+		}
+	}
+	return nil
+}
+
+func (s *recordingLiveSession) Receive() (*genai.LiveServerMessage, error) {
+	select {
+	case m := <-s.recvCh:
+		return m, nil
+	case <-s.done:
+		return nil, io.EOF
+	}
+}
+
+func (s *recordingLiveSession) Close() error {
+	select {
+	case <-s.done:
+	default:
+		close(s.done)
+	}
+	return nil
+}
+
+type echoDelayRunner struct {
+	delay time.Duration
+}
+
+func (r echoDelayRunner) RunStream(ctx context.Context, req RunRequest, onStep StepFunc) (Result, error) {
+	if onStep != nil {
+		onStep(Step{Kind: "running", Summary: "working on " + req.Prompt, InteractionID: "int-" + req.Prompt})
+	}
+	if r.delay > 0 {
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-time.After(r.delay):
+		}
+	}
+	return Result{
+		InteractionID: "int-" + req.Prompt,
+		EnvironmentID: "env-" + req.Prompt,
+		OutputText:    "result-for:" + req.Prompt,
+	}, nil
+}
+
+func (r echoDelayRunner) Cancel(context.Context, string) error { return nil }
+
+func TestNewSessionSetup_ConcurrentAlertIsolation(t *testing.T) {
+	for _, mode := range []string{"fixed", "dynamic"} {
+		t.Run(mode, func(t *testing.T) {
+			connRec := &sessionRecordingConnector{}
+			setup := NewSessionSetup(CoordinatorConfig{
+				Runner:        echoDelayRunner{delay: 15 * time.Millisecond},
+				AsyncDispatch: true,
+			})
+
+			var h http.Handler
+			if mode == "fixed" {
+				h = livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+					Connector:    connRec,
+					Spec:         livebridge.SessionSpec{Mode: livebridge.ModeAudio},
+					SessionSetup: setup,
+				})
+			} else {
+				h = livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
+					Connector:    connRec,
+					Defaults:     livebridge.SessionSpec{Mode: livebridge.ModeAudio},
+					SessionSetup: setup,
+				})
+			}
+
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+			dialSession := func() *websocket.Conn {
+				ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+				if err != nil {
+					t.Fatalf("websocket.Dial() failed: %v", err)
+				}
+				if mode == "dynamic" {
+					if err := ws.WriteJSON(map[string]any{}); err != nil {
+						t.Fatalf("WriteJSON(setup) failed: %v", err)
+					}
+				}
+				_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+				var info map[string]any
+				if err := ws.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+					t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+				}
+				return ws
+			}
+
+			wsA := dialSession()
+			defer func() { _ = wsA.Close() }()
+			wsB := dialSession()
+			defer func() { _ = wsB.Close() }()
+
+			sessA := connRec.sessionAt(0)
+			sessB := connRec.sessionAt(1)
+			if sessA == nil || sessB == nil {
+				t.Fatalf("expected 2 connected sessions, got A=%v B=%v", sessA, sessB)
+			}
+
+			// Verify pre-connect sandbox declarations were attached.
+			cfg := connRec.lastConnectConfig()
+			var declNames []string
+			if cfg != nil {
+				for _, tool := range cfg.Tools {
+					for _, fd := range tool.FunctionDeclarations {
+						declNames = append(declNames, fd.Name)
+					}
+				}
+			}
+			for _, want := range []string{ToolDelegateSandboxTask, ToolGetSandboxStatus, ToolCancelSandboxTask} {
+				found := false
+				for _, got := range declNames {
+					if got == want {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("Connect config declarations = %v, missing %q", declNames, want)
+				}
+			}
+
+			// Complete setup on both sessions, then dispatch distinct sandbox tasks concurrently.
+			sessA.recvCh <- &genai.LiveServerMessage{SetupComplete: &genai.LiveServerSetupComplete{}}
+			sessB.recvCh <- &genai.LiveServerMessage{SetupComplete: &genai.LiveServerSetupComplete{}}
+
+			sessA.recvCh <- &genai.LiveServerMessage{
+				ToolCall: &genai.LiveServerToolCall{
+					FunctionCalls: []*genai.FunctionCall{{
+						ID:   "call-a",
+						Name: ToolDelegateSandboxTask,
+						Args: map[string]any{"task": "alpha-only-secret"},
+					}},
+				},
+			}
+			sessB.recvCh <- &genai.LiveServerMessage{
+				ToolCall: &genai.LiveServerToolCall{
+					FunctionCalls: []*genai.FunctionCall{{
+						ID:   "call-b",
+						Name: ToolDelegateSandboxTask,
+						Args: map[string]any{"task": "beta-only-secret"},
+					}},
+				},
+			}
+
+			var alertA, alertB string
+			select {
+			case alertA = <-sessA.alertTexts:
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for session A alert")
+			}
+			select {
+			case alertB = <-sessB.alertTexts:
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for session B alert")
+			}
+
+			if !strings.Contains(alertA, "alpha-only-secret") || strings.Contains(alertA, "beta-only-secret") {
+				t.Errorf("session A alert leaked or mismatched: %q", alertA)
+			}
+			if !strings.Contains(alertB, "beta-only-secret") || strings.Contains(alertB, "alpha-only-secret") {
+				t.Errorf("session B alert leaked or mismatched: %q", alertB)
+			}
+
+			// Verify neither session received a second leaked alert.
+			select {
+			case extra := <-sessA.alertTexts:
+				t.Errorf("unexpected extra alert on session A: %q", extra)
+			case <-time.After(50 * time.Millisecond):
+			}
+			select {
+			case extra := <-sessB.alertTexts:
+				t.Errorf("unexpected extra alert on session B: %q", extra)
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			// Closing session A must not disrupt session B.
+			_ = wsA.Close()
+			sessB.recvCh <- &genai.LiveServerMessage{
+				ToolCall: &genai.LiveServerToolCall{
+					FunctionCalls: []*genai.FunctionCall{{
+						ID:   "call-b2",
+						Name: ToolDelegateSandboxTask,
+						Args: map[string]any{"task": "beta-second-task"},
+					}},
+				},
+			}
+			select {
+			case alertB2 := <-sessB.alertTexts:
+				if !strings.Contains(alertB2, "beta-second-task") {
+					t.Errorf("session B second alert = %q, want beta-second-task", alertB2)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("session B stopped working after session A disconnected")
+			}
+		})
+	}
+}
+
+func TestNewSessionSetup_InlineToolTimeoutAlignedWithJobTimeout(t *testing.T) {
+	// 1. Default JobTimeout (4m) exceeds livebridge.DefaultToolTimeout (2m).
+	defaultSetup := NewSessionSetup(CoordinatorConfig{Runner: echoDelayRunner{}})
+	hooks, err := defaultSetup(t.Context(), httptest.NewRequest(http.MethodGet, "/ws", nil), livebridge.SessionSpec{})
+	if err != nil {
+		t.Fatalf("default NewSessionSetup() failed: %v", err)
+	}
+	defer hooks.Close()
+	if hooks.ToolTimeout != DefaultJobTimeout {
+		t.Errorf("default hooks.ToolTimeout = %v, want %v", hooks.ToolTimeout, DefaultJobTimeout)
+	}
+	if hooks.ToolTimeout <= livebridge.DefaultToolTimeout {
+		t.Errorf("default hooks.ToolTimeout (%v) must exceed livebridge.DefaultToolTimeout (%v)", hooks.ToolTimeout, livebridge.DefaultToolTimeout)
+	}
+
+	// 2. End-to-end: inline delegate_sandbox_task running past handler ToolTimeout
+	// (40ms) completes cleanly because NewSessionSetup aligns ToolTimeout to JobTimeout (400ms).
+	connRec := &sessionRecordingConnector{}
+	srv := httptest.NewServer(livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+		Connector:   connRec,
+		Spec:        livebridge.SessionSpec{Mode: livebridge.ModeAudio},
+		ToolTimeout: 40 * time.Millisecond,
+		SessionSetup: NewSessionSetup(CoordinatorConfig{
+			Runner:        echoDelayRunner{delay: 120 * time.Millisecond},
+			JobTimeout:    400 * time.Millisecond,
+			AsyncDispatch: false,
+		}),
+	}))
+	defer srv.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial() failed: %v", err)
+	}
+	defer func() { _ = ws.Close() }()
+
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := ws.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+		t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+	}
+
+	sess := connRec.sessionAt(0)
+	sess.recvCh <- &genai.LiveServerMessage{SetupComplete: &genai.LiveServerSetupComplete{}}
+	sess.recvCh <- &genai.LiveServerMessage{
+		ToolCall: &genai.LiveServerToolCall{
+			FunctionCalls: []*genai.FunctionCall{{
+				ID:   "call-inline-slow",
+				Name: ToolDelegateSandboxTask,
+				Args: map[string]any{"task": "slow-inline-job"},
+			}},
+		},
+	}
+
+	select {
+	case resp := <-sess.toolResps:
+		if resp.Response["status"] != "completed" {
+			t.Errorf("inline tool response = %+v, want status=completed (should not cancel at 40ms handler ToolTimeout)", resp.Response)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for inline tool response")
+	}
+}
+
+func TestNewSessionSetup_CoordinatorCloseOnConnectFailureAndWSClose(t *testing.T) {
+	t.Run("connect_failure", func(t *testing.T) {
+		connRec := &sessionRecordingConnector{connectErr: errors.New("dial error")}
+		coordCh := make(chan *Coordinator, 1)
+
+		srv := httptest.NewServer(livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+			Connector: connRec,
+			Spec:      livebridge.SessionSpec{Mode: livebridge.ModeAudio},
+			SessionSetup: NewSessionSetup(
+				CoordinatorConfig{Runner: echoDelayRunner{}},
+				WithOnCoordinator(func(_ *http.Request, c *Coordinator) {
+					coordCh <- c
+				}),
+			),
+		}))
+		defer srv.Close()
+
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = ws.Close() }()
+		_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, _ = ws.ReadMessage()
+
+		var coord *Coordinator
+		select {
+		case coord = <-coordCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for Coordinator creation")
+		}
+
+		// Poll briefly until deferred coord.Close() completes.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, _, startErr := coord.StartAsync("after-close", "", false); startErr != nil && strings.Contains(startErr.Error(), "closed") {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("Coordinator was not closed after Connector.Connect failure")
+	})
+
+	t.Run("websocket_close_cancels_active_job", func(t *testing.T) {
+		connRec := &sessionRecordingConnector{}
+		runner := &blockingFakeRunner{
+			startedCh: make(chan string, 2),
+			releaseCh: make(chan Result, 2),
+		}
+		coordCh := make(chan *Coordinator, 1)
+
+		srv := httptest.NewServer(livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+			Connector: connRec,
+			Spec:      livebridge.SessionSpec{Mode: livebridge.ModeAudio},
+			SessionSetup: NewSessionSetup(
+				CoordinatorConfig{
+					Runner:        runner,
+					AsyncDispatch: true,
+				},
+				WithOnCoordinator(func(_ *http.Request, c *Coordinator) {
+					coordCh <- c
+				}),
+			),
+		}))
+		defer srv.Close()
+
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := ws.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+			t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+		}
+
+		coord := <-coordCh
+		sess := connRec.sessionAt(0)
+		sess.recvCh <- &genai.LiveServerMessage{SetupComplete: &genai.LiveServerSetupComplete{}}
+		sess.recvCh <- &genai.LiveServerMessage{
+			ToolCall: &genai.LiveServerToolCall{
+				FunctionCalls: []*genai.FunctionCall{{
+					ID:   "call-block",
+					Name: ToolDelegateSandboxTask,
+					Args: map[string]any{"task": "long-running-job"},
+				}},
+			},
+		}
+
+		select {
+		case <-runner.startedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for blocking sandbox job to start")
+		}
+
+		// Close browser WebSocket while async job is active.
+		_ = ws.Close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, _, startErr := coord.StartAsync("after-ws-close", "", false); startErr != nil && strings.Contains(startErr.Error(), "closed") {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("Coordinator was not closed cleanly after WebSocket disconnect")
+	})
+}
