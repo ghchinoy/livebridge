@@ -255,7 +255,7 @@ log.Fatal(livebridge.NewHTTPServer(addr, secured).ListenAndServe())
 Keep the `livebridge` voice/avatar server stateless and distroless while delegating code execution, chart generation, and 3rd-party API calls to Gemini Managed Agents:
 
 1. **Write-Only Credentials Egress Proxy (`CredentialsStore`):** Register 3rd-party tokens via `NewGenAICredentialsClientFromEnv` (`CreateBearer`, `CreateEnvVar`, `CreateOAuth2`—all inputs implement `slog.LogValuer` redacting secrets as `[REDACTED]`) and bind `CredentialRef.ID` values with `BuildCredentialEnvironment(CredentialEnvironmentConfig{...})` so zero 3rd-party secrets reside on `livebridge`.
-2. **Per-Session `Coordinator` & Shared `ArtifactStore`:**
+2. **Per-Session `Coordinator` & Shared `ArtifactStore` via `SessionSetup`:**
 
 ```go
 runner, err := managedagent.NewGenAIRunnerFromEnv(ctx)
@@ -263,22 +263,27 @@ if err != nil {
   log.Fatal(err)
 }
 artifacts := managedagent.NewArtifactStore(32)
-alerts := livebridge.NewAlertBus(16)
 
 // Serve validated PNG/JPEG sandbox charts (CSP: default-src 'none'; img-src 'self' + nosniff):
 mux.Handle("GET /api/artifacts/{id}", artifacts.Handler())
 
-// Inside per-session NewTools / Bridge setup:
-coord, err := managedagent.NewCoordinator(r.Context(), managedagent.CoordinatorConfig{
-  Runner:        runner,
-  Alerts:        alerts,
-  ArtifactStore: artifacts,
-  NonBlocking:   true, // Registers delegate_sandbox_task as NON_BLOCKING + FunctionResponse.Parts
-})
-// Register delegate_sandbox_task, get_sandbox_status, cancel_sandbox_task onto FuncRegistry:
-reg := coord.Registry()
-// Pass AlertBus: alerts and FormatAlert: managedagent.FormatAlert on FixedHandlerConfig / DynamicHandlerConfig,
-// call coord.BindBridge(b) in BridgeConfig.OnSetupComplete, and defer coord.Close() on session exit.
+// Wire per-session Coordinator into NewFixedHandler (or NewDynamicHandler) via SessionSetup.
+// NewSessionSetup creates an isolated per-session AlertBus (never share one AlertBus across
+// sessions), registers delegate_sandbox_task / get_sandbox_status / cancel_sandbox_task
+// before BuildConnectConfig, aligns ToolTimeout with CoordinatorConfig.JobTimeout (4m default),
+// calls coord.BindBridge(b), and defers coord.Close() on every exit path:
+mux.Handle("GET /ws/live", livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+  Connector: clients,
+  Spec: livebridge.SessionSpec{
+    Mode:              livebridge.ModeAudio,
+    SystemInstruction: "Use delegate_sandbox_task for code, analysis, and charts.",
+  },
+  SessionSetup: managedagent.NewSessionSetup(managedagent.CoordinatorConfig{
+    Runner:        runner,
+    ArtifactStore: artifacts,
+    NonBlocking:   true, // Registers delegate_sandbox_task as NON_BLOCKING + FunctionResponse.Parts
+  }),
+}))
 ```
 
 ---

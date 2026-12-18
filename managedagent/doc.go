@@ -23,11 +23,14 @@
 //     sandbox state via EnvironmentID and PreviousInteractionID, and auto-discover
 //     newly generated PNG/JPEG charts with path-traversal validation, size caps
 //     ([DefaultMaxArtifactBytes]), and image header verification.
-//   - [Coordinator] registers sandbox tools onto a [github.com/ghchinoy/livebridge.FuncRegistry]
-//     (supporting v0.3.0+ NON_BLOCKING execution and inline FunctionResponse.Parts
-//     visual grounding), publishes prompt-injection-hardened progress and
-//     completion summaries to [github.com/ghchinoy/livebridge.AlertBus] via
-//     [github.com/ghchinoy/livebridge.FormatUntrustedAlert], and serves bounded
+//   - [Coordinator] and [NewSessionSetup] wire sandbox tools onto a per-session
+//     [github.com/ghchinoy/livebridge.FuncRegistry] via
+//     [github.com/ghchinoy/livebridge.FixedHandlerConfig.SessionSetup] or
+//     [github.com/ghchinoy/livebridge.DynamicHandlerConfig.SessionSetup]
+//     (supporting v0.3.0+ NON_BLOCKING execution, inline FunctionResponse.Parts
+//     visual grounding, isolated per-session [github.com/ghchinoy/livebridge.AlertBus]
+//     summaries via [github.com/ghchinoy/livebridge.FormatUntrustedAlert],
+//     aligned tool timeouts, and automatic deferred teardown), and serve bounded
 //     in-memory artifacts over HTTP via [ArtifactStore].
 //   - [CredentialsStore] and [GenAICredentialsClient] manage write-only
 //     v1beta/credentials references on the Managed Agents egress proxy so zero

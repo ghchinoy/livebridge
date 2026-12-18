@@ -7,4 +7,5 @@ use (
 	./examples/03-code-assistant
 	./examples/04-ops-watchtower
 	./examples/05-duplex-webrtc
+	./examples/06-managed-agent
 )

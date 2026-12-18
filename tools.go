@@ -357,6 +357,77 @@ func (r *FuncRegistry) ExecuteWithMeta(ctx context.Context, name string, args ma
 	return res, meta
 }
 
+func mergeFuncRegistries(base, overlay *FuncRegistry) *FuncRegistry {
+	if base == nil {
+		return overlay
+	}
+	if overlay == nil {
+		return base
+	}
+	merged := NewFuncRegistry()
+	copyRegistryEntries(merged, base)
+	copyRegistryEntries(merged, overlay)
+	return merged
+}
+
+func copyRegistryEntries(dst, src *FuncRegistry) {
+	if dst == nil || src == nil {
+		return
+	}
+	src.mu.RLock()
+	order := make([]string, len(src.order))
+	copy(order, src.order)
+	entries := make(map[string]registeredFunc, len(src.funcs))
+	for k, v := range src.funcs {
+		declCopy := *v.decl
+		v.decl = &declCopy
+		entries[k] = v
+	}
+	src.mu.RUnlock()
+
+	dst.mu.Lock()
+	defer dst.mu.Unlock()
+	for _, name := range order {
+		if _, exists := dst.funcs[name]; !exists {
+			dst.order = append(dst.order, name)
+		}
+		dst.funcs[name] = entries[name]
+	}
+}
+
+func mergeFunctionDeclarations(base, overlay []*genai.FunctionDeclaration) []*genai.FunctionDeclaration {
+	if len(overlay) == 0 {
+		return base
+	}
+	if len(base) == 0 {
+		out := make([]*genai.FunctionDeclaration, len(overlay))
+		copy(out, overlay)
+		return out
+	}
+	out := make([]*genai.FunctionDeclaration, len(base))
+	index := make(map[string]int, len(base))
+	for i, d := range base {
+		out[i] = d
+		if d != nil && d.Name != "" {
+			index[d.Name] = i
+		}
+	}
+	for _, d := range overlay {
+		if d == nil {
+			continue
+		}
+		if d.Name != "" {
+			if idx, exists := index[d.Name]; exists {
+				out[idx] = d
+				continue
+			}
+			index[d.Name] = len(out)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
 // ToolRunnerConfig configures asynchronous server-side and page-relayed tool
 // execution for a Live session.
 type ToolRunnerConfig struct {
