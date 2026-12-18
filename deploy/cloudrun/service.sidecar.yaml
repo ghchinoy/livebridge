@@ -19,6 +19,8 @@
 # Substitute PROJECT_ID, PROJECT_NUMBER, REGION, BACKEND_SERVICE_ID,
 # VPC_CONNECTOR, and ENVIRONMENT_ID before applying with:
 #   gcloud run services replace deploy/cloudrun/service.sidecar.yaml --region=REGION
+#
+# Build and push the sidecar image referenced below using deploy/cloudrun/Dockerfile.sidecar.
 
 apiVersion: serving.knative.dev/v1
 kind: Service
@@ -64,14 +66,15 @@ spec:
               value: PROJECT_ID
             - name: GOOGLE_CLOUD_LOCATION
               value: REGION
+            # Route livebridge.NewClientPoolFromEnv to Gemini Developer API (v1beta)
+            # using GEMINI_API_KEY below, matching managedagent.NewGenAIRunnerFromEnv.
+            # Remove or set to "true" if routing Live sessions to Vertex AI ADC instead.
+            - name: GOOGLE_GENAI_USE_VERTEXAI
+              value: "false"
             - name: IAP_AUDIENCE
               value: /projects/PROJECT_NUMBER/global/backendServices/BACKEND_SERVICE_ID
             - name: ALLOWED_ORIGINS
               value: https://voice.example.com
-            - name: MANAGED_AGENT_ENVIRONMENT_ID
-              value: ENVIRONMENT_ID
-            - name: MANAGED_AGENT_ENVIRONMENT_MODE
-              value: self_hosted
             # Secrets are injected exclusively from Google Cloud Secret Manager.
             - name: GEMINI_API_KEY
               valueFrom:
@@ -95,15 +98,18 @@ spec:
             limits:
               cpu: "1"
               memory: 512Mi
+          # Probe TCP port 8080 so any livebridge server starts cleanly without
+          # requiring a custom /healthz route. Apps that expose /healthz may
+          # switch this probe to httpGet.
           startupProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: 8080
             initialDelaySeconds: 1
             periodSeconds: 5
             failureThreshold: 6
 
         - name: managed-agent-env
+          # Build and push this image with deploy/cloudrun/Dockerfile.sidecar.
           image: REGION-docker.pkg.dev/PROJECT_ID/livebridge/gemini-api-cli:latest
           args:
             - environments

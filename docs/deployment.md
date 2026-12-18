@@ -36,9 +36,9 @@ Production deployment patterns, zero-trust authentication middleware, and VPC-sc
 
 [`deploy/cloudrun/Dockerfile`](../deploy/cloudrun/Dockerfile) provides a reusable two-stage build:
 
-1. **Builder (`golang:1.26`):** Compiles a static binary (`CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w"`) configured via `ARG APP_DIR=.` and `ARG APP_PKG=.`.
+1. **Builder (`golang:1.26`):** Compiles a static binary (`CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w"`) configured via `ARG APP_DIR=examples/01-minimal-voice` and `ARG APP_PKG=.`, with a pre-build `go list` guard that fails fast if the target package is not `package main`.
 2. **Runtime (`gcr.io/distroless/static-debian12:nonroot`):** Runs as `USER nonroot:nonroot` (`65532:65532`), includes Mozilla CA certificates for TLS connections to `*.googleapis.com` and Metadata Server ADC, and exposes port `8080`.
-3. **Optional Frontend Stage:** Zero-Node apps embedding [`github.com/ghchinoy/livebridge/browser`](../browser/) need no Node toolchain. Apps with a Vite/Lit/React `frontend/` can uncomment the `node:22-slim` stage in [`Dockerfile`](../deploy/cloudrun/Dockerfile) and embed or copy `frontend/dist`.
+3. **Optional Frontend Stage:** Zero-Node apps embedding [`github.com/ghchinoy/livebridge/browser`](../browser/) need no Node toolchain. Apps with a Vite/Lit/React `frontend/` (both standalone apps with a local `package-lock.json` and monorepo workspace examples like `examples/02-avatar-desk/frontend`) can uncomment the `node:22-slim` stage in [`Dockerfile`](../deploy/cloudrun/Dockerfile) and embed or copy `frontend/dist`.
 
 Always create your Go `*http.Server` with `livebridge.NewHTTPServer(addr, handler)` rather than setting `ReadTimeout` or `WriteTimeout`: standard HTTP read/write deadlines sever 10-minute WebSocket streams, while `NewHTTPServer` applies slowloris `ReadHeaderTimeout: 10s`, `IdleTimeout: 120s`, and `MaxHeaderBytes: 64 KiB` without truncating upgraded WebSockets.
 
@@ -52,7 +52,9 @@ Always create your Go `*http.Server` with `livebridge.NewHTTPServer(addr, handle
 # Preview every gcloud command safely with --dry-run
 GOOGLE_CLOUD_PROJECT=my-gcp-project \
   ALLOWED_ORIGINS="https://voice.example.com" \
-  ./deploy/cloudrun/deploy.sh --dry-run
+  ./deploy/cloudrun/deploy.sh \
+    --source examples/01-minimal-voice \
+    --dry-run
 ```
 
 Key Cloud Run invariants enforced by `deploy.sh`:
@@ -60,7 +62,8 @@ Key Cloud Run invariants enforced by `deploy.sh`:
 1. **900-second request timeout (`--timeout=900`):** `livebridge` enforces a proactive `DefaultSessionCap` of `9m55s` (+ `DefaultSessionCapGrace` `2s`) before Gemini Live's 10-minute connection limit. Cloud Run defaults to `300s`, which would drop sessions mid-conversation; `--timeout=900` leaves comfortable headroom.
 2. **Session affinity (`--session-affinity`):** Keeps browser HTTP requests (`POST /api/ticket`, `/api/artifacts/...`) and WebSocket upgrades pinned to the same Cloud Run instance.
 3. **Least-privilege IAM:** Creates a dedicated runtime service account (`livebridge-sa@<project>.iam.gserviceaccount.com`) granted only `roles/aiplatform.user` and per-secret `roles/secretmanager.secretAccessor` bindings (never `roles/editor` or project-wide secret access).
-4. **Comma-safe env vars & Secret Manager injection:** Uses `--set-env-vars="^@^..."` so comma-separated `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` values are preserved, and mounts `GEMINI_API_KEY`, `WEBMCP_OT_TOKEN`, and `TICKET_HMAC_SECRET` via `--set-secrets` so raw secrets never appear in deployment specs or logs.
+4. **Comma-safe env vars, backend routing & Secret Manager injection:** Uses `--set-env-vars="^@^..."` so comma-separated `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` values are preserved, mounts `GEMINI_API_KEY`, `WEBMCP_OT_TOKEN`, and `TICKET_HMAC_SECRET` via `--set-secrets`, and automatically sets `GOOGLE_GENAI_USE_VERTEXAI=false` when `--gemini-api-key-secret` is provided without `--backend vertex` so `livebridge.NewClientPoolFromEnv` routes Live sessions to Gemini Developer API.
+5. **Fail-fast source validation:** When `--image` is omitted, `deploy.sh` rejects `--source` directories that lack both a `Dockerfile` and a `package main` Go file.
 
 See [`deploy/cloudrun/README.md`](../deploy/cloudrun/README.md) for full flag documentation.
 
@@ -205,9 +208,10 @@ When browser clients register page tools via `@ghchinoy/livebridge`'s `WebmcpToo
 Pairing `livebridge` with [`github.com/ghchinoy/livebridge/managedagent`](../managedagent/doc.go) keeps shell execution and third-party API secrets completely off the public voice/avatar server:
 
 1. **Write-Only Egress Credentials (`CredentialsStore`):** Register GitHub PATs, bearer tokens, or OAuth2 refresh tokens via `GenAICredentialsClient` (`CreateBearer`, `CreateEnvVar`, `CreateOAuth2`) and wire them into sandbox environments with `managedagent.BuildCredentialEnvironment(managedagent.CredentialEnvironmentConfig{...})`. `BearerCredentialInput`, `EnvCredentialInput`, and `OAuth2CredentialInput` implement `slog.LogValuer`, `String()`, and `GoString()` to redact secret material automatically.
-2. **Self-Hosted Environment Sidecar (`deploy/cloudrun/service.sidecar.yaml`):** When Managed Agents need access to private VPC databases, internal gRPC services, or on-premises MCP servers, run `gemini-api environments connect --environment $(MANAGED_AGENT_ENVIRONMENT_ID) --mode self_hosted` as a Cloud Run sidecar container alongside `livebridge`:
+2. **Self-Hosted Environment Sidecar (`deploy/cloudrun/service.sidecar.yaml`):** When Managed Agents need access to private VPC databases, internal gRPC services, or on-premises MCP servers, build the `gemini-api-cli` sidecar image with [`deploy/cloudrun/Dockerfile.sidecar`](../deploy/cloudrun/Dockerfile.sidecar) and run `gemini-api environments connect --environment $(MANAGED_AGENT_ENVIRONMENT_ID) --mode self_hosted` as a Cloud Run sidecar container alongside `livebridge`:
    - `run.googleapis.com/container-dependencies` ensures `managed-agent-env` starts before the `livebridge` ingress container.
    - `run.googleapis.com/vpc-access-connector` + `private-ranges-only` egress keeps private traffic inside your VPC while allowing the sidecar to maintain its outbound session to the Managed Agents control plane.
+   - The `livebridge` container sets `GOOGLE_GENAI_USE_VERTEXAI=false` alongside `GEMINI_API_KEY` (so `livebridge.NewClientPoolFromEnv` and `managedagent.NewGenAIRunnerFromEnv` consistently use Gemini Developer API) and uses a `tcpSocket` startup probe on port `8080`.
    - All secrets (`GEMINI_API_KEY`, `TICKET_HMAC_SECRET`, `WEBMCP_OT_TOKEN`) are mounted via Secret Manager `secretKeyRef` entries with zero hardcoded credentials.
    - `managedagent.Coordinator` streams progress via `livebridge.AlertBus` (sanitized through `livebridge.FormatUntrustedAlert`) and exposes generated visual charts over `ArtifactStore.Handler()` with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; img-src 'self'`.
 
