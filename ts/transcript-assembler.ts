@@ -39,6 +39,24 @@ export interface StreamDeltaOptions {
   role?: 'user' | 'assistant';
 }
 
+const TRAILING_WORD_HYPHEN_RE = /[\p{L}\p{N}]-$/u;
+const LEADING_SPACE_WORD_RE = /^[ \t]+[\p{L}\p{N}]/u;
+
+/**
+ * Joins a streaming transcript delta onto previously accumulated text,
+ * collapsing upstream hyphen+space splits across chunk boundaries (for
+ * example, `"forty-"` + `" four"` -> `"forty-four"`) while preserving
+ * standalone spaced dashes such as `"alpha - beta"`.
+ */
+export function joinTranscriptDelta(prev: string, delta: string): string {
+  if (!prev) return delta;
+  if (!delta) return prev;
+  if (TRAILING_WORD_HYPHEN_RE.test(prev) && LEADING_SPACE_WORD_RE.test(delta)) {
+    return prev + delta.replace(/^[ \t]+/, '');
+  }
+  return prev + delta;
+}
+
 /**
  * Parses a server `tool_call` or `tool_execution` JSON message into a
  * structured `TranscriptItem`.
@@ -170,7 +188,7 @@ export class TranscriptAssembler {
       } else {
         const updated: TranscriptItem = {
           type: current.type,
-          text: current.text + text,
+          text: joinTranscriptDelta(current.text, text),
           isPartial: true,
           streamId,
         };

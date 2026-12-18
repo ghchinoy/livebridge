@@ -896,4 +896,85 @@ describe('LiveWebRTCTransport teardown', () => {
     expect(duplex.t.sendContextUpdate({ systemInstruction: 'x' })).toBe(false);
     duplex.t.disconnect();
   });
+
+  it('warns when a custom getUserMedia stream disables echoCancellation', async () => {
+    const fakeStream = (settings: MediaTrackSettings): MediaStream => {
+      const ctx = new AudioContext();
+      const dest = ctx.createMediaStreamDestination();
+      const track = dest.stream.getAudioTracks()[0];
+      vi.spyOn(track, 'getSettings').mockReturnValue(settings);
+      return dest.stream;
+    };
+
+    const disabled = makeHarness(PROXIED, {
+      getUserMedia: vi.fn(async () => fakeStream({ echoCancellation: false })),
+    });
+    await connect(disabled);
+    expect(
+      disabled.warnings.some((w) => w.includes('echoCancellation disabled')),
+    ).toBe(true);
+    disabled.t.disconnect();
+
+    const enabled = makeHarness(PROXIED, {
+      getUserMedia: vi.fn(async () => fakeStream({ echoCancellation: true })),
+    });
+    await connect(enabled);
+    expect(
+      enabled.warnings.some((w) => w.includes('echoCancellation disabled')),
+    ).toBe(false);
+    enabled.t.disconnect();
+
+    const omitted = makeHarness(PROXIED, {
+      getUserMedia: vi.fn(async () => fakeStream({})),
+    });
+    await connect(omitted);
+    expect(
+      omitted.warnings.some((w) => w.includes('echoCancellation disabled')),
+    ).toBe(false);
+    omitted.t.disconnect();
+  });
+
+  it('normalizes hyphen+space delta splits across WebRTC transcript streams', async () => {
+    const h = makeHarness(PROXIED);
+    await connect(h);
+    const server = h.pc().openServerChannel();
+
+    server.emit(
+      toBuf({
+        events: [
+          {
+            event_type: 'output.transcript.start',
+            transcript_id: 'tr-hyph',
+            source: 'model',
+          },
+          {
+            event_type: 'output.transcript.delta',
+            transcript_id: 'tr-hyph',
+            source: 'model',
+            transcription_type: 'final',
+            text: 'forty-',
+          },
+          {
+            event_type: 'output.transcript.delta',
+            transcript_id: 'tr-hyph',
+            source: 'model',
+            transcription_type: 'final',
+            text: ' four',
+          },
+          {
+            event_type: 'output.transcript.stop',
+            transcript_id: 'tr-hyph',
+            source: 'model',
+          },
+        ],
+      }),
+    );
+
+    await vi.waitFor(() =>
+      expect(h.t.rollingCaptions.history[0]?.text).toBe('forty-four'),
+    );
+    expect(h.t.rollingCaptions.rows[0]?.text).toBe('forty-four');
+    expect(h.t.transcript[0]?.text).toBe('forty-four');
+    h.t.disconnect();
+  });
 });

@@ -15,12 +15,14 @@
 import { LitElement, html } from 'lit';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DUPLEX_PRESETS,
   LiveSession,
   LiveSocketClient,
   LiveSocketTransport,
   RollingCaptionAssembler,
   TranscriptAssembler,
   decodeDataChannelPayload,
+  joinTranscriptDelta,
   normalizeWebRTCAnswerSdp,
   unpackInteractionsEvents,
   type ContextUpdatePayload,
@@ -592,5 +594,71 @@ describe('WebRTC SDP normalization & DataChannel binary event decoding (real Chr
       clientPc.close();
       serverPc.close();
     }
+  });
+});
+
+describe('DUPLEX_PRESETS & streaming transcript hyphen normalization', () => {
+  it('exposes empirically validated asymmetric and symmetric steering presets', () => {
+    expect(DUPLEX_PRESETS.responsiveAssistant).toEqual({
+      backchannel: 'LOW',
+      interruption: 'HIGH',
+    });
+    expect(DUPLEX_PRESETS.storyteller).toEqual({
+      backchannel: 'HIGH',
+      interruption: 'LOW',
+    });
+    expect(DUPLEX_PRESETS.quietListener).toEqual({
+      backchannel: 'LOW',
+      interruption: 'LOW',
+    });
+    expect(DUPLEX_PRESETS.collaborativePair).toEqual({
+      backchannel: 'HIGH',
+      interruption: 'HIGH',
+    });
+  });
+
+  it('normalizes word-hyphen + leading-space splits without mangling spaced dashes', () => {
+    expect(joinTranscriptDelta('forty-', ' four')).toBe('forty-four');
+    expect(joinTranscriptDelta('co-', '\top')).toBe('co-op');
+    expect(joinTranscriptDelta('café-', ' crème')).toBe('café-crème');
+    expect(joinTranscriptDelta('alpha -', ' beta')).toBe('alpha - beta');
+    expect(joinTranscriptDelta('alpha - ', 'beta')).toBe('alpha - beta');
+    expect(joinTranscriptDelta('hello-', ' -- world')).toBe('hello- -- world');
+  });
+
+  it('normalizes hyphen+space splits in RollingCaptionAssembler rows & history and TranscriptAssembler', () => {
+    let clock = 1000;
+    const captions = new RollingCaptionAssembler({ now: () => clock });
+    const transcript = new TranscriptAssembler();
+
+    captions.handleEvent({
+      event_type: 'output.transcript.start',
+      transcript_id: 'tr_1',
+      source: 'model',
+    });
+    transcript.startStreamTurn('tr_1', 'assistant');
+
+    for (const chunk of ['forty-', ' four', ', twenty-', ' one', ' - done']) {
+      clock += 100;
+      captions.handleEvent({
+        event_type: 'output.transcript.delta',
+        transcript_id: 'tr_1',
+        source: 'model',
+        transcription_type: 'final',
+        text: chunk,
+      });
+      transcript.appendStreamDelta('tr_1', chunk, { role: 'assistant' });
+    }
+
+    captions.handleEvent({
+      event_type: 'output.transcript.stop',
+      transcript_id: 'tr_1',
+      source: 'model',
+    });
+    transcript.stopStreamTurn('tr_1');
+
+    expect(captions.rows[0].text).toBe('forty-four, twenty-one - done');
+    expect(captions.history[0].text).toBe('forty-four, twenty-one - done');
+    expect(transcript.entries[0].text).toBe('forty-four, twenty-one - done');
   });
 });

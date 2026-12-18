@@ -46,3 +46,14 @@ func ExampleBuildInteractionRequest() {
 	// store: false
 	// has steering: true
 }
+
+func ExamplePresetResponsiveAssistant() {
+	opts := interactions.PresetResponsiveAssistant()
+	fmt.Println("backchannel:", opts.BackchannelLevel, "interruption:", opts.InterruptionLevel)
+
+	story := interactions.PresetStoryteller()
+	fmt.Println("storyteller:", story.BackchannelLevel, story.InterruptionLevel)
+	// Output:
+	// backchannel: LOW interruption: HIGH
+	// storyteller: HIGH LOW
+}

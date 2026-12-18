@@ -779,7 +779,18 @@ export class LiveWebRTCTransport implements LiveTransport {
           },
         });
         this.micTrack = this.micStream.getAudioTracks()[0] ?? null;
-        if (this.micTrack) this.micTrack.enabled = !this.micMuted;
+        if (this.micTrack) {
+          this.micTrack.enabled = !this.micMuted;
+          const trackSettings =
+            typeof this.micTrack.getSettings === 'function'
+              ? this.micTrack.getSettings()
+              : undefined;
+          if (trackSettings?.echoCancellation === false) {
+            this.options.onWarning?.(
+              'Microphone track has echoCancellation disabled; speakerphone echo may leak into USER_ASR during the opening seconds before server-side AEC converges.',
+            );
+          }
+        }
         this.startMeter();
       }
       if (!this.micTrack) throw new Error('no audio track');

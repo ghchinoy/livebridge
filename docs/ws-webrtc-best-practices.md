@@ -80,6 +80,25 @@ In a full-duplex call the user and the model can speak at the same time, so a si
 - **Steering order:** `livebridge` composes the system steering blocks verbatim as `BC` + `\n\n` + `INT`, in that order, with em-dashes preserved. Do not re-wrap or reorder them in your own prompts.
 - **`session.capabilities`:** read it instead of assuming behavior.
 
+### Persona-Oriented `(BC, INT)` Steering Presets
+
+Empirical benchmarks on `gemini-live-duplex-1` show that **asymmetric** `(BackchannelLevel, InterruptionLevel)` pairings consistently outperform unsteered defaults and symmetric `HIGH/HIGH`:
+
+| Preset (Go / TypeScript) | `(BC, INT)` | Empirical Behavior | Best For |
+| :--- | :---: | :--- | :--- |
+| `interactions.PresetResponsiveAssistant()` / `DUPLEX_PRESETS.responsiveAssistant` | `LOW / HIGH` | Fastest barge-in stop latency (**752–973 ms** across polite, rapid double, and whispered barge-in), `0` false interrupts, no mid-prompt *"Okay."* chatter | **Recommended default** for interactive voice assistants |
+| `interactions.PresetStoryteller()` / `DUPLEX_PRESETS.storyteller` | `HIGH / LOW` | Strongest sustained narration continuity (`overlapActiveRatio` ~0.52–0.56) with warm verbal backchannels and passive recall of overlapping user facts | Storytellers, tutors, and coaches |
+| `interactions.PresetQuietListener()` / `DUPLEX_PRESETS.quietListener` | `LOW / LOW` | Completely silent while the user speaks; waits until turn completion before replying | Dictation, interviews, strict turn-taking |
+| `interactions.PresetCollaborativePair()` / `DUPLEX_PRESETS.collaborativePair` | `HIGH / HIGH` | Active backchannels plus proactive mid-sentence intervention; trades higher barge-in latency (~1480 ms) vs. `responsiveAssistant` | Brainstorming, countdowns, unison tasks |
+
+### Duplex Transcript, AEC & Overlapping ASR Caveats
+
+- **Hyphen + space delta splits:** Streaming `output.transcript.delta` frequently splits hyphenated words across chunks (for example, `"forty-"` followed by `" four"`). `RollingCaptionAssembler` and `TranscriptAssembler` normalize these automatically via `joinTranscriptDelta()` while preserving standalone spaced dashes (`"alpha - beta"`).
+- **Captions are best-effort for numerals:** `output.transcript.delta` can occasionally omit a spoken numeral across a silence gap (e.g., `"Water boils at exactly "` followed by `" degrees Celsius"`). Treat `output_transcript` as display captions rather than exact ground truth; use **function calling** (`FuncRegistry` / `WebmcpToolHost`) whenever your application needs structured values or numbers.
+- **Non-Latin (CJK) overlap during English speech:** When `languageCode` is unset, Latin-script overlapping commands (e.g., German, Spanish) during English narration transcribe reliably, whereas non-Latin (e.g., Japanese) overlapping interruptions can drop `USER_ASR`. Set `SessionSpec.LanguageCode` when targeting non-Latin languages.
+- **Keep browser `echoCancellation` enabled:** Server-side AEC on `gemini-live-duplex-1` is strong in steady state, but speakerphone bleed during the model's opening 1–2 seconds can leak into `USER_ASR` before server AEC converges. `LiveWebRTCTransport` enables `echoCancellation: true` by default and emits an `onWarning` alert if a custom `getUserMedia` stream explicitly reports `echoCancellation: false`.
+- **Rhythmic monologue steering inertia:** Once `gemini-live-duplex-1` enters a tightly rhythmic monologue (such as counting `1..30`), spoken mid-monologue steering can be transcribed verbatim without mutating the active trajectory (tracked in [#21](https://github.com/ghchinoy/livebridge/issues/21)).
+
 | Capability | WebSocket | WebRTC (`duplex-1`) |
 | :--- | :--- | :--- |
 | `fullDuplex` | `false` | `true` |

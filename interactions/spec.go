@@ -36,10 +36,64 @@ func DefaultAllowedModels() []string { return []string{ModelDuplex, ModelLive} }
 
 // Steering levels accepted for DuplexOptions.BackchannelLevel and
 // DuplexOptions.InterruptionLevel.
+//
+// Empirical 2x2 steering tradeoffs observed on gemini-live-duplex-1:
+//
+//   - BC=LOW,  INT=HIGH ([PresetResponsiveAssistant]): Fastest barge-in stop
+//     latency (~752-973 ms across polite, rapid double, and whispered barge-in)
+//     with zero false interrupts and no mid-prompt "Okay." chatter. Recommended
+//     default for interactive voice assistants.
+//   - BC=HIGH, INT=LOW  ([PresetStoryteller]): Strongest sustained narration
+//     continuity with warm verbal backchannels while passively memorizing
+//     overlapping user facts. Recommended for storytellers, tutors, and coaches.
+//   - BC=LOW,  INT=LOW  ([PresetQuietListener]): Strict turn-taking silence
+//     while the user speaks; waits for turn completion before replying.
+//   - BC=HIGH, INT=HIGH ([PresetCollaborativePair]): Active verbal backchannels
+//     and proactive mid-sentence collaboration; trades higher barge-in latency
+//     (~1480 ms) compared to [PresetResponsiveAssistant].
 const (
 	LevelLow  = "LOW"
 	LevelHigh = "HIGH"
 )
+
+// PresetResponsiveAssistant returns a [DuplexOptions] configured with
+// BC=LOW, INT=HIGH — empirically the fastest barge-in latency (~752-973 ms)
+// with zero false interrupts and no mid-prompt backchannel chatter.
+func PresetResponsiveAssistant() DuplexOptions {
+	return DuplexOptions{
+		BackchannelLevel:  LevelLow,
+		InterruptionLevel: LevelHigh,
+	}
+}
+
+// PresetStoryteller returns a [DuplexOptions] configured with BC=HIGH, INT=LOW
+// — optimized for sustained narration continuity, warm backchannels, and
+// passive recall of overlapping user remarks without prematurely yielding.
+func PresetStoryteller() DuplexOptions {
+	return DuplexOptions{
+		BackchannelLevel:  LevelHigh,
+		InterruptionLevel: LevelLow,
+	}
+}
+
+// PresetQuietListener returns a [DuplexOptions] configured with BC=LOW, INT=LOW
+// — silent while the user speaks and waits until the user finishes their turn.
+func PresetQuietListener() DuplexOptions {
+	return DuplexOptions{
+		BackchannelLevel:  LevelLow,
+		InterruptionLevel: LevelLow,
+	}
+}
+
+// PresetCollaborativePair returns a [DuplexOptions] configured with
+// BC=HIGH, INT=HIGH — active verbal backchannels and proactive mid-sentence
+// intervention (trades higher barge-in latency vs [PresetResponsiveAssistant]).
+func PresetCollaborativePair() DuplexOptions {
+	return DuplexOptions{
+		BackchannelLevel:  LevelHigh,
+		InterruptionLevel: LevelHigh,
+	}
+}
 
 // Verbatim steering blocks. Do not edit: the model is steered by this exact
 // wording. SteeringBlock composes them BC first, a blank line, then INT.

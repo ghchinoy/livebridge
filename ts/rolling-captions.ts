@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { joinTranscriptDelta } from './transcript-assembler.js';
+
 export type CaptionSource = 'user' | 'model';
 
 export interface RollingCaptionRow {
@@ -138,7 +140,7 @@ export class RollingCaptionAssembler {
     } else if (et === 'output.transcript.stop') {
       const stream = this.openStreams.get(id);
       if (stream) {
-        const committed = stream.parts.join('').trim();
+        const committed = stream.parts.reduce(joinTranscriptDelta, '').trim();
         if (committed) {
           this.historyList.push({
             timestampMs: this.now(),
@@ -169,7 +171,7 @@ export class RollingCaptionAssembler {
       ts - prev.timestampMs < this.silenceSplitMs &&
       wordCount < this.maxWordsPerRow
     ) {
-      existing.text += text;
+      existing.text = joinTranscriptDelta(existing.text, text);
       existing.interim = '';
       this.lastBySpeaker.set(source, { rowId: existing.id, timestampMs: ts });
       return existing.id;

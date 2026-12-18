@@ -1002,3 +1002,61 @@ func TestAuthMiddlewareIntegration(t *testing.T) {
 		t.Errorf("cross-user tools status = %d, want 403", rec.Code)
 	}
 }
+
+func TestDuplexSteeringPresets(t *testing.T) {
+	tests := []struct {
+		name    string
+		preset  DuplexOptions
+		wantBC  string
+		wantINT string
+	}{
+		{
+			name:    "responsive_assistant",
+			preset:  PresetResponsiveAssistant(),
+			wantBC:  LevelLow,
+			wantINT: LevelHigh,
+		},
+		{
+			name:    "storyteller",
+			preset:  PresetStoryteller(),
+			wantBC:  LevelHigh,
+			wantINT: LevelLow,
+		},
+		{
+			name:    "quiet_listener",
+			preset:  PresetQuietListener(),
+			wantBC:  LevelLow,
+			wantINT: LevelLow,
+		},
+		{
+			name:    "collaborative_pair",
+			preset:  PresetCollaborativePair(),
+			wantBC:  LevelHigh,
+			wantINT: LevelHigh,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.preset.BackchannelLevel != tc.wantBC || tc.preset.InterruptionLevel != tc.wantINT {
+				t.Fatalf("preset = (%q, %q), want (%q, %q)",
+					tc.preset.BackchannelLevel, tc.preset.InterruptionLevel, tc.wantBC, tc.wantINT)
+			}
+			req, err := BuildInteractionRequest(livebridge.SessionSpec{
+				Model:             ModelDuplex,
+				SystemInstruction: "Persona.",
+			}, tc.preset)
+			if err != nil {
+				t.Fatalf("BuildInteractionRequest() failed: %v", err)
+			}
+			wantBCBlock := "Model backchannel frequency: " + tc.wantBC + "."
+			wantINTBlock := "Model interruption frequency: " + tc.wantINT + "."
+			if !strings.Contains(req.SystemInstruction, wantBCBlock) {
+				t.Errorf("SystemInstruction missing %q", wantBCBlock)
+			}
+			if !strings.Contains(req.SystemInstruction, wantINTBlock) {
+				t.Errorf("SystemInstruction missing %q", wantINTBlock)
+			}
+		})
+	}
+}

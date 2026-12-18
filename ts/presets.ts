@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { DuplexSteeringLevel } from './live-session.js';
+
 const PRESET_AVATAR_CDN_BASE =
   'https://www.gstatic.com/pantheon/images/aiplatform/vertex_ai_studio/avatars';
 
@@ -113,3 +115,43 @@ export function presetAvatarImageUrl(name: string): string {
   const file = key === 'carmen' ? 'carmen_2.png' : `${key}.png`;
   return `${PRESET_AVATAR_CDN_BASE}/${file}`;
 }
+
+/** Named `(backchannel, interruption)` steering pair matching `LiveSessionDuplexOptions`. */
+export interface DuplexSteeringPreset {
+  readonly backchannel: Exclude<DuplexSteeringLevel, ''>;
+  readonly interruption: Exclude<DuplexSteeringLevel, ''>;
+}
+
+/**
+ * Empirically validated persona presets for `gemini-live-duplex-1` steering.
+ *
+ * - `responsiveAssistant` (`BC=LOW, INT=HIGH`): fastest barge-in stop latency
+ *   (~752–973 ms) with zero false interrupts and no mid-prompt chatter.
+ * - `storyteller` (`BC=HIGH, INT=LOW`): strongest sustained narration
+ *   continuity with warm backchannels and passive recall of overlapping speech.
+ * - `quietListener` (`BC=LOW, INT=LOW`): silent while the user speaks; waits
+ *   for turn completion.
+ * - `collaborativePair` (`BC=HIGH, INT=HIGH`): active backchannels and
+ *   proactive mid-sentence collaboration (higher barge-in latency vs
+ *   `responsiveAssistant`).
+ */
+export const DUPLEX_PRESETS = Object.freeze({
+  responsiveAssistant: Object.freeze({
+    backchannel: 'LOW',
+    interruption: 'HIGH',
+  }),
+  storyteller: Object.freeze({
+    backchannel: 'HIGH',
+    interruption: 'LOW',
+  }),
+  quietListener: Object.freeze({
+    backchannel: 'LOW',
+    interruption: 'LOW',
+  }),
+  collaborativePair: Object.freeze({
+    backchannel: 'HIGH',
+    interruption: 'HIGH',
+  }),
+} as const satisfies Record<string, DuplexSteeringPreset>);
+
+export type DuplexPresetName = keyof typeof DUPLEX_PRESETS;
