@@ -49,6 +49,9 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
 
+      - name: Verify LICENSE Recognition (Apache-2.0)
+        run: make check-license
+
       - name: Build TypeScript ESM & Verify Lockstep Bundle
         run: |
           make bundle

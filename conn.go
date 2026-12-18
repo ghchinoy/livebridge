@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package livebridge provides a reusable, credential-isolated WebSocket
-// switchboard, configuration builder, and HTTP handler kit between browser
-// voice/avatar clients and the Gemini Live Bidi API.
 package livebridge
 
 import (
