@@ -1,5 +1,6 @@
 # livebridge
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/ghchinoy/livebridge.svg)](https://pkg.go.dev/github.com/ghchinoy/livebridge)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![npm @ghchinoy/livebridge](https://img.shields.io/npm/v/@ghchinoy/livebridge?logo=npm&color=CB3837)](https://www.npmjs.com/package/@ghchinoy/livebridge)
 [![TypeScript](https://img.shields.io/badge/TypeScript-ESM%20%7C%200%20Deps-3178C6?logo=typescript&logoColor=white)](package.json)
@@ -128,11 +129,11 @@ See [WebSocket vs. WebRTC Best Practices](docs/ws-webrtc-best-practices.md) and 
 
 ### Package Entry Points
 
-- **`github.com/ghchinoy/livebridge`** — `NewFixedHandler`, `NewDynamicHandler`, `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `WebmcpHeaders`, `SniffMP4`, `ParseImageDimensions`.
-- **`github.com/ghchinoy/livebridge/interactions`** — `NewWebRTCHandler`, `Client`, `BuildInteractionRequest`, `SteeringBlock`, `DuplexOptions`, `ClientDuplexPolicy`, `ModelDuplex` (`gemini-live-duplex-1`), `ModelLive` (`gemini-live-1`).
-- **`github.com/ghchinoy/livebridge/browser`** — `browser.Handler()` and `browser.JS()` serving the embedded `@ghchinoy/livebridge` ES module with SHA-256 `ETag` (`304 Not Modified`) caching.
-- **`github.com/ghchinoy/livebridge/auth`** — Composable zero-trust HTTP and WebSocket authentication, DNS-rebinding defenses, and quota guardrails (`IAPAuthenticator`, single-use HMAC `TicketStore`, `HostGuard`, `LoopbackBootstrap`, `IPRateLimiter`, `SessionCap`).
-- **`github.com/ghchinoy/livebridge/managedagent`** — Stateful [Gemini Managed Agents](https://aistudio.google.com/docs/managed-agents-quickstart) bridge (`GenAIRunner`, `Coordinator`, bounded HTTP `ArtifactStore`, and write-only egress-proxy `GenAICredentialsClient` / `BuildCredentialEnvironment`).
+- **[`github.com/ghchinoy/livebridge`](https://pkg.go.dev/github.com/ghchinoy/livebridge)** — `NewFixedHandler`, `NewDynamicHandler`, `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `WebmcpHeaders`, `SniffMP4`, `ParseImageDimensions`.
+- **[`github.com/ghchinoy/livebridge/interactions`](https://pkg.go.dev/github.com/ghchinoy/livebridge/interactions)** — `NewWebRTCHandler`, `Client`, `BuildInteractionRequest`, `SteeringBlock`, `DuplexOptions`, `ClientDuplexPolicy`, `ModelDuplex` (`gemini-live-duplex-1`), `ModelLive` (`gemini-live-1`).
+- **[`github.com/ghchinoy/livebridge/browser`](https://pkg.go.dev/github.com/ghchinoy/livebridge/browser)** — `browser.Handler()` and `browser.JS()` serving the embedded `@ghchinoy/livebridge` ES module with SHA-256 `ETag` (`304 Not Modified`) caching.
+- **[`github.com/ghchinoy/livebridge/auth`](https://pkg.go.dev/github.com/ghchinoy/livebridge/auth)** — Composable zero-trust HTTP and WebSocket authentication, DNS-rebinding defenses, and quota guardrails (`IAPAuthenticator`, single-use HMAC `TicketStore`, `HostGuard`, `LoopbackBootstrap`, `IPRateLimiter`, `SessionCap`).
+- **[`github.com/ghchinoy/livebridge/managedagent`](https://pkg.go.dev/github.com/ghchinoy/livebridge/managedagent)** — Stateful [Gemini Managed Agents](https://aistudio.google.com/docs/managed-agents-quickstart) bridge (`GenAIRunner`, `Coordinator`, bounded HTTP `ArtifactStore`, and write-only egress-proxy `GenAICredentialsClient` / `BuildCredentialEnvironment`).
 - **`@ghchinoy/livebridge`** *(0 runtime dependencies)* — `LiveSession`, `LiveSocketClient`, `LiveWebRTCTransport`, `RollingCaptionAssembler`, `VisualHudChannel`, `normalizeWebRTCAnswerSdp`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, `VisionCapture`, `prepareAvatarImage`, `WebmcpToolHost`, `TranscriptAssembler`, `ChimeSynth`.
 - **`@ghchinoy/livebridge/lit`** *(optional `lit ^3.0.0` peer dependency)* — `LiveSessionController`, `LiveSocketController`, `PcmMicController`, `PcmPlayerController`, `Fmp4PlayerController`, `VisionCaptureController`.
 - **[`.agents/skills/livebridge/SKILL.md`](.agents/skills/livebridge/SKILL.md)** — Repository-mountable Agent Skill (`type: repository` in Gemini Managed Agents or local coding agents) for scaffolding, race-testing, hardening, and deploying `livebridge` apps.
@@ -244,10 +245,14 @@ make lint
 make test
 
 # 2. Tag and push the Go module release (browser/dist/livebridge.esm.js is committed)
-git tag v0.1.0
+git tag v0.5.3
 git push origin main --tags
 
-# 3. Publish @ghchinoy/livebridge to npm (prepublishOnly runs npm run build)
+# 3. Trigger pkg.go.dev indexing and confirm Apache-2.0 license recognition
+GOPROXY=proxy.golang.org go list -m github.com/ghchinoy/livebridge@v0.5.3
+curl -fsS "https://pkg.go.dev/v1/package/github.com/ghchinoy/livebridge@v0.5.3?licenses=true"
+
+# 4. Publish @ghchinoy/livebridge to npm (prepublishOnly runs npm run build)
 npm publish --access public
 ```
 
@@ -270,6 +275,7 @@ npm publish --access public
 
 ### `livebridge` Guides & Specs
 
+- **[Go API Reference (`pkg.go.dev`)](https://pkg.go.dev/github.com/ghchinoy/livebridge)** — Rendered Go documentation and runnable examples for [`livebridge`](https://pkg.go.dev/github.com/ghchinoy/livebridge), [`interactions`](https://pkg.go.dev/github.com/ghchinoy/livebridge/interactions), [`browser`](https://pkg.go.dev/github.com/ghchinoy/livebridge/browser), [`auth`](https://pkg.go.dev/github.com/ghchinoy/livebridge/auth), and [`managedagent`](https://pkg.go.dev/github.com/ghchinoy/livebridge/managedagent).
 - **[Developer Guide (Architecture & Implementor Walkthrough)](docs/developers-guide.md)** — Decision matrix (`NewFixedHandler` vs `NewDynamicHandler` vs `interactions.NewWebRTCHandler`, `livebridge/browser` vs `@ghchinoy/livebridge` vs `/lit`), step-by-step build walkthrough, the 7 under-the-hood invariants, hermetic testing without quota, and Cloud Run deployment settings.
 - **[WebSocket vs. WebRTC Best Practices](docs/ws-webrtc-best-practices.md)** — Transport decision matrix, full-duplex UX (`RollingCaptionAssembler`, `BC`/`INT` steering), WebRTC wire interop sharp edges, black-frame billing trap (`replaceTrack(null)`), `VisualHudChannel`, and security posture.
 - **[ADR 0001 — Multi-Transport WebRTC & Full-Duplex Architecture](docs/adr/0001-webrtc-live-interactions.md)** — Settled empirical findings and architectural decisions for `livebridge/interactions` and `LiveWebRTCTransport`.

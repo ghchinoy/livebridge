@@ -12,10 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package browser embeds the compiled, zero-dependency @ghchinoy/livebridge ES
-// module bundle so single-binary Go applications can serve LiveSession,
-// LiveSocketClient, PcmMic, PcmPlayer, Fmp4Player, VisionCapture, and
-// WebmcpToolHost directly without Node, npm, or a frontend bundler.
 package browser
 
 import (

@@ -15,7 +15,7 @@
 # livebridge: Paired Go (github.com/ghchinoy/livebridge) & TypeScript
 # (@ghchinoy/livebridge) libraries + standalone examples for Gemini Live.
 
-.PHONY: help build bundle check-bundle check-deploy check-version diagrams lint license license-check \
+.PHONY: help build bundle check-bundle check-deploy check-license check-version diagrams lint license license-check \
 	test test-go test-ts test-examples test-live vulncheck
 
 LUMINOUS_THEME ?= ../graphviz-style/theme/luminous.gvpr
@@ -40,12 +40,13 @@ help:
 	@echo "  make bundle        - Compile TS ESM (dist/) + embedded browser bundle (browser/dist/)"
 	@echo "  make check-bundle  - Verify browser/dist/livebridge.esm.js is fresh & framework-free"
 	@echo "  make check-deploy  - Verify Cloud Run Dockerfile, deploy.sh, and service.sidecar.yaml"
+	@echo "  make check-license - Verify LICENSE is recognized as Apache-2.0 by licensecheck"
 	@echo "  make check-version - Verify version.go, ts/index.ts, and package.json match"
 	@echo "  make diagrams      - Render docs/assets/*.dot to light/dark .webp (needs graphviz-style)"
 	@echo "  make build         - Build root libraries and all 5 standalone examples"
 	@echo ""
 	@echo "Quality Gates:"
-	@echo "  make lint          - gofmt -s, go vet, golangci-lint, tsc --noEmit, prettier, license-check"
+	@echo "  make lint          - gofmt -s, go vet, golangci-lint, tsc --noEmit, prettier, check-license, license-check"
 	@echo "  make test          - Go race tests + Vitest headless Chromium + all 5 examples"
 	@echo "  make test-go       - Root Go library + browser subpackage race tests"
 	@echo "  make test-ts       - Vitest headless Chromium tests"
@@ -73,6 +74,9 @@ check-bundle:
 check-deploy:
 	@./deploy/cloudrun/verify.sh
 
+check-license:
+	@(cd tools/licensecheck && GOWORK=off go run . ../../LICENSE)
+
 check-version:
 	@node -e 'const fs=require("node:fs"); const pkg=JSON.parse(fs.readFileSync("package.json","utf8")).version; const go=(fs.readFileSync("version.go","utf8").match(/Version\s*=\s*"([^"]+)"/)||[])[1]; const ts=(fs.readFileSync("ts/index.ts","utf8").match(/VERSION\s*=\s*\x27([^\x27]+)\x27/)||[])[1]; if(!pkg||pkg!==go||pkg!==ts){console.error("Version mismatch:",{pkg,go,ts});process.exit(1);} console.log("Lockstep version verified:",pkg);'
 
@@ -81,7 +85,7 @@ build: bundle
 	@for d in $(EXAMPLES_GO); do (cd $$d && go build -o /dev/null .) || exit 1; done
 	@for fe in $(EXAMPLES_FE); do (cd $$fe && npm run build) || exit 1; done
 
-lint: check-version check-bundle
+lint: check-version check-bundle check-license
 	@test -f dist/index.d.ts || npm run --silent build:esm
 	@unformatted="$$(gofmt -s -l $$(find . -name '*.go' -not -path '*/node_modules/*' -not -path './.dolt/*'))"; \
 		test -z "$$unformatted" || { echo "gofmt -s needed:"; echo "$$unformatted"; exit 1; }
