@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-17
+
+### Added
+
+- **Per-Session Lifecycle Hooks & Managed Agents Adapter (`handler.go`, `tools.go`, `managedagent/session.go`, `examples/06-managed-agent/`, PR #18):**
+  - Added `SessionHooks` (`Registry`, `Tools`, `ToolTimeout`, `AlertBus`, `FormatAlert`, `OnBridge`, `OnSetupComplete`, `Close`) and `SessionSetup` to both `FixedHandlerConfig` and `DynamicHandlerConfig` — runs before `BuildConnectConfig`/`Connector.Connect`, merges per-session `FuncRegistry` tools cleanly without mutating either registry, and guarantees deferred `Close` across all exit paths.
+  - Added `managedagent.NewSessionSetup` (`WithAlertBuffer`, `WithFormatAlert`, `WithCoordinatorConfigFunc`, `WithOnCoordinator`) providing one-line stateful per-session `Coordinator` wiring with strictly isolated per-session `AlertBus`, pre-connect sandbox declarations, `ToolTimeout` aligned to `CoordinatorConfig.JobTimeout` (`4m` default), and automatic `BindBridge`/`Close`.
+  - Added runnable `examples/06-managed-agent` wired into `go.work` and `Makefile`.
+- **Persona-Oriented Duplex Steering Presets (`interactions/spec.go`, `ts/presets.ts`, #19):**
+  - Added `interactions.PresetResponsiveAssistant()`, `PresetStoryteller()`, `PresetQuietListener()`, and `PresetCollaborativePair()` in Go alongside frozen `DUPLEX_PRESETS` in `@ghchinoy/livebridge`, plus the empirically validated 2×2 `(BC, INT)` tradeoff matrix in `docs/ws-webrtc-best-practices.md`.
+- **Duplex AEC Warning & Streaming Transcript Normalization (`ts/live-webrtc.ts`, `ts/transcript-assembler.ts`, `ts/rolling-captions.ts`, #20 & #22):**
+  - `LiveWebRTCTransport` now inspects `track.getSettings().echoCancellation` after mic acquisition and emits a non-fatal `onWarning` when a custom `getUserMedia` stream explicitly sets `echoCancellation: false`.
+  - Added `joinTranscriptDelta()` and wired it into `RollingCaptionAssembler` (live rows & history) and `TranscriptAssembler.appendStreamDelta` to collapse upstream hyphen+space delta splits (`"forty-"` + `" four"` → `"forty-four"`) while preserving spaced dashes (`"alpha - beta"`).
+- **Go API Docs, Runnable Examples & Isolated License CI Gate (`doc.go`, `browser/doc.go`, `*/example_test.go`, `tools/licensecheck/`, PR #17):**
+  - Restored canonical 201-line Apache-2.0 `LICENSE` (`100.0%` coverage in `github.com/google/licensecheck` for `pkg.go.dev`), added package overviews and 12 hermetic runnable `Example` tests across all 5 Go packages, and added `make check-license` + CI verification.
+- **Hardened Cloud Run Templates & CI Verification (`deploy/cloudrun/`, PR #16):**
+  - Defaulted `deploy/cloudrun/Dockerfile` to `APP_DIR=examples/01-minimal-voice` with a fail-fast `package main` build guard, added `--backend vertex|gemini-api` and `--source` validation to `deploy.sh`, fixed `service.sidecar.yaml` (`GOOGLE_GENAI_USE_VERTEXAI=false`, `tcpSocket :8080` startup probe), added `Dockerfile.sidecar`, and added `make check-deploy` (`deploy/cloudrun/verify.sh`) + CI job.
+
+### Documentation
+
+- Documented duplex `output_transcript` numeral caveats, non-Latin (CJK) overlapping ASR caveats when `languageCode` is unset, `echoCancellation` cold-start guidance, and rhythmic autopilot inertia (#21) in `docs/ws-webrtc-best-practices.md`.
+
 ## [0.5.2] - 2026-12-16
 
 ### Security
@@ -247,6 +269,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.6.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.6.0
 [0.5.2]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.2
 [0.5.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.0
