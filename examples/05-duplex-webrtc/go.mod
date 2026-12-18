@@ -3,7 +3,7 @@ module github.com/ghchinoy/livebridge/examples/05-duplex-webrtc
 go 1.26.12
 
 require (
-	github.com/ghchinoy/livebridge v0.5.2
+	github.com/ghchinoy/livebridge v0.6.0
 	google.golang.org/genai v1.84.0
 )
 

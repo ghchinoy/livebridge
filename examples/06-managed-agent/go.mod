@@ -3,7 +3,7 @@ module managed-agent-voice
 go 1.26.12
 
 require (
-	github.com/ghchinoy/livebridge v0.5.2
+	github.com/ghchinoy/livebridge v0.6.0
 	github.com/gorilla/websocket v1.5.3
 	google.golang.org/genai v1.84.0
 )
@@ -19,7 +19,7 @@ require (
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.26 // indirect
-	github.com/googleapis/gax-go/v2 v2.27.0 // indirect
+	github.com/googleapis/gax-go/v2 v2.27.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0 // indirect
 	go.opentelemetry.io/otel v1.48.0 // indirect
