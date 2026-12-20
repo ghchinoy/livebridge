@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
+### Added
+
+- **Privacy-Safe Tool-Name Logging & `Bridge` Session Telemetry (`switchboard.go`, `tools.go`, `handler.go`):**
+  - `Bridge` now logs the slice of dispatched tool names (`"tools", []string{...}`) alongside `"calls"` at `INFO` level on `ToolCall` dispatch, and `ToolRunner` logs `"tool call completed"` (`"tool"`, `"execMs"`, `"ok"`) at `INFO` level using the session's trace-correlated logger — strictly without ever logging prompt text, transcripts, tool arguments, tool results, or credentials.
+  - Added thread-safe `SessionStats` (`Turns`, `InterruptedTurns`, `ToolCalls`, `ToolCancellations`, `ToolCounts`, `DurationMs`), `Bridge.Stats()`, `BridgeConfig.OnSessionEnd(SessionStats)`, and `SessionHooks.OnSessionEnd(SessionStats)` (chained across handler-level and per-session callbacks with defensive `ToolCounts` cloning).
+  - Emits a single structured `INFO` `"Live session ended"` summary log on `Bridge.Shutdown` (reentrant-safe via `atomic.Bool`, firing strictly once on every exit path) while preserving existing `DEBUG` per-turn audio telemetry unchanged.
+
 ## [0.6.0] - 2026-12-17
 
 ### Added
@@ -269,6 +278,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.7.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.6.0
 [0.5.2]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.2
 [0.5.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.1

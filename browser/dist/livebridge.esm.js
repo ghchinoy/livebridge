@@ -2187,5 +2187,5 @@ function dt(e) {
 	}
 }
 // ts/index.ts
-var en = "0.6.0";
+var en = "0.7.0";
 export { t as AVATAR_LANDSCAPE, e as AVATAR_PORTRAIT, o as CHIME_PRESETS, c as ChimeSynth, ae as DEFAULT_HUD_MAX_BYTES, M as DUPLEX_MODEL, ot as DUPLEX_PRESETS, g as Fmp4Player, ie as HUD_STREAM_ID, et as LiveSession, x as LiveSocketClient, S as LiveSocketTransport, L as LiveWebRTCTransport, q as PREBUILT_VOICES, K as PRESET_AVATARS, J as PRESET_AVATAR_VOICES, U as PcmMic, W as PcmPlayer, w as RollingCaptionAssembler, v as TranscriptAssembler, en as VERSION, G as VisionCapture, D as VisualHudChannel, st as WebmcpCallEvent, X as WebmcpToolError, ut as WebmcpToolHost, ct as annotationsFor, Q as asObject, T as base64ByteLength, b as base64ToArrayBuffer, Z as canonicalJSON, H as computeInt16Rms, R as createPcmCaptureContext, A as decodeDataChannelPayload, it as defaultVoiceForAvatar, y as describeCloseEvent, B as int16ArrayToLittleEndianBytes, rt as isPrebuiltVoice, nt as isPresetAvatar, _ as joinTranscriptDelta, Y as nativeModelContext, s as normalizeChimePreset, k as normalizeWebRTCAnswerSdp, ne as parseToolCallItem, n as pickAvatarTarget, r as prepareAvatarImage, at as presetAvatarImageUrl, i as resizeAndCropImage, a as resizeToMaxDimension, V as uint8ArrayToBase64, j as unpackInteractionsEvents };
