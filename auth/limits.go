@@ -74,8 +74,10 @@ type RateLimitConfig struct {
 
 	// TrustedProxyHops selects which entry from the right of X-Forwarded-For
 	// corresponds to the real client IP when TrustProxyHeaders is true.
-	// Defaults to 1 (the rightmost IP appended by the immediate trusted proxy,
-	// preventing client-prepended X-Forwarded-For spoofing).
+	// All X-Forwarded-For header lines are joined in order before selecting
+	// from the right. Defaults to 1 (the rightmost IP appended by the immediate
+	// trusted proxy, preventing client-prepended or duplicate-header
+	// X-Forwarded-For spoofing).
 	TrustedProxyHops int
 
 	// Now optionally overrides time.Now for deterministic unit testing.
@@ -211,7 +213,7 @@ func (l *IPRateLimiter) TrackedIPs() int {
 // TrustProxyHeaders and TrustedProxyHops.
 func (l *IPRateLimiter) ClientIP(r *http.Request) string {
 	if l.trustProxyHeaders {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if xff := joinHeaderValues(r.Header.Values("X-Forwarded-For")); xff != "" {
 			if ip := parseForwardedFor(xff, l.trustedProxyHops); ip != "" {
 				return ip
 			}
@@ -262,6 +264,16 @@ func (l *IPRateLimiter) sweepIdleLocked(now time.Time, limit int) {
 		delete(l.buckets, bucket.ip)
 		l.lru.Remove(oldest)
 	}
+}
+
+func joinHeaderValues(values []string) string {
+	var nonEmpty []string
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			nonEmpty = append(nonEmpty, trimmed)
+		}
+	}
+	return strings.Join(nonEmpty, ",")
 }
 
 func parseForwardedFor(header string, hops int) string {
