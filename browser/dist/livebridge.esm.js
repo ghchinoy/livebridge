@@ -900,27 +900,27 @@ function k(e) {
 async function se(e) {
 	return typeof e == "string" ? e : e instanceof ArrayBuffer ? O.decode(e) : ArrayBuffer.isView(e) ? O.decode(new Uint8Array(e.buffer, e.byteOffset, e.byteLength)) : typeof Blob < "u" && e instanceof Blob ? await e.text() : String(e);
 }
-function A(e) {
+function ce(e) {
 	let t = JSON.parse(e);
 	if (!t || typeof t != "object" || Array.isArray(t)) return [];
 	let n = t;
 	return Array.isArray(n.events) ? n.events.filter((e) => !!e && typeof e == "object" && !Array.isArray(e)) : [n];
 }
 // ts/live-webrtc.ts
-var j = "gemini-live-duplex-1", M = "X-Livebridge-Session", ce = 65536, le = .72, ue = 1 << 20;
-function N(e) {
+var A = "gemini-live-duplex-1", j = "X-Livebridge-Session", le = 65536, ue = .72, de = 1 << 20;
+function M(e) {
 	return e !== null && (typeof e == "object" || typeof e == "function") && typeof e.then == "function";
 }
-function P(e) {
+function N(e) {
 	return typeof e == "string" ? e : "";
 }
-function de(e) {
+function et(e) {
 	return typeof e == "number" && Number.isFinite(e) ? e : 0;
 }
-function F(e) {
+function P(e) {
 	return e && typeof e == "object" && !Array.isArray(e) ? e : null;
 }
-function I() {
+function F() {
 	return {
 		audioSeconds: 0,
 		audioVideoSeconds: 0,
@@ -931,15 +931,15 @@ function I() {
 		legs: 0
 	};
 }
-function L(e) {
+function I(e) {
 	return e instanceof Error ? e.message : String(e);
 }
-var R = class {
+var L = class {
 	constructor(e = {}) {
-		this.kind = "webrtc", this.transcriptAssembler = new v(), this.rollingCaptions = new w(), this.status = "Idle", this.isTerminating = !1, this.sessionMode = "voice", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.options = {}, this.session = null, this.pc = null, this.clientDC = null, this.generation = 0, this.connectToken = 0, this.inbox = Promise.resolve(), this.micStream = null, this.micTrack = null, this.micMuted = !1, this.audioContext = null, this.rmsTimer = null, this.audioEl = null, this.muted = !1, this.videoSender = null, this.videoTrack = null, this.committedUsage = I(), this.legUsage = I(), this.legCount = 0, this.reconnecting = !1, this.tokenRevoked = !1, this.finalized = !1, this.notifiedDisconnect = !1, this.completionWaiter = null, this.terminateTimer = null, this.seenCalls = /* @__PURE__ */ new Set(), this.settings = e, e.audioElement && (this.audioEl = e.audioElement);
+		this.kind = "webrtc", this.transcriptAssembler = new v(), this.rollingCaptions = new w(), this.status = "Idle", this.isTerminating = !1, this.sessionMode = "voice", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.options = {}, this.session = null, this.pc = null, this.clientDC = null, this.generation = 0, this.connectToken = 0, this.inbox = Promise.resolve(), this.micStream = null, this.micTrack = null, this.micMuted = !1, this.audioContext = null, this.rmsTimer = null, this.audioEl = null, this.muted = !1, this.videoSender = null, this.videoTrack = null, this.committedUsage = F(), this.legUsage = F(), this.legCount = 0, this.reconnecting = !1, this.tokenRevoked = !1, this.finalized = !1, this.notifiedDisconnect = !1, this.completionWaiter = null, this.terminateTimer = null, this.seenCalls = /* @__PURE__ */ new Set(), this.settings = e, e.audioElement && (this.audioEl = e.audioElement);
 	}
 	get capabilities() {
-		let e = this.sessionModel === j;
+		let e = this.sessionModel === A;
 		return {
 			transport: "webrtc",
 			fullDuplex: e,
@@ -979,27 +979,27 @@ var R = class {
 	async connect(e) {
 		this.release(!1);
 		let t = ++this.connectToken;
-		this.options = e, this.finalized = !1, this.notifiedDisconnect = !1, this.tokenRevoked = !1, this.isTerminating = !1, this.status = "Connecting...", this.sessionModel = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.session = null, this.committedUsage = I(), this.legUsage = I(), this.legCount = 0, this.seenCalls.clear(), this.transcriptAssembler.reset(), this.rollingCaptions.reset(), this.options.onStateChange?.();
+		this.options = e, this.finalized = !1, this.notifiedDisconnect = !1, this.tokenRevoked = !1, this.isTerminating = !1, this.status = "Connecting...", this.sessionModel = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.session = null, this.committedUsage = F(), this.legUsage = F(), this.legCount = 0, this.seenCalls.clear(), this.transcriptAssembler.reset(), this.rollingCaptions.reset(), this.options.onStateChange?.();
 		try {
 			let n = e.endpoint ?? e.url;
 			if (!n) throw Error("LiveWebRTCTransport requires an endpoint.");
 			if (await this.openPeer(async (t) => {
-				let r = F(e.initialPayload) ?? {}, i = await this.resolveHeaders(), a = await this.postJson(n, {
+				let r = P(e.initialPayload) ?? {}, i = await this.resolveHeaders(), a = await this.postJson(n, {
 					...r,
 					offerSdp: t
 				}, i), o = {
-					interactionId: P(a.interactionId),
-					model: P(a.model),
-					sessionToken: P(a.sessionToken),
-					toolEndpoint: P(a.toolEndpoint),
-					reconnectEndpoint: P(a.reconnectEndpoint),
-					closeEndpoint: P(a.closeEndpoint),
+					interactionId: N(a.interactionId),
+					model: N(a.model),
+					sessionToken: N(a.sessionToken),
+					toolEndpoint: N(a.toolEndpoint),
+					reconnectEndpoint: N(a.reconnectEndpoint),
+					closeEndpoint: N(a.closeEndpoint),
 					serverTools: new Set(Array.isArray(a.serverTools) ? a.serverTools.filter((e) => typeof e == "string") : []),
-					authToken: P(a.authToken),
-					webrtcUrl: P(a.webrtcUrl)
+					authToken: N(a.authToken),
+					webrtcUrl: N(a.webrtcUrl)
 				};
 				if (this.session = o, this.sessionModel = o.model, this.resumptionHandle = o.interactionId, this.resumable = !!(o.reconnectEndpoint || o.authToken && o.webrtcUrl), Array.isArray(a.warnings)) for (let e of a.warnings) typeof e == "string" && e && this.options.onWarning?.(e);
-				let s = P(a.answerSdp);
+				let s = N(a.answerSdp);
 				if (s) return s;
 				if (o.authToken && o.webrtcUrl) return this.directAnswer(t, o);
 				throw Error("Broker response had no answerSdp or authToken.");
@@ -1007,7 +1007,7 @@ var R = class {
 			this.legCount = 1, this.status = this.isConnected ? "Connected" : "Negotiating...", this.options.onStateChange?.();
 		} catch (e) {
 			if (t !== this.connectToken) return;
-			this.status = "Error connecting", this.options.onWarning?.(`WebRTC connection failed: ${L(e)}`), this.finalize("Error connecting");
+			this.status = "Error connecting", this.options.onWarning?.(`WebRTC connection failed: ${I(e)}`), this.finalize("Error connecting");
 		}
 	}
 	async openPeer(e, t) {
@@ -1037,7 +1037,7 @@ var R = class {
 	async directAnswer(e, t) {
 		let n = new URL(t.webrtcUrl, globalThis.location?.href);
 		n.searchParams.has("auth_token") || n.searchParams.set("auth_token", t.authToken);
-		let r = await this.postJson(n.toString(), { offer_sdp: e }), i = P(r.answer_sdp) || P(r.answerSdp);
+		let r = await this.postJson(n.toString(), { offer_sdp: e }), i = N(r.answer_sdp) || N(r.answerSdp);
 		if (!i) throw Error(":webrtc response had no answer_sdp.");
 		return i;
 	}
@@ -1046,7 +1046,7 @@ var R = class {
 	}
 	resolveHeaders(e = this.settings.headers, t = this.options.headers) {
 		let n = typeof e == "function" ? e() : e, r = typeof t == "function" ? t() : t;
-		return N(n) || N(r) ? Promise.all([n, r]).then(([e, t]) => ({
+		return M(n) || M(r) ? Promise.all([n, r]).then(([e, t]) => ({
 			...e ?? {},
 			...t ?? {}
 		})) : {
@@ -1070,7 +1070,7 @@ var R = class {
 			} catch {}
 			throw Error(`HTTP ${r.status}${e ? `: ${e}` : ""}`);
 		}
-		return F(await r.json()) ?? {};
+		return P(await r.json()) ?? {};
 	}
 	waitForIce(e) {
 		return e.iceGatheringState === "complete" ? Promise.resolve() : new Promise((t) => {
@@ -1102,14 +1102,14 @@ var R = class {
 		this.inbox = this.inbox.then(async () => {
 			try {
 				let t = await se(e);
-				for (let e of A(t)) this.handleEvent(e);
+				for (let e of ce(t)) this.handleEvent(e);
 			} catch (e) {
 				console.error("Error handling WebRTC event", e);
 			}
 		});
 	}
 	handleEvent(e) {
-		let t = P(e.event_type);
+		let t = N(e.event_type);
 		switch (t) {
 			case "output.transcript.start":
 			case "output.transcript.delta":
@@ -1132,7 +1132,7 @@ var R = class {
 				this.completionWaiter?.();
 				break;
 			case "interaction.status_update": {
-				let t = P(e.status);
+				let t = N(e.status);
 				t && (this.interactionStatus = t, this.options.onInteractionStatus?.(t), this.options.onStateChange?.());
 				break;
 			}
@@ -1140,8 +1140,8 @@ var R = class {
 				this.options.onProactiveAlert?.(e);
 				break;
 			case "error": {
-				let t = F(e.error);
-				this.options.onWarning?.(P(t?.message) || P(e.message) || "Live interaction error.");
+				let t = P(e.error);
+				this.options.onWarning?.(N(t?.message) || N(e.message) || "Live interaction error.");
 				break;
 			}
 			case "step.start":
@@ -1152,15 +1152,15 @@ var R = class {
 		}
 	}
 	handleTranscript(e, t) {
-		let n = P(t.transcript_id), r = t.source === "user" ? "user" : "assistant";
-		n && (e === "output.transcript.start" ? this.transcriptAssembler.startStreamTurn(n, r) : e === "output.transcript.delta" ? this.transcriptAssembler.appendStreamDelta(n, P(t.text), {
+		let n = N(t.transcript_id), r = t.source === "user" ? "user" : "assistant";
+		n && (e === "output.transcript.start" ? this.transcriptAssembler.startStreamTurn(n, r) : e === "output.transcript.delta" ? this.transcriptAssembler.appendStreamDelta(n, N(t.text), {
 			isInterim: t.transcription_type === "interim",
 			role: r
 		}) : this.transcriptAssembler.stopStreamTurn(n)), this.rollingCaptions.handleEvent(t), this.options.onStateChange?.();
 	}
 	handleUsage(e) {
-		let t = F(e.usage) ?? e, n = (...e) => {
-			for (let n of e) if (typeof t[n] == "number") return de(t[n]);
+		let t = P(e.usage) ?? e, n = (...e) => {
+			for (let n of e) if (typeof t[n] == "number") return et(t[n]);
 			return 0;
 		};
 		this.legUsage = {
@@ -1176,12 +1176,12 @@ var R = class {
 		(this.options.onUsage ?? this.settings.onUsage)?.(r);
 	}
 	handleFunctionCall(e) {
-		let t = P(e.call_id) || P(e.id), n = P(e.name);
+		let t = N(e.call_id) || N(e.id), n = N(e.name);
 		if (!t || !n || this.seenCalls.has(t)) return;
 		this.seenCalls.add(t);
-		let r = F(e.arguments);
+		let r = P(e.arguments);
 		if (!r && typeof e.arguments == "string") try {
-			r = F(JSON.parse(e.arguments));
+			r = P(JSON.parse(e.arguments));
 		} catch {
 			r = null;
 		}
@@ -1201,16 +1201,16 @@ var R = class {
 		let i;
 		try {
 			let a = { ...await this.resolveHeaders() };
-			e.sessionToken && (a[M] = e.sessionToken);
+			e.sessionToken && (a[j] = e.sessionToken);
 			let o = await this.postJson(e.toolEndpoint, {
 				interactionId: e.interactionId,
 				callId: t,
 				name: n,
 				args: r
 			}, a);
-			i = F(o.result) ?? o;
+			i = P(o.result) ?? o;
 		} catch (e) {
-			i = { error: L(e) };
+			i = { error: I(e) };
 		}
 		this.sendToolResult(t, n, i);
 	}
@@ -1237,14 +1237,14 @@ var R = class {
 		this.trySendVideoFrame(e, t, n);
 	}
 	get maxVideoFrameBytes() {
-		let e = this.pc?.sctp?.maxMessageSize ?? ce;
-		return Math.floor(e * le);
+		let e = this.pc?.sctp?.maxMessageSize ?? le;
+		return Math.floor(e * ue);
 	}
 	trySendVideoFrame(e, t, n) {
 		let r = this.clientDC;
 		if (!r || r.readyState !== "open") return !1;
 		let i = T(e), a = this.maxVideoFrameBytes;
-		return i > a ? (this.options.onWarning?.(`Dropped ${n} video frame: ${i} bytes exceeds the ${a} byte DataChannel ceiling.`), !1) : r.bufferedAmount > ue ? !1 : this.sendJson({
+		return i > a ? (this.options.onWarning?.(`Dropped ${n} video frame: ${i} bytes exceeds the ${a} byte DataChannel ceiling.`), !1) : r.bufferedAmount > de ? !1 : this.sendJson({
 			event_type: "input.video.append",
 			stream_id: n,
 			mime_type: t,
@@ -1282,7 +1282,7 @@ var R = class {
 			if (!this.micTrack) throw Error("no audio track");
 			e.addTrack(this.micTrack, this.micStream);
 		} catch (t) {
-			this.options.onWarning?.(`Microphone unavailable: ${L(t)}`), e.addTransceiver("audio", { direction: "recvonly" });
+			this.options.onWarning?.(`Microphone unavailable: ${I(t)}`), e.addTransceiver("audio", { direction: "recvonly" });
 		}
 	}
 	startMeter() {
@@ -1303,7 +1303,7 @@ var R = class {
 				this.emitRms(e);
 			}, this.settings.rmsIntervalMs ?? 50);
 		} catch (e) {
-			this.options.onWarning?.(`Mic metering unavailable: ${L(e)}`);
+			this.options.onWarning?.(`Mic metering unavailable: ${I(e)}`);
 		}
 	}
 	setMicMuted(e) {
@@ -1335,13 +1335,13 @@ var R = class {
 			if (this.sendJson({ event_type: "interaction.disconnect" }), this.commitLegUsage(), this.status = "Reconnecting...", this.options.onStateChange?.(), this.closePeer(), await this.openPeer(async (t) => {
 				if (e.reconnectEndpoint) {
 					let n = { ...await this.resolveHeaders() };
-					e.sessionToken && (n[M] = e.sessionToken);
+					e.sessionToken && (n[j] = e.sessionToken);
 					let r = await this.postJson(e.reconnectEndpoint, {
 						interactionId: e.interactionId,
 						offerSdp: t
-					}, n), i = P(r.sessionToken);
+					}, n), i = N(r.sessionToken);
 					i && (e.sessionToken = i);
-					let a = P(r.answerSdp);
+					let a = N(r.answerSdp);
 					if (!a) throw Error("Reconnect response had no answerSdp.");
 					return a;
 				}
@@ -1351,7 +1351,7 @@ var R = class {
 			this.legCount++, this.status = this.isConnected ? "Connected" : "Negotiating...", this.options.onStateChange?.();
 		} catch (e) {
 			if (t !== this.connectToken) return;
-			this.options.onWarning?.(`WebRTC reconnect failed: ${L(e)}`), this.finalize();
+			this.options.onWarning?.(`WebRTC reconnect failed: ${I(e)}`), this.finalize();
 		} finally {
 			this.reconnecting = !1;
 		}
@@ -1366,7 +1366,7 @@ var R = class {
 			thoughtTokens: e.thoughtTokens + t.thoughtTokens,
 			googleSearches: e.googleSearches + t.googleSearches,
 			legs: 0
-		}, this.legUsage = I();
+		}, this.legUsage = F();
 	}
 	terminate() {
 		if (this.isTerminating || this.finalized) return;
@@ -1397,7 +1397,7 @@ var R = class {
 		this.tokenRevoked = !0;
 		let t = this.fetcher(), n = e.closeEndpoint, r = e.sessionToken, i = (e) => {
 			let i = { ...e };
-			r && (i[M] = r);
+			r && (i[j] = r);
 			try {
 				Promise.resolve(t(n, {
 					method: "DELETE",
@@ -1408,7 +1408,7 @@ var R = class {
 		};
 		try {
 			let e = this.resolveHeaders();
-			N(e) ? e.then(i, () => {}) : i(e);
+			M(e) ? e.then(i, () => {}) : i(e);
 		} catch {}
 	}
 	detachVideo() {
@@ -1427,7 +1427,7 @@ var R = class {
 	}
 };
 // ts/pcm-mic.ts
-async function z() {
+async function R() {
 	let e = new AudioContext({ sampleRate: 16e3 }), t = URL.createObjectURL(new Blob(["\n      class PcmProcessor extends AudioWorkletProcessor {\n        constructor() {\n          super();\n          this.bufferSize = 2048;\n          this.buffer = new Int16Array(this.bufferSize);\n          this.offset = 0;\n        }\n\n        process(inputs) {\n          const input = inputs[0];\n          if (input && input.length > 0) {\n            const channel = input[0];\n            for (let i = 0; i < channel.length; i++) {\n              const s = Math.max(-1, Math.min(1, channel[i]));\n              this.buffer[this.offset] = s < 0 ? s * 0x8000 : s * 0x7FFF;\n              this.offset++;\n\n              if (this.offset >= this.bufferSize) {\n                this.port.postMessage(this.buffer);\n                this.offset = 0;\n              }\n            }\n          }\n          return true;\n        }\n      }\n      registerProcessor('pcm-processor', PcmProcessor);\n    "], { type: "application/javascript" }));
 	try {
 		await e.audioWorklet.addModule(t);
@@ -1438,28 +1438,28 @@ async function z() {
 	}
 	return e;
 }
-var et = new Uint8Array(new Uint16Array([258]).buffer)[0] === 2, B = 8192;
-function V(e) {
-	if (et) return new Uint8Array(e.buffer, e.byteOffset, e.byteLength);
+var tt = new Uint8Array(new Uint16Array([258]).buffer)[0] === 2, z = 8192;
+function B(e) {
+	if (tt) return new Uint8Array(e.buffer, e.byteOffset, e.byteLength);
 	let t = new ArrayBuffer(e.byteLength), n = new DataView(t);
 	for (let t = 0; t < e.length; t++) n.setInt16(t * 2, e[t], !0);
 	return new Uint8Array(t);
 }
-function H(e) {
+function V(e) {
 	let t = e.byteLength;
 	if (t === 0) return "";
 	if (function(e) {
 		return typeof e.toBase64 == "function";
 	}(e)) return e.toBase64();
-	if (t <= B) return btoa(String.fromCharCode.apply(null, e));
+	if (t <= z) return btoa(String.fromCharCode.apply(null, e));
 	let n = [];
-	for (let r = 0; r < t; r += B) {
-		let i = Math.min(r + B, t);
+	for (let r = 0; r < t; r += z) {
+		let i = Math.min(r + z, t);
 		n.push(String.fromCharCode.apply(null, e.subarray(r, i)));
 	}
 	return btoa(n.join(""));
 }
-function U(e) {
+function H(e) {
 	if (e.length === 0) return 0;
 	let t = 0;
 	for (let n = 0; n < e.length; n++) {
@@ -1468,7 +1468,7 @@ function U(e) {
 	}
 	return Math.min(1, Math.sqrt(t / e.length));
 }
-var W = class {
+var U = class {
 	constructor(e = {}) {
 		this.isRecording = !1, this.isSoftMuted = !1, this.audioContext = null, this.audioWorkletNode = null, this.mediaStream = null, this.startToken = 0, this.callbacks = e;
 	}
@@ -1491,7 +1491,7 @@ var W = class {
 				return;
 			}
 			if (this.mediaStream && this.mediaStream.getTracks().forEach((e) => e.stop()), this.mediaStream = n, !this.audioContext) {
-				let e = await z();
+				let e = await R();
 				if (t !== this.startToken) {
 					e.close().catch(() => {}), this.stop({ emitAudioStreamEnd: !1 });
 					return;
@@ -1509,7 +1509,7 @@ var W = class {
 					return;
 				}
 				let n = t.data;
-				this.callbacks.onRmsLevel?.(U(n)), e(H(V(n)));
+				this.callbacks.onRmsLevel?.(H(n)), e(V(B(n)));
 			}, r.connect(this.audioWorkletNode), this.isRecording = !0, this.callbacks.onStateChange?.(!0);
 		} catch (e) {
 			this.stop({ emitAudioStreamEnd: !1 }), this.callbacks.onError?.(e);
@@ -1519,7 +1519,7 @@ var W = class {
 		let t = this.isRecording && !this.isSoftMuted;
 		this.startToken++, this.audioWorkletNode &&= (this.audioWorkletNode.port.onmessage = null, this.audioWorkletNode.disconnect(), null), this.mediaStream &&= (this.mediaStream.getTracks().forEach((e) => e.stop()), null), this.audioContext &&= (this.audioContext.close().catch(() => {}), null), this.isRecording && (this.isRecording = !1, this.callbacks.onStateChange?.(!1)), t && e?.emitAudioStreamEnd !== !1 && this.callbacks.onAudioStreamEnd?.();
 	}
-}, G = class {
+}, W = class {
 	constructor(e = {}) {
 		this.hasReceivedAudio = !1, this.isMuted = !1, this.sampleRate = 24e3, this.audioContext = null, this.analyserNode = null, this.outputGainNode = null, this.audioQueue = [], this.activeSources = /* @__PURE__ */ new Set(), this.nextPlayTime = 0, this.callbacks = e;
 	}
@@ -1585,7 +1585,7 @@ var W = class {
 		}
 		e && this.activeSources.size > 0 && this.callbacks.onPlayingChange?.(!0);
 	}
-}, K = class {
+}, G = class {
 	constructor(e = {}) {
 		this.isCameraActive = !1, this.isScreenShareActive = !1, this.cameraStream = null, this.cameraIntervalId = null, this.cameraInternalVideo = null, this.screenStream = null, this.screenIntervalId = null, this.screenInternalVideo = null, this.cameraToken = 0, this.screenToken = 0, this.callbacks = e;
 	}
@@ -1678,9 +1678,9 @@ var W = class {
 		let t = document.createElement("video");
 		return t.muted = !0, t.playsInline = !0, e === "camera" ? this.cameraInternalVideo = t : this.screenInternalVideo = t, t;
 	}
-}, tt = class extends EventTarget {
+}, nt = class extends EventTarget {
 	constructor(e = {}) {
-		super(), this.micRms = 0, this.lastWarning = "", this.attachedVideoEl = null, this.inFlightPageTools = /* @__PURE__ */ new Map(), this.initOpts = e, this.mode = e.mode ?? "audio", e.transport ? (this.activeTransport = e.transport, e.transport instanceof S ? (this.socket = e.transport.client, this.socketTransport = e.transport) : (this.socket = new x(), this.socketTransport = new S(this.socket))) : (this.socket = new x(), this.socketTransport = new S(this.socket), this.activeTransport = this.socketTransport), this.chime = new c(e.chimePreset ?? "soft"), this.toolHost = e.toolHost ?? null, this.mic = new W({
+		super(), this.micRms = 0, this.lastWarning = "", this.attachedVideoEl = null, this.inFlightPageTools = /* @__PURE__ */ new Map(), this.initOpts = e, this.mode = e.mode ?? "audio", e.transport ? (this.activeTransport = e.transport, e.transport instanceof S ? (this.socket = e.transport.client, this.socketTransport = e.transport) : (this.socket = new x(), this.socketTransport = new S(this.socket))) : (this.socket = new x(), this.socketTransport = new S(this.socket), this.activeTransport = this.socketTransport), this.chime = new c(e.chimePreset ?? "soft"), this.toolHost = e.toolHost ?? null, this.mic = new U({
 			onStateChange: () => {
 				this.mic.isRecording || (this.micRms = 0), this.emitChange();
 			},
@@ -1693,12 +1693,12 @@ var W = class {
 			onAudioStreamEnd: () => {
 				this.activeTransport.isConnected && !this.activeTransport.isTerminating && this.activeTransport.sendAudioStreamEnd();
 			}
-		}), this.pcmPlayer = new G({
+		}), this.pcmPlayer = new W({
 			onStateChange: () => this.emitChange(),
 			onPlayingChange: () => this.emitChange()
 		}), this.fmp4Player = new ee({ onFirstChunk: () => {
 			this.onFirstVideoChunkCb?.(), this.emitChange();
-		} }), this.vision = new K({
+		} }), this.vision = new G({
 			intervalMs: e.visionIntervalMs ?? 1e3,
 			onStateChange: () => this.emitChange(),
 			onError: (e, t) => this.initOpts.onError?.(e, t)
@@ -1723,10 +1723,10 @@ var W = class {
 		return this.activeTransport.transcript;
 	}
 	get rollingCaptions() {
-		return this.activeTransport instanceof R ? this.activeTransport.rollingCaptions : null;
+		return this.activeTransport instanceof L ? this.activeTransport.rollingCaptions : null;
 	}
 	get usage() {
-		return this.activeTransport instanceof R ? this.activeTransport.usage : null;
+		return this.activeTransport instanceof L ? this.activeTransport.usage : null;
 	}
 	get sessionModel() {
 		return this.activeTransport.sessionModel;
@@ -1744,10 +1744,10 @@ var W = class {
 		return this.activeTransport.resumable;
 	}
 	get isRecording() {
-		return this.activeTransport instanceof R ? this.activeTransport.isConnected && !this.activeTransport.isMicMuted : this.mic.isRecording;
+		return this.activeTransport instanceof L ? this.activeTransport.isConnected && !this.activeTransport.isMicMuted : this.mic.isRecording;
 	}
 	get isMuted() {
-		return this.activeTransport instanceof R ? this.activeTransport.isMuted : this.mode === "avatar" ? this.attachedVideoEl?.muted ?? !1 : this.pcmPlayer.isMuted;
+		return this.activeTransport instanceof L ? this.activeTransport.isMuted : this.mode === "avatar" ? this.attachedVideoEl?.muted ?? !1 : this.pcmPlayer.isMuted;
 	}
 	get isCameraActive() {
 		return this.vision.isCameraActive;
@@ -1759,10 +1759,10 @@ var W = class {
 		this.attachedVideoEl = e, e ? this.fmp4Player.attach(e) : this.fmp4Player.destroy();
 	}
 	createHudChannel(e) {
-		return this.activeTransport instanceof R ? this.activeTransport.createHudChannel(e) : null;
+		return this.activeTransport instanceof L ? this.activeTransport.createHudChannel(e) : null;
 	}
 	async setVideoTrack(e) {
-		this.activeTransport instanceof R && (await this.activeTransport.setVideoTrack(e), this.emitChange());
+		this.activeTransport instanceof L && (await this.activeTransport.setVideoTrack(e), this.emitChange());
 	}
 	resolveTransportKind(e) {
 		return e.transport === "webrtc" || e.transport === "websocket" ? e.transport : e.transport === "auto" ? e.duplex !== void 0 || e.webrtc !== void 0 || typeof e.endpoint == "string" && e.endpoint.startsWith("/api/") || e.initialPayload?.liveModel === "gemini-live-duplex-1" ? "webrtc" : "websocket" : this.initOpts.transport?.kind === "webrtc" ? "webrtc" : "websocket";
@@ -1779,13 +1779,13 @@ var W = class {
 		}, r = (t) => {
 			e.webrtc?.onStep?.(t), e.onStep?.(t), this.dispatchEvent(new CustomEvent("step", { detail: t }));
 		};
-		this.resolveTransportKind(e) === "webrtc" ? (this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new R({
+		this.resolveTransportKind(e) === "webrtc" ? (this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new L({
 			...e.webrtc,
 			onRmsLevel: t,
 			onUsage: n,
 			onStep: r
 		})) : this.activeTransport.kind !== "websocket" && (this.activeTransport.cleanup(), this.activeTransport = this.socketTransport);
-		let i = this.activeTransport instanceof R ? this.activeTransport : null;
+		let i = this.activeTransport instanceof L ? this.activeTransport : null;
 		i && (this.mic.stop({ emitAudioStreamEnd: !1 }), i.setMicMuted(e.autoStartMic === !1)), e.videoElement !== void 0 && this.attachVideoElement(e.videoElement), !i && this.mode === "audio" && this.pcmPlayer.init(24e3);
 		let a = {};
 		e.thinkingBudget !== void 0 && (a.thinkingBudget = e.thinkingBudget), e.thinkingLevel !== void 0 && (a.thinkingLevel = e.thinkingLevel), e.includeThoughts !== void 0 && (a.includeThoughts = e.includeThoughts), e.sessionResumption !== void 0 && (a.sessionResumption = e.sessionResumption), e.resumptionHandle !== void 0 && (a.resumptionHandle = e.resumptionHandle), e.resumptionTransparent !== void 0 && (a.resumptionTransparent = e.resumptionTransparent), e.turnCoverage !== void 0 && (a.turnCoverage = e.turnCoverage), e.mediaResolution !== void 0 && (a.mediaResolution = e.mediaResolution), e.duplex && (e.duplex.backchannel && (a.backchannel = e.duplex.backchannel), e.duplex.interruption && (a.interruption = e.duplex.interruption), e.duplex.silentSeedInput !== void 0 && (a.silentSeedInput = e.duplex.silentSeedInput), e.duplex.enableVisualHud !== void 0 && (a.enableVisualHud = e.duplex.enableVisualHud), e.duplex.greetFirst !== void 0 && (a.greetFirst = e.duplex.greetFirst), e.duplex.standbyIdleTimeoutSeconds !== void 0 && (a.standbyIdleTimeoutSeconds = e.duplex.standbyIdleTimeoutSeconds));
@@ -1849,7 +1849,7 @@ var W = class {
 				e.onGoAway?.(t), this.dispatchEvent(new CustomEvent("goaway", { detail: t }));
 			},
 			onProactiveAlert: (t) => {
-				if (this.mode === "audio" && !(this.activeTransport instanceof R) && (this.pcmPlayer.init(24e3), this.pcmPlayer.context)) {
+				if (this.mode === "audio" && !(this.activeTransport instanceof L) && (this.pcmPlayer.init(24e3), this.pcmPlayer.context)) {
 					let e = this.chime.playAmbientCue(this.pcmPlayer.context);
 					this.pcmPlayer.deferPlayback(e);
 				}
@@ -1872,16 +1872,16 @@ var W = class {
 		await this.activeTransport.connect(c), !i && e.autoStartMic !== !1 && await this.startMic();
 	}
 	async startMic() {
-		this.activeTransport instanceof R ? (this.activeTransport.setMicMuted(!1), this.emitChange()) : await this.mic.start((e) => this.activeTransport.sendAudioChunk(e));
+		this.activeTransport instanceof L ? (this.activeTransport.setMicMuted(!1), this.emitChange()) : await this.mic.start((e) => this.activeTransport.sendAudioChunk(e));
 	}
 	stopMic() {
-		this.activeTransport instanceof R ? (this.activeTransport.setMicMuted(!0), this.emitChange()) : this.mic.stop();
+		this.activeTransport instanceof L ? (this.activeTransport.setMicMuted(!0), this.emitChange()) : this.mic.stop();
 	}
 	async toggleMic() {
-		this.activeTransport instanceof R ? (this.activeTransport.setMicMuted(!this.activeTransport.isMicMuted), this.emitChange()) : await this.mic.toggle((e) => this.activeTransport.sendAudioChunk(e));
+		this.activeTransport instanceof L ? (this.activeTransport.setMicMuted(!this.activeTransport.isMicMuted), this.emitChange()) : await this.mic.toggle((e) => this.activeTransport.sendAudioChunk(e));
 	}
 	setMuted(e) {
-		this.activeTransport instanceof R && this.activeTransport.setMuted(e), this.pcmPlayer.setMuted(e), this.attachedVideoEl && (this.attachedVideoEl.muted = e), this.emitChange();
+		this.activeTransport instanceof L && this.activeTransport.setMuted(e), this.pcmPlayer.setMuted(e), this.attachedVideoEl && (this.attachedVideoEl.muted = e), this.emitChange();
 	}
 	toggleMute() {
 		this.setMuted(!this.isMuted);
@@ -1934,7 +1934,7 @@ var W = class {
 	emitChange() {
 		this.initOpts.onStateChange?.(), this.dispatchEvent(new Event("change"));
 	}
-}, nt = "https://www.gstatic.com/pantheon/images/aiplatform/vertex_ai_studio/avatars", q = [
+}, rt = "https://www.gstatic.com/pantheon/images/aiplatform/vertex_ai_studio/avatars", K = [
 	"Ben",
 	"Carmen",
 	"Ingrid",
@@ -1946,7 +1946,7 @@ var W = class {
 	"Piper",
 	"Sam",
 	"Vera"
-], J = /* @__PURE__ */ "Achernar.Achird.Algenib.Algieba.Alnilam.Aoede.Autonoe.Callirrhoe.Charon.Despina.Enceladus.Erinome.Fenrir.Gacrux.Iapetus.Kore.Laomedeia.Leda.Orus.Puck.Pulcherrima.Rasalgethi.Sadachbia.Sadaltager.Schedar.Sulafat.Umbriel.Vindemiatrix.Zephyr.Zubenelgenubi".split("."), Y = {
+], q = /* @__PURE__ */ "Achernar.Achird.Algenib.Algieba.Alnilam.Aoede.Autonoe.Callirrhoe.Charon.Despina.Enceladus.Erinome.Fenrir.Gacrux.Iapetus.Kore.Laomedeia.Leda.Orus.Puck.Pulcherrima.Rasalgethi.Sadachbia.Sadaltager.Schedar.Sulafat.Umbriel.Vindemiatrix.Zephyr.Zubenelgenubi".split("."), J = {
 	Ben: "Puck",
 	Carmen: "Laomedeia",
 	Ingrid: "Kore",
@@ -1959,20 +1959,20 @@ var W = class {
 	Sam: "Schedar",
 	Vera: "Erinome"
 };
-function rt(e) {
-	return q.includes(e.trim());
-}
 function it(e) {
-	return J.includes(e.trim());
+	return K.includes(e.trim());
 }
 function at(e) {
-	return Y[e.trim()] ?? "";
+	return q.includes(e.trim());
 }
 function ot(e) {
-	let t = e.trim().toLowerCase();
-	return `${nt}/${t === "carmen" ? "carmen_2.png" : `${t}.png`}`;
+	return J[e.trim()] ?? "";
 }
-var st = Object.freeze({
+function st(e) {
+	let t = e.trim().toLowerCase();
+	return `${rt}/${t === "carmen" ? "carmen_2.png" : `${t}.png`}`;
+}
+var ct = Object.freeze({
 	responsiveAssistant: Object.freeze({
 		backchannel: "LOW",
 		interruption: "HIGH"
@@ -1989,9 +1989,85 @@ var st = Object.freeze({
 		backchannel: "HIGH",
 		interruption: "HIGH"
 	})
+}), Y = Object.freeze({
+	user: "You",
+	assistant: "Assistant",
+	tool: "Tool"
 });
+function X(e, t) {
+	return t?.[e]?.trim() || (Y[e] ?? "Assistant");
+}
+var lt = /* @__PURE__ */ new WeakMap();
+function ut(e) {
+	return e.interimText ? e.text ? `${e.text} ${e.interimText}` : e.interimText : e.text;
+}
+function dt(e, t) {
+	e.getAttribute("role") !== "log" && e.setAttribute("role", "log"), e.getAttribute("aria-live") !== "polite" && e.setAttribute("aria-live", "polite"), e.getAttribute("aria-relevant") !== "additions text" && e.setAttribute("aria-relevant", "additions text"), e.hasAttribute("aria-atomic") && e.removeAttribute("aria-atomic");
+	let n = t.ariaLabel ?? "Conversation transcript";
+	t.ariaLabel === void 0 && e.hasAttribute("aria-label") || e.setAttribute("aria-label", n), t.focusable !== !1 && !e.hasAttribute("tabindex") && e.setAttribute("tabindex", "0");
+}
+function en(e, t, n, r) {
+	let i = r.turnClassName ?? "turn", a = r.speakerClassName ?? "turn-speaker", o = r.textClassName ?? "turn-text", s = e.createElement("div");
+	s.className = `${i} ${t.type}`, s.dataset.speaker = t.type, t.isPartial && (s.dataset.partial = "true");
+	let c = e.createElement("div");
+	c.className = a, c.textContent = n.speakerLabel;
+	let l = e.createElement("div");
+	return l.className = o, l.dataset.transcriptText = "", l.textContent = n.text, s.append(c, l), {
+		element: s,
+		textElement: l
+	};
+}
+function tn(e) {
+	return e instanceof HTMLElement ? {
+		element: e,
+		textElement: e.querySelector("[data-transcript-text]") ?? e
+	} : {
+		element: e.element,
+		textElement: e.textElement ?? e.element.querySelector("[data-transcript-text]") ?? e.element
+	};
+}
+function nn(e, t, n = {}) {
+	dt(e, n);
+	let r = lt.get(e);
+	r || (r = { rendered: [] }, lt.set(e, r));
+	let i = t.length < r.rendered.length || r.rendered.some((e, n) => e.type !== t[n]?.type);
+	if (i) {
+		for (let e of r.rendered) e.element.remove();
+		r.rendered = [];
+	}
+	let a = i && t.length > 0;
+	for (let e = 0; e < r.rendered.length; e++) {
+		let i = t[e], o = r.rendered[e], s = ut(i), c = !!i.isPartial;
+		if (o.text !== s || o.isPartial !== c) {
+			let t = {
+				index: e,
+				speakerLabel: X(i.type, n.labels),
+				text: s
+			};
+			n.updateItem ? n.updateItem(o.element, i, t) : o.textElement && (o.textElement.textContent = s), c ? o.element.dataset.partial = "true" : delete o.element.dataset.partial, o.text = s, o.isPartial = c, a = !0;
+		}
+	}
+	for (let i = r.rendered.length; i < t.length; i++) {
+		let o = t[i], s = ut(o), c = {
+			index: i,
+			speakerLabel: X(o.type, n.labels),
+			text: s
+		}, l = n.renderItem ? tn(n.renderItem(o, c)) : en(e.ownerDocument, o, c, n);
+		o.isPartial ? l.element.dataset.partial = "true" : delete l.element.dataset.partial, e.appendChild(l.element), r.rendered.push({
+			element: l.element,
+			textElement: l.textElement ?? null,
+			type: o.type,
+			text: s,
+			isPartial: !!o.isPartial
+		}), a = !0;
+	}
+	if (a && n.autoScroll !== !1) {
+		let t = n.scrollContainer ?? e;
+		t.scrollTop = t.scrollHeight;
+	}
+}
 // ts/webmcp-host.ts
-function X(e = typeof document < "u" ? document : void 0) {
+function rn(e = typeof document < "u" ? document : void 0) {
 	if (!e) return null;
 	let t = e.modelContext;
 	return t && typeof t.registerTool == "function" && typeof t.getTools == "function" && typeof t.executeTool == "function" ? t : null;
@@ -2000,7 +2076,7 @@ var Z = class extends Error {
 	constructor(e) {
 		super(e), this.name = "WebmcpToolError";
 	}
-}, ct = class extends Event {
+}, an = class extends Event {
 	constructor(e, t, n, r, i, a) {
 		super("call"), this.caller = e, this.name = t, this.args = n, this.result = r, this.ms = i, this.imageDataUrl = a;
 	}
@@ -2008,7 +2084,7 @@ var Z = class extends Error {
 function Q(e) {
 	return JSON.stringify(e, (e, t) => t && typeof t == "object" && !Array.isArray(t) ? Object.fromEntries(Object.entries(t).sort(([e], [t]) => e < t ? -1 : +(e > t))) : t);
 }
-function lt(e) {
+function on(e) {
 	let t = {
 		...e.readOnly ? { readOnlyHint: !0 } : {},
 		...e.consequential ? { consequentialHint: !0 } : {},
@@ -2026,12 +2102,12 @@ function $(e) {
 	}
 	return t && typeof t == "object" && !Array.isArray(t) ? t : null;
 }
-var ut = /parse input arguments|not of type 'object'/i;
-function dt(e, t) {
+var sn = /parse input arguments|not of type 'object'/i;
+function cn(e, t) {
 	return e.source === void 0 ? e.window === void 0 || e.window === t : e.source === t;
 }
-var en = class extends EventTarget {
-	constructor(e = (e) => ({ signal: e }), t = X()) {
+var ln = class extends EventTarget {
+	constructor(e = (e) => ({ signal: e }), t = rn()) {
 		super(), this.running = /* @__PURE__ */ new Set(), this.externalCalls = 0, this.diagnostics = {
 			schemaType: "",
 			argsForm: null,
@@ -2058,7 +2134,7 @@ var en = class extends EventTarget {
 					description: t.description,
 					inputSchema: t.inputSchema,
 					...t.outputSchema === void 0 ? {} : { outputSchema: t.outputSchema },
-					annotations: lt(t),
+					annotations: on(t),
 					execute: async (e, n) => {
 						let r = await this.run(t, e == null ? {} : $(e) ?? e, n?.signal ?? new AbortController().signal, this.pendingOwn.get(t.name)?.shift()?.caller ?? "external");
 						return (r.imageDataUrl !== void 0 || r.scheduling !== void 0 || r.willContinue !== void 0) && this.lastOutputMetaByTool.set(t.name, {
@@ -2091,7 +2167,7 @@ var en = class extends EventTarget {
 	}
 	async list() {
 		if (this.mc) {
-			let e = typeof window < "u" ? window : void 0, t = (await this.mc.getTools()).filter((t) => dt(t, e));
+			let e = typeof window < "u" ? window : void 0, t = (await this.mc.getTools()).filter((t) => cn(t, e));
 			if (t.length) {
 				let e = t.find((e) => e.inputSchema !== null && e.inputSchema !== void 0)?.inputSchema ?? t[0].inputSchema;
 				this.diagnostics.schemaType = e === null ? "null" : typeof e;
@@ -2134,7 +2210,7 @@ var en = class extends EventTarget {
 		let i = { caller: r };
 		try {
 			if (this.mc) {
-				let r = typeof window < "u" ? window : void 0, a = (await this.mc.getTools()).find((t) => t.name === e && dt(t, r));
+				let r = typeof window < "u" ? window : void 0, a = (await this.mc.getTools()).find((t) => t.name === e && cn(t, r));
 				if (!a) return { result: { error: `Tool ${e} is not available right now.` } };
 				let o = a.inputSchema === void 0 || a.inputSchema === null || a.inputSchema === "" ? void 0 : $(a.inputSchema) ?? void 0;
 				if (!this.isOurs(a, o)) return { result: { error: `Tool ${e} on this page was not registered by this app; refusing to run it.` } };
@@ -2143,7 +2219,7 @@ var en = class extends EventTarget {
 				s.push(i), this.pendingOwn.set(e, s);
 				let c = await this.executeViaModelContext(a, t, n), l = this.lastOutputMetaByTool.get(e);
 				return this.lastOutputMetaByTool.delete(e), {
-					result: tn(c),
+					result: un(c),
 					...l
 				};
 			}
@@ -2172,7 +2248,7 @@ var en = class extends EventTarget {
 			return i.argsForm = a, e;
 		} catch (e) {
 			let t = e?.message || String(e);
-			if (i.argsForm !== null || n.aborted || !ut.test(t)) throw e;
+			if (i.argsForm !== null || n.aborted || !sn.test(t)) throw e;
 			i.firstError = `${a}: ${t}`;
 			let r = a === "string" ? "object" : "string", s = await o(r);
 			return i.argsForm = r, s;
@@ -2201,7 +2277,7 @@ var en = class extends EventTarget {
 		} finally {
 			this.running.delete(e.name), this.dispatchEvent(new Event("running"));
 		}
-		return this.dispatchEvent(new ct(r, e.name, t, a, Math.round(performance.now() - i), o)), {
+		return this.dispatchEvent(new an(r, e.name, t, a, Math.round(performance.now() - i), o)), {
 			result: a,
 			imageDataUrl: o,
 			...s === void 0 ? {} : { scheduling: s },
@@ -2209,7 +2285,7 @@ var en = class extends EventTarget {
 		};
 	}
 };
-function tn(e) {
+function un(e) {
 	if (e == null || e === "") return {};
 	if (typeof e == "object") return Array.isArray(e) ? { result: e } : e;
 	if (typeof e != "string") return { result: e };
@@ -2221,5 +2297,5 @@ function tn(e) {
 	}
 }
 // ts/index.ts
-var nn = "0.7.0";
-export { t as AVATAR_LANDSCAPE, e as AVATAR_PORTRAIT, o as CHIME_PRESETS, c as ChimeSynth, ae as DEFAULT_HUD_MAX_BYTES, j as DUPLEX_MODEL, st as DUPLEX_PRESETS, ee as Fmp4Player, ie as HUD_STREAM_ID, tt as LiveSession, x as LiveSocketClient, S as LiveSocketTransport, R as LiveWebRTCTransport, J as PREBUILT_VOICES, q as PRESET_AVATARS, Y as PRESET_AVATAR_VOICES, W as PcmMic, G as PcmPlayer, w as RollingCaptionAssembler, v as TranscriptAssembler, nn as VERSION, K as VisionCapture, D as VisualHudChannel, ct as WebmcpCallEvent, Z as WebmcpToolError, en as WebmcpToolHost, lt as annotationsFor, $ as asObject, T as base64ByteLength, b as base64ToArrayBuffer, Q as canonicalJSON, U as computeInt16Rms, z as createPcmCaptureContext, se as decodeDataChannelPayload, at as defaultVoiceForAvatar, y as describeCloseEvent, V as int16ArrayToLittleEndianBytes, it as isPrebuiltVoice, rt as isPresetAvatar, g as joinTranscriptDelta, X as nativeModelContext, s as normalizeChimePreset, k as normalizeWebRTCAnswerSdp, _ as parseToolCallItem, n as pickAvatarTarget, r as prepareAvatarImage, ot as presetAvatarImageUrl, i as resizeAndCropImage, a as resizeToMaxDimension, H as uint8ArrayToBase64, A as unpackInteractionsEvents };
+var dn = "0.7.0";
+export { t as AVATAR_LANDSCAPE, e as AVATAR_PORTRAIT, o as CHIME_PRESETS, c as ChimeSynth, ae as DEFAULT_HUD_MAX_BYTES, Y as DEFAULT_SPEAKER_LABELS, A as DUPLEX_MODEL, ct as DUPLEX_PRESETS, ee as Fmp4Player, ie as HUD_STREAM_ID, nt as LiveSession, x as LiveSocketClient, S as LiveSocketTransport, L as LiveWebRTCTransport, q as PREBUILT_VOICES, K as PRESET_AVATARS, J as PRESET_AVATAR_VOICES, U as PcmMic, W as PcmPlayer, w as RollingCaptionAssembler, v as TranscriptAssembler, dn as VERSION, G as VisionCapture, D as VisualHudChannel, an as WebmcpCallEvent, Z as WebmcpToolError, ln as WebmcpToolHost, on as annotationsFor, $ as asObject, T as base64ByteLength, b as base64ToArrayBuffer, Q as canonicalJSON, H as computeInt16Rms, R as createPcmCaptureContext, se as decodeDataChannelPayload, ot as defaultVoiceForAvatar, y as describeCloseEvent, X as getSpeakerLabel, B as int16ArrayToLittleEndianBytes, at as isPrebuiltVoice, it as isPresetAvatar, g as joinTranscriptDelta, rn as nativeModelContext, s as normalizeChimePreset, k as normalizeWebRTCAnswerSdp, _ as parseToolCallItem, n as pickAvatarTarget, r as prepareAvatarImage, st as presetAvatarImageUrl, i as resizeAndCropImage, a as resizeToMaxDimension, nn as syncTranscriptLog, V as uint8ArrayToBase64, ce as unpackInteractionsEvents };

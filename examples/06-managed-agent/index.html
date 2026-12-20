@@ -75,11 +75,18 @@
         flex-direction: column;
         gap: 0.6rem;
       }
+      #transcript:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
       .turn { padding: 0.55rem 0.8rem; border-radius: 10px; max-width: 85%; line-height: 1.45; font-size: 0.92rem; }
       .turn.user { align-self: flex-end; background: #1d4ed8; }
       .turn.assistant { align-self: flex-start; background: #334155; }
       .turn.tool { align-self: flex-start; background: #1e3a5f; font-family: ui-monospace, monospace; font-size: 0.82rem; }
       .turn.sandbox { align-self: flex-start; background: #064e3b; font-family: ui-monospace, monospace; font-size: 0.82rem; }
+      .turn-speaker { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 0.2rem; color: #cbd5e1; font-family: ui-sans-serif, system-ui, sans-serif; }
+      .turn.user .turn-speaker { color: #dbeafe; }
+      .turn.sandbox .turn-speaker { color: #a7f3d0; }
       #artifacts { display: flex; gap: 0.75rem; flex-wrap: wrap; }
       #artifacts img { max-width: 240px; border-radius: 10px; border: 1px solid var(--border); }
       form { display: flex; gap: 0.5rem; }
@@ -104,7 +111,7 @@
         <button id="mic" disabled>Mute Mic</button>
         <button id="end" class="danger" disabled>End Session</button>
       </div>
-      <div id="transcript" aria-live="polite"></div>
+      <div id="transcript" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation transcript" tabindex="0"></div>
       <div id="artifacts" aria-label="Sandbox artifacts"></div>
       <form id="text-form">
         <input id="text-input" placeholder="Ask the sandbox to run Python or plot a chart..." autocomplete="off" />
@@ -113,11 +120,24 @@
     </main>
 
     <script type="module">
-      import { LiveSession } from '/livebridge.js';
+      import { LiveSession, getSpeakerLabel } from '/livebridge.js';
 
       const el = (id) => document.getElementById(id);
       const session = new LiveSession({ mode: 'audio' });
       const sandboxSteps = [];
+
+      const createTurnNode = (cls, text) => {
+        const div = document.createElement('div');
+        div.className = `turn ${cls}`;
+        const speaker = document.createElement('div');
+        speaker.className = 'turn-speaker';
+        speaker.textContent = getSpeakerLabel(cls === 'sandbox' ? 'tool' : cls);
+        const body = document.createElement('div');
+        body.className = 'turn-text';
+        body.textContent = text;
+        div.append(speaker, body);
+        return div;
+      };
 
       const renderTranscript = () => {
         const pane = el('transcript');
@@ -125,26 +145,16 @@
         const turns = session.transcript;
         let stepIdx = 0;
 
-        const pushStep = (step) => {
-          const div = document.createElement('div');
-          div.className = 'turn sandbox';
-          div.textContent = step.text;
-          nodes.push(div);
-        };
-
         for (let i = 0; i < turns.length; i++) {
           while (stepIdx < sandboxSteps.length && sandboxSteps[stepIdx].afterIndex <= i) {
-            pushStep(sandboxSteps[stepIdx++]);
+            nodes.push(createTurnNode('sandbox', sandboxSteps[stepIdx++].text));
           }
           const item = turns[i];
           if (!item.text) continue;
-          const div = document.createElement('div');
-          div.className = `turn ${item.type}`;
-          div.textContent = item.text;
-          nodes.push(div);
+          nodes.push(createTurnNode(item.type, item.text));
         }
         while (stepIdx < sandboxSteps.length) {
-          pushStep(sandboxSteps[stepIdx++]);
+          nodes.push(createTurnNode('sandbox', sandboxSteps[stepIdx++].text));
         }
 
         pane.replaceChildren(...nodes);

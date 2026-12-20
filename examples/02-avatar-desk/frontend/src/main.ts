@@ -15,6 +15,7 @@
 import {
   LiveSession,
   prepareAvatarImage,
+  syncTranscriptLog,
   type LiveSessionMode,
 } from '@ghchinoy/livebridge';
 
@@ -80,16 +81,9 @@ session.addEventListener('change', () => {
   pipVideo.style.display =
     session.isCameraActive || session.isScreenShareActive ? 'block' : 'none';
 
-  const pane = $('transcript');
-  pane.replaceChildren(
-    ...session.transcript.map((item) => {
-      const div = document.createElement('div');
-      div.className = `bubble ${item.type}`;
-      div.textContent = item.text;
-      return div;
-    }),
-  );
-  pane.scrollTop = pane.scrollHeight;
+  syncTranscriptLog($('transcript'), session.transcript, {
+    turnClassName: 'bubble',
+  });
 });
 
 $('connect-btn').addEventListener('click', async () => {

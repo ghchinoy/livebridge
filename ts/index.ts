@@ -27,6 +27,7 @@ export * from './pcm-player.js';
 export * from './presets.js';
 export * from './rolling-captions.js';
 export * from './transcript-assembler.js';
+export * from './transcript-log.js';
 export * from './vision-capture.js';
 export * from './visual-hud.js';
 export * from './webmcp-host.js';
