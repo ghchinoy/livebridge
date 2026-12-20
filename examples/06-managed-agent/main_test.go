@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,8 +28,39 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 	"github.com/ghchinoy/livebridge/managedagent"
 )
+
+func redeemBootstrapCookie(t *testing.T, srvURL string, bootstrap *auth.LoopbackBootstrap) *http.Cookie {
+	t.Helper()
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(bootstrap.BootstrapURL(srvURL))
+	if err != nil {
+		t.Fatalf("bootstrap GET failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("bootstrap status = %d, want %d", resp.StatusCode, http.StatusSeeOther)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/" {
+		t.Errorf("bootstrap Location = %q, want %q", loc, "/")
+	}
+	for _, c := range resp.Cookies() {
+		if c.Name == auth.DefaultBootstrapCookieName {
+			if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+				t.Errorf("cookie flags HttpOnly=%v SameSite=%v, want HttpOnly=true SameSite=Strict", c.HttpOnly, c.SameSite)
+			}
+			return c
+		}
+	}
+	t.Fatalf("bootstrap response missing %q cookie", auth.DefaultBootstrapCookieName)
+	return nil
+}
 
 func TestManagedAgentVoiceServer_RoutesAndToolDelegation(t *testing.T) {
 	sess := &stubSession{
@@ -37,7 +69,11 @@ func TestManagedAgentVoiceServer_RoutesAndToolDelegation(t *testing.T) {
 		done:      make(chan struct{}),
 	}
 	conn := &stubConnector{s: sess}
-	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent))
+	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
+	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
+		Authenticator: bootstrap,
+		Bootstrap:     bootstrap,
+	}))
 	defer srv.Close()
 
 	for _, path := range []string{"/", "/livebridge.js"} {
@@ -51,8 +87,26 @@ func TestManagedAgentVoiceServer_RoutesAndToolDelegation(t *testing.T) {
 		}
 	}
 
+	sessionCookie := redeemBootstrapCookie(t, srv.URL, bootstrap)
+
+	// Authenticated artifact fetch should pass auth.Middleware and reach ArtifactStore (404 for unknown ID).
+	artReq, err := http.NewRequest(http.MethodGet, srv.URL+"/api/artifacts/art-00000000000000000000000000000000", nil)
+	if err != nil {
+		t.Fatalf("http.NewRequest failed: %v", err)
+	}
+	artReq.AddCookie(sessionCookie)
+	artResp, err := http.DefaultClient.Do(artReq)
+	if err != nil {
+		t.Fatalf("authenticated GET /api/artifacts failed: %v", err)
+	}
+	_ = artResp.Body.Close()
+	if artResp.StatusCode != http.StatusNotFound {
+		t.Errorf("authenticated GET /api/artifacts status = %d, want %d", artResp.StatusCode, http.StatusNotFound)
+	}
+
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	wsHeaders := http.Header{"Cookie": {sessionCookie.String()}}
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err != nil {
 		t.Fatalf("websocket.Dial(%q) failed: %v", wsURL, err)
 	}
@@ -110,6 +164,250 @@ func TestManagedAgentVoiceServer_RoutesAndToolDelegation(t *testing.T) {
 	}
 	if out, _ := steps["completed"]["output"].(string); out != "4" {
 		t.Errorf("completed sandbox_step output = %q, want %q", out, "4")
+	}
+}
+
+func TestManagedAgentVoiceServer_UnauthenticatedRejected(t *testing.T) {
+	conn := &stubConnector{s: &stubSession{
+		ch:        make(chan *genai.LiveServerMessage, 4),
+		toolResps: make(chan *genai.FunctionResponse, 4),
+		done:      make(chan struct{}),
+	}}
+	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
+	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
+		Authenticator: bootstrap,
+		Bootstrap:     bootstrap,
+	}))
+	defer srv.Close()
+
+	// Unauthenticated WebSocket upgrade must fail with 401 Unauthorized.
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
+	_, wsResp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err == nil {
+		t.Fatal("unauthenticated websocket.Dial unexpectedly succeeded")
+	}
+	if wsResp == nil || wsResp.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if wsResp != nil {
+			status = wsResp.StatusCode
+		}
+		t.Errorf("unauthenticated GET /ws/live status = %d, want %d", status, http.StatusUnauthorized)
+	}
+
+	// Unauthenticated artifact fetch must fail with 401 Unauthorized (never reaching ArtifactStore).
+	artResp, err := http.Get(srv.URL + "/api/artifacts/art-00000000000000000000000000000000")
+	if err != nil {
+		t.Fatalf("GET /api/artifacts failed: %v", err)
+	}
+	_ = artResp.Body.Close()
+	if artResp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unauthenticated GET /api/artifacts status = %d, want %d", artResp.StatusCode, http.StatusUnauthorized)
+	}
+
+	// Invalid bootstrap token must be rejected with 401 Unauthorized.
+	badResp, err := http.Get(srv.URL + "/?bootstrap=invalid-token")
+	if err != nil {
+		t.Fatalf("GET /?bootstrap=invalid-token failed: %v", err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("invalid bootstrap status = %d, want %d", badResp.StatusCode, http.StatusUnauthorized)
+	}
+
+	// Redeeming the bootstrap token once succeeds, and replaying it must fail with 401.
+	_ = redeemBootstrapCookie(t, srv.URL, bootstrap)
+	replayResp, err := http.Get(bootstrap.BootstrapURL(srv.URL))
+	if err != nil {
+		t.Fatalf("replayed bootstrap GET failed: %v", err)
+	}
+	_ = replayResp.Body.Close()
+	if replayResp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("replayed bootstrap status = %d, want %d", replayResp.StatusCode, http.StatusUnauthorized)
+	}
+}
+
+func TestManagedAgentVoiceServer_HostGuardRateLimitAndSessionCap(t *testing.T) {
+	sess := &stubSession{
+		ch:        make(chan *genai.LiveServerMessage, 8),
+		toolResps: make(chan *genai.FunctionResponse, 4),
+		done:      make(chan struct{}),
+	}
+	conn := &stubConnector{s: sess}
+	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
+
+	t.Run("HostGuard rejects DNS-rebinding Host", func(t *testing.T) {
+		handler := newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
+			Authenticator: bootstrap,
+			Bootstrap:     bootstrap,
+		})
+		req := httptest.NewRequest(http.MethodGet, "http://evil.example/ws/live", nil)
+		req.Host = "evil.example"
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusMisdirectedRequest {
+			t.Errorf("disallowed Host status = %d, want %d", rr.Code, http.StatusMisdirectedRequest)
+		}
+	})
+
+	t.Run("SessionCap bounds concurrent WebSocket sessions", func(t *testing.T) {
+		bs := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
+		srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
+			Authenticator: bs,
+			Bootstrap:     bs,
+			SessionCap:    auth.NewSessionCap(1),
+		}))
+		defer srv.Close()
+
+		cookie := redeemBootstrapCookie(t, srv.URL, bs)
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
+		headers := http.Header{"Cookie": {cookie.String()}}
+
+		ws1, _, err := websocket.DefaultDialer.Dial(wsURL, headers)
+		if err != nil {
+			t.Fatalf("first websocket.Dial failed: %v", err)
+		}
+		defer func() { _ = ws1.Close() }()
+
+		_ = ws1.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := ws1.ReadJSON(&info); err != nil {
+			t.Fatalf("first ws ReadJSON failed: %v", err)
+		}
+
+		_, ws2Resp, err := websocket.DefaultDialer.Dial(wsURL, headers)
+		if err == nil {
+			t.Fatal("second concurrent websocket.Dial unexpectedly succeeded")
+		}
+		if ws2Resp == nil || ws2Resp.StatusCode != http.StatusServiceUnavailable {
+			status := 0
+			if ws2Resp != nil {
+				status = ws2Resp.StatusCode
+			}
+			t.Errorf("second concurrent /ws/live status = %d, want %d", status, http.StatusServiceUnavailable)
+		}
+	})
+
+	t.Run("IPRateLimiter throttles /ws/live bursts", func(t *testing.T) {
+		bs := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
+		handler := newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
+			Authenticator: bs,
+			Bootstrap:     bs,
+			RateLimiter: auth.NewIPRateLimiter(auth.RateLimitConfig{
+				RequestsPerMinute: 1,
+				Burst:             1,
+			}),
+		})
+
+		// First unauthenticated request consumes the single burst token and fails auth (401).
+		req1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8086/ws/live", nil)
+		req1.RemoteAddr = "127.0.0.1:12345"
+		rr1 := httptest.NewRecorder()
+		handler.ServeHTTP(rr1, req1)
+		if rr1.Code != http.StatusUnauthorized {
+			t.Fatalf("first /ws/live status = %d, want %d", rr1.Code, http.StatusUnauthorized)
+		}
+
+		// Immediate second request from the same IP is rate limited (429).
+		req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8086/ws/live", nil)
+		req2.RemoteAddr = "127.0.0.1:12345"
+		rr2 := httptest.NewRecorder()
+		handler.ServeHTTP(rr2, req2)
+		if rr2.Code != http.StatusTooManyRequests {
+			t.Errorf("second /ws/live status = %d, want %d", rr2.Code, http.StatusTooManyRequests)
+		}
+	})
+}
+
+func TestManagedAgentVoiceServer_IAPTicketMode(t *testing.T) {
+	sess := &stubSession{
+		ch:        make(chan *genai.LiveServerMessage, 8),
+		toolResps: make(chan *genai.FunctionResponse, 4),
+		done:      make(chan struct{}),
+	}
+	conn := &stubConnector{s: sess}
+
+	stubIAP := auth.AuthenticatorFunc(func(r *http.Request) (auth.Identity, error) {
+		if r.Header.Get(auth.DefaultIAPHeader) == "valid-iap-jwt" {
+			return auth.Identity{Subject: "user-123", Email: "user@example.com", Provider: "iap"}, nil
+		}
+		return auth.Identity{}, auth.ErrUnauthenticated
+	})
+	tickets := auth.NewTicketStore(auth.TicketConfig{})
+
+	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
+		Authenticator:   stubIAP,
+		WSAuthenticator: auth.AnyAuthenticator(stubIAP, tickets),
+		Tickets:         tickets,
+	}))
+	defer srv.Close()
+
+	// Unauthenticated POST /api/ticket fails with 401.
+	unauthResp, err := http.Post(srv.URL+"/api/ticket", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/ticket failed: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /api/ticket status = %d, want %d", unauthResp.StatusCode, http.StatusUnauthorized)
+	}
+
+	// Authenticated POST /api/ticket issues a single-use WS ticket.
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/ticket", nil)
+	if err != nil {
+		t.Fatalf("http.NewRequest failed: %v", err)
+	}
+	req.Header.Set(auth.DefaultIAPHeader, "valid-iap-jwt")
+	ticketResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("authenticated POST /api/ticket failed: %v", err)
+	}
+	defer func() { _ = ticketResp.Body.Close() }()
+	if ticketResp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated POST /api/ticket status = %d, want %d", ticketResp.StatusCode, http.StatusOK)
+	}
+	var payload struct {
+		Ticket string `json:"ticket"`
+	}
+	if err := json.NewDecoder(ticketResp.Body).Decode(&payload); err != nil || payload.Ticket == "" {
+		t.Fatalf("ticket response = %+v (err=%v), want non-empty ticket", payload, err)
+	}
+
+	// Connect using ?ticket=<token>.
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live?ticket=" + payload.Ticket
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("ticket websocket.Dial failed: %v", err)
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := ws.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+		t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+	}
+	_ = ws.Close()
+
+	// Replaying the consumed ticket must fail with 401.
+	_, replayResp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err == nil {
+		t.Fatal("replayed ticket websocket.Dial unexpectedly succeeded")
+	}
+	if replayResp == nil || replayResp.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if replayResp != nil {
+			status = replayResp.StatusCode
+		}
+		t.Errorf("replayed ticket status = %d, want %d", status, http.StatusUnauthorized)
+	}
+}
+
+func TestResolveBindAddr(t *testing.T) {
+	t.Setenv("LISTEN_ADDR", "")
+	if got := resolveBindAddr("8086"); got != "127.0.0.1:8086" {
+		t.Errorf("resolveBindAddr(\"8086\") = %q, want %q", got, "127.0.0.1:8086")
+	}
+
+	t.Setenv("LISTEN_ADDR", ":9090")
+	if got := resolveBindAddr("8086"); got != ":9090" {
+		t.Errorf("resolveBindAddr with LISTEN_ADDR=:9090 = %q, want %q", got, ":9090")
 	}
 }
 
