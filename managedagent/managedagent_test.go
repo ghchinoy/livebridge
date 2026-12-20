@@ -1863,3 +1863,337 @@ func TestNewSessionSetup_CoordinatorCloseOnConnectFailureAndWSClose(t *testing.T
 		t.Fatal("Coordinator was not closed cleanly after WebSocket disconnect")
 	})
 }
+
+type discardResponseWriter struct {
+	header http.Header
+	status int
+	n      int64
+}
+
+func (w *discardResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *discardResponseWriter) WriteHeader(code int) {
+	w.status = code
+}
+
+func (w *discardResponseWriter) Write(p []byte) (int, error) {
+	w.n += int64(len(p))
+	return len(p), nil
+}
+
+func TestArtifactStore_DefensiveCopies(t *testing.T) {
+	store := NewArtifactStore(4)
+
+	// 1. Mutating the caller's input slice after Put must not alter stored bytes.
+	input := []byte("original-payload-bytes")
+	stored := store.Put(Artifact{
+		ID:       "art-copy",
+		Path:     "workspace/chart.png",
+		MIMEType: "image/png",
+		Data:     input,
+	})
+	input[0] = 'X'
+
+	got, ok := store.Get(stored.ID)
+	if !ok {
+		t.Fatalf("store.Get(%q) = false, want true", stored.ID)
+	}
+	if string(got.Data) != "original-payload-bytes" {
+		t.Fatalf("stored data mutated via input slice: got %q, want %q", got.Data, "original-payload-bytes")
+	}
+
+	// 2. Mutating the slice returned by Get must not alter stored bytes.
+	got.Data[0] = 'Y'
+	gotAgain, ok := store.Get(stored.ID)
+	if !ok {
+		t.Fatalf("second store.Get(%q) = false, want true", stored.ID)
+	}
+	if string(gotAgain.Data) != "original-payload-bytes" {
+		t.Fatalf("stored data mutated via Get slice: got %q, want %q", gotAgain.Data, "original-payload-bytes")
+	}
+
+	// 3. Empty or nil Data stores nil with SizeBytes == 0 and returns 404 from Handler.
+	empty := store.Put(Artifact{
+		ID:       "art-empty",
+		Path:     "workspace/empty.png",
+		MIMEType: "image/png",
+		Data:     []byte{},
+	})
+	if empty.Data != nil || empty.SizeBytes != 0 {
+		t.Fatalf("empty Put = (Data=%v, SizeBytes=%d), want (nil, 0)", empty.Data, empty.SizeBytes)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/artifacts/art-empty", nil)
+	store.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET empty artifact status = %d, want 404", rec.Code)
+	}
+}
+
+func TestArtifactStore_Allocations(t *testing.T) {
+	const payloadSize = 1 << 20 // 1 MiB
+	payload := bytes.Repeat([]byte{0xAB}, payloadSize)
+	now := time.Now().UTC()
+
+	t.Run("Put single payload alloc", func(t *testing.T) {
+		store := NewArtifactStore(4)
+		art := Artifact{
+			ID:        "art-put",
+			Path:      "workspace/put.png",
+			MIMEType:  "image/png",
+			Data:      payload,
+			CreatedAt: now,
+		}
+		// Pre-populate entry so map/order slice do not grow during measurement.
+		store.Put(art)
+
+		allocs := testing.AllocsPerRun(20, func() {
+			_ = store.Put(art)
+		})
+		if allocs > 1 {
+			t.Fatalf("Put allocs/run = %.1f, want <= 1 (single defensive payload clone)", allocs)
+		}
+	})
+
+	t.Run("List does not clone payloads", func(t *testing.T) {
+		store := NewArtifactStore(DefaultMaxArtifacts)
+		for i := range DefaultMaxArtifacts {
+			store.Put(Artifact{
+				ID:        fmt.Sprintf("art-%d", i),
+				Path:      fmt.Sprintf("workspace/%d.png", i),
+				MIMEType:  "image/png",
+				Data:      payload,
+				CreatedAt: now,
+			})
+		}
+
+		allocs := testing.AllocsPerRun(50, func() {
+			items := store.List()
+			if len(items) != DefaultMaxArtifacts {
+				t.Fatalf("len(List()) = %d, want %d", len(items), DefaultMaxArtifacts)
+			}
+		})
+		// Only the returned []Artifact slice header allocation (1), not 32 payload clones.
+		if allocs > 1 {
+			t.Fatalf("List allocs/run = %.1f, want <= 1", allocs)
+		}
+	})
+
+	t.Run("Handler GET and HEAD do not clone payloads", func(t *testing.T) {
+		store := NewArtifactStore(4)
+		store.Put(Artifact{
+			ID:        "art-http",
+			Path:      "workspace/http.png",
+			MIMEType:  "image/png",
+			Data:      payload,
+			CreatedAt: now,
+		})
+		handler := store.Handler()
+
+		for _, method := range []string{http.MethodHead, http.MethodGet} {
+			req := httptest.NewRequest(method, "/api/artifacts/art-http", nil)
+			req.SetPathValue("id", "art-http")
+			rw := &discardResponseWriter{header: make(http.Header, 8)}
+
+			// Warm up header map slots.
+			handler.ServeHTTP(rw, req)
+			if rw.status != http.StatusOK {
+				t.Fatalf("%s status = %d, want 200", method, rw.status)
+			}
+			if method == http.MethodGet && rw.n != payloadSize {
+				t.Fatalf("GET wrote %d bytes, want %d", rw.n, payloadSize)
+			}
+			if method == http.MethodHead && rw.n != 0 {
+				t.Fatalf("HEAD wrote %d bytes, want 0", rw.n)
+			}
+
+			allocs := testing.AllocsPerRun(50, func() {
+				rw.status = 0
+				rw.n = 0
+				handler.ServeHTTP(rw, req)
+			})
+			// Header.Set + strconv.Itoa may allocate small strings/slices, but never a payload buffer.
+			if allocs > 6 {
+				t.Fatalf("Handler %s allocs/run = %.1f, want <= 6", method, allocs)
+			}
+		}
+	})
+}
+
+func TestArtifactStore_ConcurrentRace(t *testing.T) {
+	store := NewArtifactStore(8)
+	handler := store.Handler()
+
+	// Seed initial artifacts.
+	for i := range 8 {
+		store.Put(Artifact{
+			ID:       fmt.Sprintf("seed-%d", i),
+			Path:     fmt.Sprintf("workspace/seed-%d.png", i),
+			MIMEType: "image/png",
+			Data:     bytes.Repeat([]byte{byte(i + 1)}, 4096),
+		})
+	}
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+
+	// Writers performing both FIFO eviction and same-ID overwrites.
+	for w := range 4 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			<-start
+			for i := range 64 {
+				id := fmt.Sprintf("evict-%d-%d", worker, i)
+				if i%3 == 0 {
+					id = fmt.Sprintf("seed-%d", i%8)
+				}
+				store.Put(Artifact{
+					ID:       id,
+					Path:     "workspace/out.png",
+					MIMEType: "image/png",
+					Data:     bytes.Repeat([]byte{byte(worker + i + 1)}, 4096),
+				})
+			}
+		}(w)
+	}
+
+	// Concurrent List readers.
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for range 64 {
+				items := store.List()
+				for _, item := range items {
+					if len(item.Data) != item.SizeBytes {
+						t.Errorf("List item %q len(Data)=%d != SizeBytes=%d", item.ID, len(item.Data), item.SizeBytes)
+					}
+				}
+			}
+		}()
+	}
+
+	// Concurrent Get readers (mutating their returned defensive copy).
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for i := range 64 {
+				if art, ok := store.Get(fmt.Sprintf("seed-%d", i%8)); ok && len(art.Data) > 0 {
+					art.Data[0] ^= 0xFF
+				}
+			}
+		}()
+	}
+
+	// Concurrent HTTP GET and HEAD readers.
+	for r := range 4 {
+		wg.Add(1)
+		go func(reader int) {
+			defer wg.Done()
+			<-start
+			for i := range 64 {
+				method := http.MethodGet
+				if (reader+i)%2 == 1 {
+					method = http.MethodHead
+				}
+				id := fmt.Sprintf("seed-%d", i%8)
+				req := httptest.NewRequest(method, "/api/artifacts/"+id, nil)
+				req.SetPathValue("id", id)
+				rw := &discardResponseWriter{header: make(http.Header, 8)}
+				handler.ServeHTTP(rw, req)
+				if rw.status != http.StatusOK && rw.status != http.StatusNotFound {
+					t.Errorf("Handler %s status = %d, want 200 or 404", method, rw.status)
+				}
+			}
+		}(r)
+	}
+
+	close(start)
+	wg.Wait()
+}
+
+func BenchmarkArtifactStore_Put(b *testing.B) {
+	for _, sizeMB := range []int{1, 10} {
+		b.Run(fmt.Sprintf("%dMiB", sizeMB), func(b *testing.B) {
+			store := NewArtifactStore(DefaultMaxArtifacts)
+			payload := bytes.Repeat([]byte{0x42}, sizeMB<<20)
+			art := Artifact{
+				ID:        "bench-art",
+				Path:      "workspace/bench.png",
+				MIMEType:  "image/png",
+				Data:      payload,
+				CreatedAt: time.Now().UTC(),
+			}
+			store.Put(art)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				_ = store.Put(art)
+			}
+		})
+	}
+}
+
+func BenchmarkArtifactStore_Handler(b *testing.B) {
+	for _, sizeMB := range []int{1, 10} {
+		payload := bytes.Repeat([]byte{0x42}, sizeMB<<20)
+		store := NewArtifactStore(DefaultMaxArtifacts)
+		store.Put(Artifact{
+			ID:       "bench-art",
+			Path:     "workspace/bench.png",
+			MIMEType: "image/png",
+			Data:     payload,
+		})
+		handler := store.Handler()
+
+		for _, method := range []string{http.MethodHead, http.MethodGet} {
+			b.Run(fmt.Sprintf("%s_%dMiB", method, sizeMB), func(b *testing.B) {
+				req := httptest.NewRequest(method, "/api/artifacts/bench-art", nil)
+				req.SetPathValue("id", "bench-art")
+				rw := &discardResponseWriter{header: make(http.Header, 8)}
+				handler.ServeHTTP(rw, req)
+
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					rw.status = 0
+					rw.n = 0
+					handler.ServeHTTP(rw, req)
+				}
+			})
+		}
+	}
+}
+
+func BenchmarkArtifactStore_List(b *testing.B) {
+	for _, sizeMB := range []int{1, 10} {
+		b.Run(fmt.Sprintf("%dx%dMiB", DefaultMaxArtifacts, sizeMB), func(b *testing.B) {
+			store := NewArtifactStore(DefaultMaxArtifacts)
+			payload := bytes.Repeat([]byte{0x42}, sizeMB<<20)
+			for i := range DefaultMaxArtifacts {
+				store.Put(Artifact{
+					ID:       fmt.Sprintf("bench-%d", i),
+					Path:     fmt.Sprintf("workspace/bench-%d.png", i),
+					MIMEType: "image/png",
+					Data:     payload,
+				})
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				items := store.List()
+				if len(items) != DefaultMaxArtifacts {
+					b.Fatalf("len(items) = %d, want %d", len(items), DefaultMaxArtifacts)
+				}
+			}
+		})
+	}
+}

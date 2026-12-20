@@ -103,6 +103,11 @@ func NewArtifactStore(maxItems int) *ArtifactStore {
 
 // Put stores art in the bounded ring buffer, assigning a random unguessable ID
 // when art.ID is empty and evicting the oldest entry when full.
+//
+// Put defensively clones art.Data on ingress so subsequent caller mutations do
+// not affect stored bytes. The returned Artifact.Data slice is a read-only view
+// of the immutable stored bytes; callers needing a mutable copy should use
+// [ArtifactStore.Get] or [slices.Clone].
 func (s *ArtifactStore) Put(art Artifact) Artifact {
 	if art.ID == "" {
 		art.ID = newArtifactID()
@@ -114,8 +119,6 @@ func (s *ArtifactStore) Put(art Artifact) Artifact {
 	art.SizeBytes = len(art.Data)
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if _, exists := s.items[art.ID]; !exists {
 		if len(s.order) >= s.maxItems {
 			evictID := s.order[0]
@@ -125,25 +128,36 @@ func (s *ArtifactStore) Put(art Artifact) Artifact {
 		s.order = append(s.order, art.ID)
 	}
 	s.items[art.ID] = art
-	return cloneArtifact(art)
+	s.mu.Unlock()
+	return art
 }
 
-// Get retrieves an artifact by ID.
+// Get retrieves an artifact by ID, returning a defensive copy of Artifact.Data
+// safe for caller mutation.
 func (s *ArtifactStore) Get(id string) (Artifact, bool) {
-	if s == nil || id == "" {
-		return Artifact{}, false
-	}
-	s.mu.RLock()
-	art, ok := s.items[id]
-	s.mu.RUnlock()
+	art, ok := s.get(id)
 	if !ok {
 		return Artifact{}, false
 	}
 	return cloneArtifact(art), true
 }
 
-// List returns copies of all currently retained artifacts in insertion order
-// (oldest to newest).
+// get retrieves an artifact by ID without cloning Artifact.Data.
+// Callers must treat the returned Data slice as read-only.
+func (s *ArtifactStore) get(id string) (Artifact, bool) {
+	if s == nil || id == "" {
+		return Artifact{}, false
+	}
+	s.mu.RLock()
+	art, ok := s.items[id]
+	s.mu.RUnlock()
+	return art, ok
+}
+
+// List returns all currently retained artifacts in insertion order (oldest to
+// newest). Returned Artifact.Data slices are read-only views of immutable
+// stored bytes; callers needing mutable copies should use [ArtifactStore.Get]
+// or [slices.Clone].
 func (s *ArtifactStore) List() []Artifact {
 	if s == nil {
 		return nil
@@ -153,7 +167,7 @@ func (s *ArtifactStore) List() []Artifact {
 	out := make([]Artifact, 0, len(s.order))
 	for _, id := range s.order {
 		if art, ok := s.items[id]; ok {
-			out = append(out, cloneArtifact(art))
+			out = append(out, art)
 		}
 	}
 	return out
@@ -184,7 +198,7 @@ func (s *ArtifactStore) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		art, ok := s.Get(id)
+		art, ok := s.get(id)
 		if !ok || len(art.Data) == 0 {
 			http.NotFound(w, r)
 			return
@@ -406,7 +420,8 @@ func (c *Coordinator) ArtifactStore() *ArtifactStore { return c.store }
 // Artifact retrieves a stored sandbox artifact by ID.
 func (c *Coordinator) Artifact(id string) (Artifact, bool) { return c.store.Get(id) }
 
-// Artifacts returns copies of all retained artifacts in insertion order.
+// Artifacts returns all retained artifacts in insertion order. Returned
+// Artifact.Data slices are read-only views of immutable stored bytes.
 func (c *Coordinator) Artifacts() []Artifact { return c.store.List() }
 
 // ArtifactHandler returns an [http.Handler] serving stored sandbox artifacts.
