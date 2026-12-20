@@ -1600,3 +1600,327 @@ func TestBridge_AudioTelemetryMimeDriftAndThoughtFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestBridge_SessionTelemetryAndPrivacySafeLogging(t *testing.T) {
+	fake := newFakeLiveSession()
+	reg := NewFuncRegistry()
+	reg.Register(&genai.FunctionDeclaration{Name: "lookup_order"}, func(_ context.Context, _ map[string]any) (map[string]any, error) {
+		return map[string]any{"secret": "SECRET_TOOL_RESULT_666"}, nil
+	})
+	reg.Register(&genai.FunctionDeclaration{Name: "failing_tool"}, func(_ context.Context, _ map[string]any) (map[string]any, error) {
+		return nil, errors.New("SECRET_TOOL_ERROR_333")
+	})
+
+	var (
+		logMu   sync.Mutex
+		logBuf  bytes.Buffer
+		endMu   sync.Mutex
+		endRuns int
+		gotEnd  SessionStats
+		bridge  *Bridge
+		done    = make(chan struct{})
+	)
+	lockedWriter := &lockedLogBuffer{mu: &logMu, buf: &logBuf}
+	logger := slog.New(slog.NewJSONHandler(lockedWriter, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer close(done)
+		b := NewBridge(r.Context(), NewSafeConn(c), fake, BridgeConfig{
+			Mode:             ModeAudio,
+			Model:            DefaultModel,
+			Location:         DefaultLocation,
+			EmitTurnComplete: true,
+			Logger:           logger,
+			Tools: NewToolRunner(ToolRunnerConfig{
+				Registry:       reg,
+				AllowPageRelay: true,
+				Timeout:        50 * time.Millisecond,
+			}),
+			OnSessionEnd: func(stats SessionStats) {
+				endMu.Lock()
+				endRuns++
+				copied := stats
+				if stats.ToolCounts != nil {
+					copied.ToolCounts = make(map[string]int, len(stats.ToolCounts))
+					for k, v := range stats.ToolCounts {
+						copied.ToolCounts[k] = v
+					}
+				}
+				gotEnd = copied
+				endMu.Unlock()
+				// Mutate returned map and call Shutdown reentrantly to verify
+				// defensive cloning and deadlock/idempotency safety.
+				if stats.ToolCounts != nil {
+					stats.ToolCounts["mutated_by_callback"] = 99
+				}
+				if bridge != nil {
+					bridge.Shutdown(0, "")
+				}
+			},
+		})
+		endMu.Lock()
+		bridge = b
+		endMu.Unlock()
+		b.Run()
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial() failed: %v", err)
+	}
+
+	// 1. Send transcripts (must never leak into logs) + 1 interrupted turn + 1 normal turn.
+	fake.recvCh <- &genai.LiveServerMessage{
+		ServerContent: &genai.LiveServerContent{
+			InputTranscription:  &genai.Transcription{Text: "SECRET_USER_TRANSCRIPT_999", Finished: true},
+			OutputTranscription: &genai.Transcription{Text: "SECRET_MODEL_TRANSCRIPT_888", Finished: true},
+			Interrupted:         true,
+			TurnComplete:        true,
+		},
+	}
+	fake.recvCh <- &genai.LiveServerMessage{
+		ServerContent: &genai.LiveServerContent{
+			TurnComplete: true,
+		},
+	}
+
+	// 2. Dispatch two server tools (one ok, one error) and one page tool that completes.
+	fake.recvCh <- &genai.LiveServerMessage{
+		ToolCall: &genai.LiveServerToolCall{
+			FunctionCalls: []*genai.FunctionCall{
+				{ID: "srv-1", Name: "lookup_order", Args: map[string]any{"order": "SECRET_TOOL_ARG_777"}},
+				{ID: "srv-2", Name: "failing_tool", Args: map[string]any{"x": "SECRET_FAIL_ARG_222"}},
+			},
+		},
+	}
+	fake.recvCh <- &genai.LiveServerMessage{
+		ToolCall: &genai.LiveServerToolCall{
+			FunctionCalls: []*genai.FunctionCall{
+				{ID: "page-1", Name: "render_canvas", Args: map[string]any{"prompt": "SECRET_PAGE_ARG_555"}},
+			},
+		},
+	}
+
+	// 3. Dispatch a page tool that will be barge-in cancelled, and one that will time out.
+	fake.recvCh <- &genai.LiveServerMessage{
+		ToolCall: &genai.LiveServerToolCall{
+			FunctionCalls: []*genai.FunctionCall{
+				{ID: "page-cancel", Name: "cancelled_tool"},
+				{ID: "page-timeout", Name: "slow_page_tool"},
+			},
+		},
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var (
+		turnCompletes    int
+		sawServerOK      bool
+		sawServerErr     bool
+		answeredPageCall bool
+		sentBargeCancel  bool
+		sawTimeoutCancel bool
+	)
+	for turnCompletes < 2 || !sawServerOK || !sawServerErr || !answeredPageCall || !sawTimeoutCancel {
+		var frame map[string]any
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("conn.ReadJSON() failed: %v", err)
+		}
+		switch frame["type"] {
+		case "turn_complete":
+			turnCompletes++
+		case "tool_call":
+			switch frame["id"] {
+			case "srv-1":
+				sawServerOK = true
+			case "srv-2":
+				sawServerErr = true
+			case "page-1":
+				if err := conn.WriteJSON(map[string]any{
+					"type":     "tool_response",
+					"id":       "page-1",
+					"name":     "render_canvas",
+					"response": map[string]any{"result": "SECRET_PAGE_RESULT_444"},
+					"execMs":   12,
+				}); err != nil {
+					t.Fatalf("WriteJSON(tool_response) failed: %v", err)
+				}
+				answeredPageCall = true
+			case "page-cancel":
+				if !sentBargeCancel {
+					sentBargeCancel = true
+					fake.recvCh <- &genai.LiveServerMessage{
+						ToolCallCancellation: &genai.LiveServerToolCallCancellation{
+							IDs: []string{"page-cancel"},
+						},
+					}
+				}
+			}
+		case "tool_call_cancellation":
+			if frame["reason"] == "timeout" {
+				sawTimeoutCancel = true
+			}
+		}
+	}
+
+	// Wait until page-1 response has been forwarded upstream before closing.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fake.mu.Lock()
+		nResp := len(fake.toolResp)
+		fake.mu.Unlock()
+		if nResp >= 4 { // srv-1, srv-2, page-1, page-timeout error response
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	_ = conn.Close()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Bridge.Run() did not exit after client close")
+	}
+
+	endMu.Lock()
+	runs := endRuns
+	endStats := gotEnd
+	bRef := bridge
+	endMu.Unlock()
+
+	if runs != 1 {
+		t.Fatalf("OnSessionEnd calls = %d, want 1", runs)
+	}
+
+	wantCounts := map[string]int{
+		"lookup_order":   1,
+		"failing_tool":   1,
+		"render_canvas":  1,
+		"cancelled_tool": 1,
+		"slow_page_tool": 1,
+	}
+	if endStats.Turns != 2 {
+		t.Errorf("stats.Turns = %d, want 2", endStats.Turns)
+	}
+	if endStats.InterruptedTurns != 1 {
+		t.Errorf("stats.InterruptedTurns = %d, want 1", endStats.InterruptedTurns)
+	}
+	if endStats.ToolCalls != 5 {
+		t.Errorf("stats.ToolCalls = %d, want 5", endStats.ToolCalls)
+	}
+	if endStats.ToolCancellations != 2 {
+		t.Errorf("stats.ToolCancellations = %d, want 2 (1 barge-in + 1 timeout)", endStats.ToolCancellations)
+	}
+	if diff := cmp.Diff(wantCounts, endStats.ToolCounts); diff != "" {
+		t.Errorf("stats.ToolCounts diff (-want +got):\n%s", diff)
+	}
+	if endStats.DurationMs < 0 {
+		t.Errorf("stats.DurationMs = %d, want >= 0", endStats.DurationMs)
+	}
+
+	// Verify Bridge.Stats() after Shutdown matches OnSessionEnd and wasn't corrupted by callback mutation.
+	afterStats := bRef.Stats()
+	if _, leaked := afterStats.ToolCounts["mutated_by_callback"]; leaked {
+		t.Error("mutating SessionStats.ToolCounts inside OnSessionEnd corrupted Bridge state")
+	}
+	if diff := cmp.Diff(endStats, afterStats); diff != "" {
+		t.Errorf("Bridge.Stats() after Shutdown diff (-onSessionEnd +Stats):\n%s", diff)
+	}
+
+	// Parse structured INFO JSON logs and verify tool names, completions, summary, and zero leakage.
+	logMu.Lock()
+	rawLogs := logBuf.String()
+	logMu.Unlock()
+
+	for _, secret := range []string{
+		"SECRET_USER_TRANSCRIPT_999",
+		"SECRET_MODEL_TRANSCRIPT_888",
+		"SECRET_TOOL_ARG_777",
+		"SECRET_TOOL_RESULT_666",
+		"SECRET_TOOL_ERROR_333",
+		"SECRET_FAIL_ARG_222",
+		"SECRET_PAGE_ARG_555",
+		"SECRET_PAGE_RESULT_444",
+	} {
+		if strings.Contains(rawLogs, secret) {
+			t.Errorf("INFO logs leaked sensitive payload %q:\n%s", secret, rawLogs)
+		}
+	}
+
+	var (
+		sawToolDispatchNames bool
+		sawLookupDoneOK      bool
+		sawFailingDoneErr    bool
+		sawPageDoneOK        bool
+		sawSessionEndedLog   bool
+	)
+	for _, line := range strings.Split(strings.TrimSpace(rawLogs), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("json.Unmarshal(log line %q) failed: %v", line, err)
+		}
+		switch rec["msg"] {
+		case "tool call":
+			if tools, ok := rec["tools"].([]any); ok && len(tools) == 2 &&
+				tools[0] == "lookup_order" && tools[1] == "failing_tool" {
+				sawToolDispatchNames = true
+			}
+		case "tool call completed":
+			if rec["tool"] == "lookup_order" && rec["ok"] == true {
+				sawLookupDoneOK = true
+			}
+			if rec["tool"] == "failing_tool" && rec["ok"] == false {
+				sawFailingDoneErr = true
+			}
+			if rec["tool"] == "render_canvas" && rec["ok"] == true && rec["execMs"] == float64(12) {
+				sawPageDoneOK = true
+			}
+		case "Live session ended":
+			sawSessionEndedLog = true
+			if rec["turns"] != float64(2) || rec["interruptedTurns"] != float64(1) ||
+				rec["toolCalls"] != float64(5) || rec["toolCancellations"] != float64(2) {
+				t.Errorf("Live session ended log counts unexpected: %+v", rec)
+			}
+			tc, _ := rec["toolCounts"].(map[string]any)
+			if len(tc) != 5 || tc["lookup_order"] != float64(1) || tc["render_canvas"] != float64(1) {
+				t.Errorf("Live session ended toolCounts = %+v, want 5 tools", tc)
+			}
+		}
+	}
+	if !sawToolDispatchNames {
+		t.Errorf("missing INFO 'tool call' log with tools=[lookup_order, failing_tool]:\n%s", rawLogs)
+	}
+	if !sawLookupDoneOK || !sawFailingDoneErr || !sawPageDoneOK {
+		t.Errorf("missing INFO 'tool call completed' logs (lookup=%v failing=%v page=%v):\n%s",
+			sawLookupDoneOK, sawFailingDoneErr, sawPageDoneOK, rawLogs)
+	}
+	if !sawSessionEndedLog {
+		t.Errorf("missing INFO 'Live session ended' summary log:\n%s", rawLogs)
+	}
+}
+
+type lockedLogBuffer struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (l *lockedLogBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLogBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}

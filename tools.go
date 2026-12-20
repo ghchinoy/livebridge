@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -460,6 +461,10 @@ type ToolRunnerConfig struct {
 	// page-relayed tool responses even when a tool or page specifies one (e.g.
 	// required for gemini-4-live deep-thinking modes to avoid upstream 1007 errors).
 	OmitScheduling bool
+	// Logger overrides the logger used for privacy-safe tool completion and
+	// timeout logs (when nil, Bridge attaches its session logger or falls back
+	// to slog.Default()).
+	Logger *slog.Logger
 }
 
 // PageCallOptions configures optional Gemini Live FunctionResponse metadata and
@@ -482,6 +487,8 @@ type ToolRunner struct {
 	nextPageSeq      uint64
 	seeVisualResults bool
 	closed           bool
+	logger           *slog.Logger
+	onTimeout        func()
 
 	wg sync.WaitGroup
 }
@@ -505,6 +512,40 @@ func NewToolRunner(cfg ToolRunnerConfig) *ToolRunner {
 		activeServer:     make(map[string]context.CancelFunc),
 		pendingPage:      make(map[string]*pendingPageCall),
 		seeVisualResults: cfg.SeeVisualResults,
+		logger:           cfg.Logger,
+	}
+}
+
+func (tr *ToolRunner) attachBridgeTelemetry(logger *slog.Logger, onTimeout func()) {
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	if tr.logger == nil && logger != nil {
+		tr.logger = logger
+	}
+	if onTimeout != nil {
+		tr.onTimeout = onTimeout
+	}
+	tr.mu.Unlock()
+}
+
+func (tr *ToolRunner) log() *slog.Logger {
+	tr.mu.Lock()
+	logger := tr.logger
+	tr.mu.Unlock()
+	if logger == nil {
+		return slog.Default()
+	}
+	return logger
+}
+
+func (tr *ToolRunner) notifyTimeout() {
+	tr.mu.Lock()
+	fn := tr.onTimeout
+	tr.mu.Unlock()
+	if fn != nil {
+		fn()
 	}
 }
 
@@ -642,6 +683,18 @@ func (tr *ToolRunner) CompletePageCallWithOptions(
 		return true
 	}
 
+	if !willContinue {
+		loggedExecMs := execMs
+		if loggedExecMs <= 0 {
+			loggedExecMs = roundTripMs
+		}
+		_, hasErr := result["error"]
+		tr.log().Info("tool call completed",
+			"tool", TruncateRunes(name, MaxLoggedValueRunes),
+			"execMs", loggedExecMs,
+			"ok", !hasErr,
+		)
+	}
 	if !willContinue && tr.cfg.EmitTiming && writeJSON != nil {
 		writeJSON(map[string]any{
 			"type":        "tool_timing",
@@ -777,7 +830,13 @@ func (tr *ToolRunner) dispatchServerCall(
 		defer tr.wg.Done()
 		defer cancel()
 
+		started := time.Now()
 		result, meta := tr.cfg.Registry.ExecuteWithMeta(callCtx, c.Name, c.Args)
+		execMs := time.Since(started).Milliseconds()
+		timedOut := errors.Is(callCtx.Err(), context.DeadlineExceeded)
+		if timedOut {
+			tr.notifyTimeout()
+		}
 
 		tr.mu.Lock()
 		_, stillActive := tr.activeServer[c.ID]
@@ -790,6 +849,13 @@ func (tr *ToolRunner) dispatchServerCall(
 		if closed || (c.ID != "" && !stillActive) || sessionCtx.Err() != nil {
 			return
 		}
+
+		_, hasErr := result["error"]
+		tr.log().Info("tool call completed",
+			"tool", TruncateRunes(c.Name, MaxLoggedValueRunes),
+			"execMs", execMs,
+			"ok", !hasErr && !timedOut,
+		)
 
 		writeJSON(map[string]any{
 			"type":   tr.cfg.ServerToolEventType,
@@ -862,7 +928,8 @@ func (tr *ToolRunner) newPageTimeoutTimer(
 ) *time.Timer {
 	return time.AfterFunc(tr.cfg.Timeout, func() {
 		if tr.takePendingPageSeq(id, seq) != nil {
-			slog.Warn("page tool call timed out", "name", name)
+			tr.notifyTimeout()
+			tr.log().Warn("page tool call timed out", "name", TruncateRunes(name, MaxLoggedValueRunes))
 			if writeJSON != nil {
 				writeJSON(map[string]any{
 					"type":   tr.cfg.CancelEventType,

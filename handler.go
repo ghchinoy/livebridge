@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -61,6 +62,12 @@ type SessionHooks struct {
 	// session. When the handler-level BridgeConfig.OnSetupComplete is also set,
 	// both callbacks run (handler-level first, then per-session).
 	OnSetupComplete func(b *Bridge)
+
+	// OnSessionEnd is invoked once during Bridge.Shutdown with the session's
+	// privacy-safe SessionStats summary. When the handler-level
+	// BridgeConfig.OnSessionEnd is also set, both callbacks run (handler-level
+	// first, then per-session).
+	OnSessionEnd func(stats SessionStats)
 
 	// Close releases per-session resources (for example, Coordinator.Close).
 	// Guaranteed to run via defer on every exit path after SessionSetup
@@ -201,6 +208,9 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 		bCfg.AllowClientToolUpdate = false
 		if hooks.OnSetupComplete != nil {
 			bCfg.OnSetupComplete = chainBridgeCallbacks(bCfg.OnSetupComplete, hooks.OnSetupComplete)
+		}
+		if hooks.OnSessionEnd != nil {
+			bCfg.OnSessionEnd = chainSessionEndCallbacks(bCfg.OnSessionEnd, hooks.OnSessionEnd)
 		}
 		alertBus, formatAlert := resolveAlertConfig(cfg.AlertBus, cfg.FormatAlert, hooks)
 		if alertBus != nil && formatAlert != nil {
@@ -411,6 +421,9 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		if hooks.OnSetupComplete != nil {
 			bCfg.OnSetupComplete = chainBridgeCallbacks(bCfg.OnSetupComplete, hooks.OnSetupComplete)
 		}
+		if hooks.OnSessionEnd != nil {
+			bCfg.OnSessionEnd = chainSessionEndCallbacks(bCfg.OnSessionEnd, hooks.OnSessionEnd)
+		}
 		alertBus, formatAlert := resolveAlertConfig(cfg.AlertBus, cfg.FormatAlert, hooks)
 		if alertBus != nil && formatAlert != nil {
 			alerts, unsub := alertBus.Subscribe()
@@ -532,6 +545,23 @@ func chainBridgeCallbacks(first, second func(*Bridge)) func(*Bridge) {
 	return func(b *Bridge) {
 		first(b)
 		second(b)
+	}
+}
+
+func chainSessionEndCallbacks(first, second func(SessionStats)) func(SessionStats) {
+	if first == nil {
+		return second
+	}
+	if second == nil {
+		return first
+	}
+	return func(stats SessionStats) {
+		firstCopy := stats
+		if stats.ToolCounts != nil {
+			firstCopy.ToolCounts = maps.Clone(stats.ToolCounts)
+		}
+		first(firstCopy)
+		second(stats)
 	}
 }
 

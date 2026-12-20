@@ -2049,3 +2049,120 @@ func TestSessionSetup_FixedAndDynamicHandlers(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionHooks_OnSessionEndChaining(t *testing.T) {
+	for _, mode := range []string{"fixed", "dynamic"} {
+		t.Run(mode, func(t *testing.T) {
+			fake := newFakeLiveSession()
+			fc := &fakeConnector{session: fake}
+
+			reg := NewFuncRegistry()
+			reg.Register(&genai.FunctionDeclaration{Name: "ping_tool"}, func(_ context.Context, _ map[string]any) (map[string]any, error) {
+				return map[string]any{"pong": true}, nil
+			})
+
+			var (
+				mu        sync.Mutex
+				order     []string
+				hookStats SessionStats
+				doneCh    = make(chan struct{})
+			)
+			baseEnd := func(s SessionStats) {
+				mu.Lock()
+				order = append(order, "base_end")
+				mu.Unlock()
+			}
+			setupFn := func(_ context.Context, _ *http.Request, _ SessionSpec) (SessionHooks, error) {
+				return SessionHooks{
+					OnSessionEnd: func(s SessionStats) {
+						mu.Lock()
+						order = append(order, "hook_end")
+						hookStats = s
+						mu.Unlock()
+						close(doneCh)
+					},
+				}, nil
+			}
+
+			var h http.Handler
+			if mode == "fixed" {
+				h = NewFixedHandler(FixedHandlerConfig{
+					Connector:    fc,
+					Spec:         SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+					Registry:     reg,
+					SessionSetup: setupFn,
+					Bridge:       BridgeConfig{EmitTurnComplete: true, OnSessionEnd: baseEnd},
+				})
+			} else {
+				h = NewDynamicHandler(DynamicHandlerConfig{
+					Connector:    fc,
+					Defaults:     SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+					Registry:     reg,
+					SessionSetup: setupFn,
+					Bridge:       BridgeConfig{EmitTurnComplete: true, OnSessionEnd: baseEnd},
+				})
+			}
+
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("websocket.Dial() failed: %v", err)
+			}
+			if mode == "dynamic" {
+				if err := conn.WriteJSON(map[string]any{}); err != nil {
+					t.Fatalf("WriteJSON(setup) failed: %v", err)
+				}
+			}
+
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var info map[string]any
+			if err := conn.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+				t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+			}
+
+			fake.recvCh <- &genai.LiveServerMessage{
+				ToolCall: &genai.LiveServerToolCall{
+					FunctionCalls: []*genai.FunctionCall{{ID: "c1", Name: "ping_tool"}},
+				},
+			}
+			fake.recvCh <- &genai.LiveServerMessage{
+				ServerContent: &genai.LiveServerContent{TurnComplete: true},
+			}
+
+			var sawTool, sawTurn bool
+			for !sawTool || !sawTurn {
+				var msg map[string]any
+				if err := conn.ReadJSON(&msg); err != nil {
+					t.Fatalf("ReadJSON() failed: %v", err)
+				}
+				switch msg["type"] {
+				case "tool_call":
+					sawTool = true
+				case "turn_complete":
+					sawTurn = true
+				}
+			}
+
+			_ = conn.Close()
+			select {
+			case <-doneCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for chained OnSessionEnd callback")
+			}
+
+			mu.Lock()
+			gotOrder := slices.Clone(order)
+			gotStats := hookStats
+			mu.Unlock()
+
+			if diff := cmp.Diff([]string{"base_end", "hook_end"}, gotOrder); diff != "" {
+				t.Errorf("OnSessionEnd order diff (-want +got):\n%s", diff)
+			}
+			if gotStats.Turns != 1 || gotStats.ToolCalls != 1 || gotStats.ToolCounts["ping_tool"] != 1 {
+				t.Errorf("OnSessionEnd stats = %+v, want turns=1 toolCalls=1 ping_tool=1", gotStats)
+			}
+		})
+	}
+}

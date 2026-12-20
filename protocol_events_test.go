@@ -814,8 +814,12 @@ func TestBridge_ContextUpdatePermissionsAndToolPreservation(t *testing.T) {
 	})
 
 	t.Run("dynamic_handler_denies_tool_update_when_enable_tool_calling_false", func(t *testing.T) {
-		var logBuf bytes.Buffer
-		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		var (
+			logMu  sync.Mutex
+			rawBuf bytes.Buffer
+		)
+		logBuf := &lockedLogBuffer{mu: &logMu, buf: &rawBuf}
+		logger := slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 		fake := newFakeContextUpdateSession()
 		handler := NewDynamicHandler(DynamicHandlerConfig{
@@ -859,6 +863,7 @@ func TestBridge_ContextUpdatePermissionsAndToolPreservation(t *testing.T) {
 			t.Fatalf("expected pong, got %+v", pong)
 		}
 		_ = conn.Close()
+		srv.Close()
 
 		if got := fake.updates(); len(got) != 0 {
 			t.Errorf("DynamicHandler(EnableToolCalling=false) forwarded %d context_updates, want 0", len(got))

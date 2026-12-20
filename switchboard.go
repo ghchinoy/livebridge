@@ -20,9 +20,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -101,6 +103,18 @@ type ClientMessage struct {
 	Tools             *[]PageTool    `json:"tools,omitempty"`
 }
 
+// SessionStats is a privacy-safe telemetry snapshot for a Bridge session.
+// It contains only structural counts, tool names, and elapsed duration—never
+// prompt text, transcripts, tool arguments, tool results, or credentials.
+type SessionStats struct {
+	Turns             int            `json:"turns"`
+	InterruptedTurns  int            `json:"interruptedTurns"`
+	ToolCalls         int            `json:"toolCalls"`
+	ToolCancellations int            `json:"toolCancellations"`
+	ToolCounts        map[string]int `json:"toolCounts,omitempty"`
+	DurationMs        int64          `json:"durationMs"`
+}
+
 // BridgeConfig configures a single bridged browser <-> Gemini Live session.
 type BridgeConfig struct {
 	Mode           Mode
@@ -154,6 +168,10 @@ type BridgeConfig struct {
 
 	// OnSetupComplete is an optional hook invoked when upstream SetupComplete arrives.
 	OnSetupComplete func(b *Bridge)
+	// OnSessionEnd is an optional hook invoked exactly once during Shutdown with
+	// a privacy-safe SessionStats summary (turns, toolCalls, toolCounts,
+	// durationMs) so hosts can attach session telemetry to trace-correlated logs.
+	OnSessionEnd func(stats SessionStats)
 	// OnCustomClientMessage handles app-specific client message types (e.g.
 	// "see_results", "set_proactive"). Return true if handled.
 	OnCustomClientMessage func(b *Bridge, msg ClientMessage) bool
@@ -172,11 +190,21 @@ type Bridge struct {
 	cancel   context.CancelFunc
 	logger   *slog.Logger
 
-	sendMu       sync.Mutex
-	shutdownOnce sync.Once
-	setupOnce    sync.Once
-	setupReady   chan struct{}
-	gate         TerminateGate
+	sendMu         sync.Mutex
+	shutdownOnce   sync.Once
+	summaryEmitted atomic.Bool
+	setupOnce      sync.Once
+	setupReady     chan struct{}
+	gate           TerminateGate
+
+	statsMu           sync.Mutex
+	startedAt         time.Time
+	endedAt           time.Time
+	turns             int
+	interruptedTurns  int
+	toolCalls         int
+	toolCancellations int
+	toolCounts        map[string]int
 
 	timersMu      sync.Mutex
 	capGraceTimer *time.Timer
@@ -220,7 +248,7 @@ func NewBridge(parentCtx context.Context, ws *SafeConn, upstream Session, cfg Br
 		logger = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
-	return &Bridge{
+	b := &Bridge{
 		ws:         ws,
 		upstream:   upstream,
 		cfg:        cfg,
@@ -228,7 +256,125 @@ func NewBridge(parentCtx context.Context, ws *SafeConn, upstream Session, cfg Br
 		cancel:     cancel,
 		logger:     logger,
 		setupReady: make(chan struct{}),
+		startedAt:  time.Now(),
 	}
+	if cfg.Tools != nil {
+		cfg.Tools.attachBridgeTelemetry(logger, func() {
+			b.recordToolCancellations(1)
+		})
+	}
+	return b
+}
+
+// Stats returns a thread-safe, privacy-safe telemetry snapshot for the session.
+func (b *Bridge) Stats() SessionStats {
+	b.statsMu.Lock()
+	defer b.statsMu.Unlock()
+	return b.snapshotStatsLocked(time.Now())
+}
+
+func (b *Bridge) snapshotStatsLocked(now time.Time) SessionStats {
+	end := b.endedAt
+	if end.IsZero() {
+		end = now
+	}
+	durMs := end.Sub(b.startedAt).Milliseconds()
+	if durMs < 0 {
+		durMs = 0
+	}
+	var counts map[string]int
+	if len(b.toolCounts) > 0 {
+		counts = maps.Clone(b.toolCounts)
+	}
+	return SessionStats{
+		Turns:             b.turns,
+		InterruptedTurns:  b.interruptedTurns,
+		ToolCalls:         b.toolCalls,
+		ToolCancellations: b.toolCancellations,
+		ToolCounts:        counts,
+		DurationMs:        durMs,
+	}
+}
+
+func (b *Bridge) recordTurnComplete() {
+	b.statsMu.Lock()
+	b.turns++
+	b.statsMu.Unlock()
+}
+
+func (b *Bridge) recordInterruptedTurn() {
+	b.statsMu.Lock()
+	b.interruptedTurns++
+	b.statsMu.Unlock()
+}
+
+func (b *Bridge) recordToolCalls(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	b.statsMu.Lock()
+	if b.toolCounts == nil {
+		b.toolCounts = make(map[string]int, len(names))
+	}
+	b.toolCalls += len(names)
+	for _, name := range names {
+		if name != "" {
+			b.toolCounts[name]++
+		}
+	}
+	b.statsMu.Unlock()
+}
+
+func (b *Bridge) recordToolCancellations(n int) {
+	if n <= 0 {
+		return
+	}
+	b.statsMu.Lock()
+	b.toolCancellations += n
+	b.statsMu.Unlock()
+}
+
+func (b *Bridge) emitSessionSummary() {
+	if !b.summaryEmitted.CompareAndSwap(false, true) {
+		return
+	}
+	now := time.Now()
+	b.statsMu.Lock()
+	if b.endedAt.IsZero() {
+		b.endedAt = now
+	}
+	stats := b.snapshotStatsLocked(now)
+	b.statsMu.Unlock()
+
+	logCounts := stats.ToolCounts
+	if logCounts == nil {
+		logCounts = map[string]int{}
+	}
+	b.logger.Info("Live session ended",
+		"turns", stats.Turns,
+		"interruptedTurns", stats.InterruptedTurns,
+		"toolCalls", stats.ToolCalls,
+		"toolCancellations", stats.ToolCancellations,
+		"toolCounts", logCounts,
+		"durationMs", stats.DurationMs,
+	)
+	if b.cfg.OnSessionEnd != nil {
+		b.cfg.OnSessionEnd(stats)
+	}
+}
+
+func toolCallNames(calls []*genai.FunctionCall) []string {
+	if len(calls) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(calls))
+	for _, c := range calls {
+		if c == nil {
+			continue
+		}
+		names = append(names, TruncateRunes(strings.TrimSpace(c.Name), MaxLoggedValueRunes))
+	}
+	return names
 }
 
 // Context returns the session's cancellation context.
@@ -340,6 +486,7 @@ func (b *Bridge) Shutdown(code int, reason string) {
 		_ = b.upstream.Close()
 		_ = b.ws.Close()
 	})
+	b.emitSessionSummary()
 }
 
 func (b *Bridge) markSetupReady() {
@@ -435,7 +582,9 @@ func (b *Bridge) receiveLoop() {
 			return
 		}
 		if msg.ToolCall != nil && b.cfg.Tools != nil {
-			b.logger.Info("tool call", "calls", len(msg.ToolCall.FunctionCalls))
+			names := toolCallNames(msg.ToolCall.FunctionCalls)
+			b.recordToolCalls(names)
+			b.logger.Info("tool call", "calls", len(names), "tools", names)
 			b.cfg.Tools.Dispatch(b.ctx, msg.ToolCall, b.WriteJSON, b.SendRealtime, b.SendToolResponses, b.onUpstreamSendErr)
 		}
 		if msg.ToolCallCancellation != nil && len(msg.ToolCallCancellation.IDs) > 0 {
@@ -486,6 +635,7 @@ func (b *Bridge) handleGoAway(g *genai.LiveServerGoAway) {
 }
 
 func (b *Bridge) handleToolCancellation(ids []string) {
+	b.recordToolCancellations(len(ids))
 	b.logger.Info("tool calls cancelled", "ids", ids)
 	if b.cfg.Tools != nil {
 		b.cfg.Tools.Cancel(ids, b.WriteJSON)
@@ -532,11 +682,13 @@ func (b *Bridge) handleServerContent(content *genai.LiveServerContent) bool {
 	}
 	if content.Interrupted {
 		b.turnInterrupted = true
+		b.recordInterruptedTurn()
 		b.logger.Debug("model turn interrupted", "audioChunks", b.turnAudioChunks, "audioBytes", b.turnAudioBytes)
 		b.WriteJSON(map[string]string{"type": "interrupted"})
 		b.gate.OnInterrupted()
 	}
 	if content.TurnComplete {
+		b.recordTurnComplete()
 		b.flushAudioTurnTelemetry()
 		if b.cfg.EmitTurnComplete {
 			b.WriteJSON(map[string]string{"type": "turn_complete"})

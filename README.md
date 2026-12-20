@@ -129,7 +129,7 @@ See [WebSocket vs. WebRTC Best Practices](docs/ws-webrtc-best-practices.md) and 
 
 ### Package Entry Points
 
-- **[`github.com/ghchinoy/livebridge`](https://pkg.go.dev/github.com/ghchinoy/livebridge)** — `NewFixedHandler`, `NewDynamicHandler`, `SessionHooks`, `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `WebmcpHeaders`, `SniffMP4`, `ParseImageDimensions`.
+- **[`github.com/ghchinoy/livebridge`](https://pkg.go.dev/github.com/ghchinoy/livebridge)** — `NewFixedHandler`, `NewDynamicHandler`, `SessionHooks`, `SessionStats`, `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `WebmcpHeaders`, `SniffMP4`, `ParseImageDimensions`.
 - **[`github.com/ghchinoy/livebridge/interactions`](https://pkg.go.dev/github.com/ghchinoy/livebridge/interactions)** — `NewWebRTCHandler`, `Client`, `BuildInteractionRequest`, `SteeringBlock`, `DuplexOptions`, `PresetResponsiveAssistant`, `PresetStoryteller`, `ClientDuplexPolicy`, `ModelDuplex` (`gemini-live-duplex-1`), `ModelLive` (`gemini-live-1`).
 - **[`github.com/ghchinoy/livebridge/browser`](https://pkg.go.dev/github.com/ghchinoy/livebridge/browser)** — `browser.Handler()` and `browser.JS()` serving the embedded `@ghchinoy/livebridge` ES module with SHA-256 `ETag` (`304 Not Modified`) caching.
 - **[`github.com/ghchinoy/livebridge/auth`](https://pkg.go.dev/github.com/ghchinoy/livebridge/auth)** — Composable zero-trust HTTP and WebSocket authentication, DNS-rebinding defenses, and quota guardrails (`IAPAuthenticator`, single-use HMAC `TicketStore`, `HostGuard`, `LoopbackBootstrap`, `IPRateLimiter`, `SessionCap`).
@@ -245,12 +245,12 @@ make lint
 make test
 
 # 2. Tag and push the Go module release (browser/dist/livebridge.esm.js is committed)
-git tag v0.6.0
+git tag v0.7.0
 git push origin main --tags
 
 # 3. Trigger pkg.go.dev indexing and confirm Apache-2.0 license recognition
-GOPROXY=proxy.golang.org go list -m github.com/ghchinoy/livebridge@v0.6.0
-curl -fsS "https://pkg.go.dev/v1/package/github.com/ghchinoy/livebridge@v0.6.0?licenses=true"
+GOPROXY=proxy.golang.org go list -m github.com/ghchinoy/livebridge@v0.7.0
+curl -fsS "https://pkg.go.dev/v1/package/github.com/ghchinoy/livebridge@v0.7.0?licenses=true"
 
 # 4. Publish @ghchinoy/livebridge to npm (prepublishOnly runs npm run build)
 npm publish --access public

@@ -48,8 +48,9 @@
 //   - [Bridge] owns the bidirectional WebSocket ↔ Gemini Live pump with
 //     serialized writes ([SafeConn]), graceful farewell coordination
 //     ([TerminateGate]), fMP4 codec sniffing ([SniffMP4]), session duration
-//     caps ([DefaultSessionCap]), and idempotent dual-socket teardown
-//     ([Bridge.Shutdown]).
+//     caps ([DefaultSessionCap]), privacy-safe session telemetry
+//     ([Bridge.Stats], [SessionStats], [BridgeConfig.OnSessionEnd]), and
+//     idempotent dual-socket teardown ([Bridge.Shutdown]).
 //
 // # Tools & Proactive Alerts
 //
