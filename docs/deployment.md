@@ -103,9 +103,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	tickets := auth.NewTicketStore(auth.TicketConfig{
-		Secret: []byte(os.Getenv("TICKET_HMAC_SECRET")),
-	})
+	tickets, err := auth.NewTicketStoreFromEnv() // reads TICKET_HMAC_SECRET (fails closed if unset)
+	if err != nil {
+		log.Fatal(err)
+	}
 	rateLimiter := auth.NewIPRateLimiter(auth.RateLimitConfig{
 		TrustProxyHeaders: true, // Cloud Run / Cloud Load Balancing appends client IP
 		TrustedProxyHops:  1,
@@ -143,19 +144,16 @@ func main() {
 }
 ```
 
-On the browser side, fetch the single-use ticket right before calling `session.connect()`:
+On the browser side, pass `ticketEndpoint` to `session.connect()` so `LiveSession` automatically posts to `/api/ticket` and attaches `?ticket=` on every connect or reconnect:
 
 ```ts
 import { LiveSession } from '@ghchinoy/livebridge';
 
-const res = await fetch('/api/ticket', { method: 'POST' });
-if (!res.ok) throw new Error(`Ticket request failed: ${res.status}`);
-const { ticket } = await res.json();
-
 const session = new LiveSession({ mode: 'audio' });
 await session.connect({
   mode: 'audio',
-  endpoint: `/ws?ticket=${encodeURIComponent(ticket)}`,
+  endpoint: '/ws',
+  ticketEndpoint: '/api/ticket',
 });
 ```
 
@@ -182,11 +180,12 @@ sessionCap := auth.NewSessionCap(16)
 // Print the single-use URL directly to stderr for the local operator; never emit bootstrap tokens to shared structured logs.
 fmt.Fprintf(os.Stderr, "Open local UI: %s\n", bootstrap.BootstrapURL("http://"+addr))
 
+// Scope SessionCap to the WebSocket route only so parallel static asset loads never consume session slots.
+mux.Handle("GET /ws", sessionCap.Middleware(wsHandler))
+
 protected := hostGuard.Middleware(
 	rateLimiter.Middleware(
-		bootstrap.Middleware(
-			sessionCap.Middleware(mux),
-		),
+		bootstrap.Middleware(mux),
 	),
 )
 log.Fatal(livebridge.NewHTTPServer(addr, protected).ListenAndServe())

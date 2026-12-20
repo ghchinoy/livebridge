@@ -21,6 +21,17 @@ Open <http://localhost:5175> (try opening two tabs!), click **Connect Copilot**,
 - Click **Simulate Incident Webhook** to trigger `POST /api/incident` -> `AlertBus` -> `ChimeSynth` + spoken alert summary.
 - Say *"Mark `payments-db` degraded on the topology canvas and confirm how the diagram looks now."*
 
+### Opt-In Single-Use Ticket Auth (`POST /api/ticket`)
+
+To enable `auth.TicketStore` protection paired with `LiveSession.connect({ ticketEndpoint: '/api/ticket' })`, set `TICKET_HMAC_SECRET` (or `ENABLE_TICKET_AUTH=1` with `TICKET_HMAC_SECRET`):
+
+```bash
+export TICKET_HMAC_SECRET="replace-with-a-random-32-byte-secret"
+go run .
+```
+
+The backend binds `127.0.0.1:8084` (`auth.LoopbackAddr`), enforces `auth.NewHostGuardFromEnv()`, scopes `auth.SessionCap` to `/ws/live`, and advertises ticket mode to the Lit 3 frontend via `GET /api/auth-config`.
+
 ## Verify
 
 ```bash

@@ -31,6 +31,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 func TestWatchtower_IncidentBacklogAndVisualPageToolRelay(t *testing.T) {
@@ -239,4 +240,132 @@ func (c *watchFakeConnector) Connect(_ context.Context, _, _ string, cfg *genai.
 	c.lastCfg = cfg
 	c.mu.Unlock()
 	return c.s, nil
+}
+
+func TestWatchtower_AuthLoopbackHostGuardSessionCapAndTicketMode(t *testing.T) {
+	if got := listenAddr("8084"); got != "127.0.0.1:8084" {
+		t.Fatalf("listenAddr(\"8084\") = %q, want %q", got, "127.0.0.1:8084")
+	}
+
+	sess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
+	alerts := livebridge.NewAlertBus(8)
+	t.Setenv(auth.EnvTicketHMACSecret, "watchtower-test-hmac-secret-key")
+	tickets, err := auth.NewTicketStoreFromEnv()
+	if err != nil {
+		t.Fatalf("NewTicketStoreFromEnv failed: %v", err)
+	}
+
+	srv := httptest.NewServer(newWatchtowerHandler(&watchFakeConnector{s: sess}, alerts, livebridge.DefaultModel, watchtowerOptions{
+		sessionCap: auth.NewSessionCap(1),
+		tickets:    tickets,
+	}))
+	defer srv.Close()
+
+	// Foreign Host header must be rejected with 421 Misdirected Request.
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/auth-config", nil)
+	if err != nil {
+		t.Fatalf("http.NewRequest failed: %v", err)
+	}
+	req.Host = "evil.example.com"
+	hostResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/auth-config with foreign host failed: %v", err)
+	}
+	_ = hostResp.Body.Close()
+	if hostResp.StatusCode != http.StatusMisdirectedRequest {
+		t.Fatalf("foreign Host status = %d, want %d", hostResp.StatusCode, http.StatusMisdirectedRequest)
+	}
+
+	// /api/auth-config advertises ticketAuth: true.
+	cfgResp, err := http.Get(srv.URL + "/api/auth-config")
+	if err != nil {
+		t.Fatalf("GET /api/auth-config failed: %v", err)
+	}
+	var cfgBody map[string]any
+	_ = json.NewDecoder(cfgResp.Body).Decode(&cfgBody)
+	_ = cfgResp.Body.Close()
+	if cfgResp.StatusCode != http.StatusOK || cfgBody["ticketAuth"] != true {
+		t.Fatalf("GET /api/auth-config = %d %+v, want 200 ticketAuth=true", cfgResp.StatusCode, cfgBody)
+	}
+
+	// WebSocket upgrade without a ticket must fail with 401 Unauthorized.
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
+	_, unauthWS, err := websocket.DefaultDialer.Dial(wsBase, nil)
+	if err == nil {
+		t.Fatal("expected WS dial without ticket to fail")
+	}
+	if unauthWS == nil || unauthWS.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if unauthWS != nil {
+			status = unauthWS.StatusCode
+		}
+		t.Fatalf("WS without ticket status = %d, want 401", status)
+	}
+
+	// Fetch a single-use ticket via POST /api/ticket.
+	issueTicket := func() string {
+		t.Helper()
+		r, err := http.Post(srv.URL+"/api/ticket", "application/json", nil)
+		if err != nil {
+			t.Fatalf("POST /api/ticket failed: %v", err)
+		}
+		defer func() { _ = r.Body.Close() }()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/ticket status = %d, want 200", r.StatusCode)
+		}
+		var out struct {
+			Ticket    string `json:"ticket"`
+			ExpiresAt string `json:"expiresAt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&out); err != nil || out.Ticket == "" {
+			t.Fatalf("POST /api/ticket invalid JSON: %+v (err=%v)", out, err)
+		}
+		return out.Ticket
+	}
+
+	tok1 := issueTicket()
+	conn1, _, err := websocket.DefaultDialer.Dial(wsBase+"?ticket="+tok1, nil)
+	if err != nil {
+		t.Fatalf("WS dial with valid ticket failed: %v", err)
+	}
+	defer func() { _ = conn1.Close() }()
+
+	_ = conn1.WriteJSON(map[string]any{})
+	_ = conn1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := conn1.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+		t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+	}
+
+	// Replaying the same ticket must fail with 401 Unauthorized.
+	_, replayWS, err := websocket.DefaultDialer.Dial(wsBase+"?ticket="+tok1, nil)
+	if err == nil || replayWS == nil || replayWS.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if replayWS != nil {
+			status = replayWS.StatusCode
+		}
+		t.Fatalf("replayed ticket WS status = %d (err=%v), want 401", status, err)
+	}
+
+	// Second concurrent WS with a fresh ticket must hit SessionCap(1) -> 503.
+	tok2 := issueTicket()
+	_, capWS, err := websocket.DefaultDialer.Dial(wsBase+"?ticket="+tok2, nil)
+	if err == nil || capWS == nil || capWS.StatusCode != http.StatusServiceUnavailable {
+		status := 0
+		if capWS != nil {
+			status = capWS.StatusCode
+		}
+		t.Fatalf("second WS under SessionCap(1) status = %d (err=%v), want 503", status, err)
+	}
+
+	// Non-WS HTTP routes must still succeed while SessionCap(1) is saturated.
+	incBody, _ := json.Marshal(incidentRequest{Service: "api", Title: "Spike"})
+	incResp, err := http.Post(srv.URL+"/api/incident", "application/json", bytes.NewReader(incBody))
+	if err != nil {
+		t.Fatalf("POST /api/incident while WS cap saturated failed: %v", err)
+	}
+	_ = incResp.Body.Close()
+	if incResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/incident while WS cap saturated = %d, want 200", incResp.StatusCode)
+	}
 }
