@@ -51,7 +51,7 @@ Open **<http://localhost:8085>**, pick your `BC` / `INT` steering levels, and cl
 | **Start Duplex** | Starts Brokered Direct WebRTC (`POST /api/live/duplex`) with server-proxied SDP exchange (`GEMINI_API_KEY` and upstream `auth_token` never reach browser JS). |
 | **Mute Mic** | Mutes the local microphone track (`track.enabled = false`) instead of sending `input.audio.stop` (which stalls `duplex-1` inference). |
 | **Mute Audio** | Mutes remote Gemini audio playback locally. |
-| **Camera 1 FPS / Screen 1 FPS** | Streams 1 FPS video on `stream_id: "media"` with a live preview beneath the captions; stopping detaches the track cleanly (`replaceTrack(null)` + `track.stop()`) to avoid black-frame video billing. |
+| **Camera 1 FPS / Screen 1 FPS** | Streams 1 FPS JPEGs over the `"events"` DataChannel on `stream_id: "media"` via `VisionCapture` (`session.toggleCamera()` / `session.toggleScreenShare()`) with a live preview beneath the captions. For native VP8 RTP video tracks instead of DataChannel JPEGs, use `setVideoTrack()` (which detaches cleanly via `replaceTrack(null)` + `track.stop()` to avoid black-frame video billing). |
 | **End Session** | Tears down the `RTCPeerConnection` and revokes the ephemeral upstream token via `DELETE /api/live/duplex`. |
 
 ### Visual HUD Cue Bursts (`stream_id: "hud"`)

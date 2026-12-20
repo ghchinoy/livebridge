@@ -385,7 +385,7 @@ describe('LiveWebRTCTransport handshake', () => {
     h.t.disconnect();
   });
 
-  it('reports a warning and disconnects on broker failure', async () => {
+  it('reports a warning and preserves Error connecting on broker failure', async () => {
     const h = makeHarness(
       PROXIED,
       {},
@@ -396,9 +396,179 @@ describe('LiveWebRTCTransport handshake', () => {
     const onDisconnected = vi.fn();
     await connect(h, { onDisconnected });
     expect(h.warnings.join()).toContain('HTTP 403');
-    expect(h.t.status).toBe('Disconnected');
+    expect(h.t.status).toBe('Error connecting');
     expect(onDisconnected).toHaveBeenCalledOnce();
     expect(h.pc().closed).toBe(true);
+  });
+
+  it('sends static custom headers alongside X-Livebridge-Session on all broker routes', async () => {
+    const toolHeaders: Record<string, string>[] = [];
+    const h = makeHarness(
+      PROXIED,
+      {},
+      {
+        '/api/live/duplex/tools': (init) => {
+          toolHeaders.push({ ...(init.headers as Record<string, string>) });
+          return jsonResponse({ result: { ok: true } });
+        },
+      },
+    );
+    await connect(h, {
+      headers: {
+        Authorization: 'Bearer app-jwt-static',
+        'X-App-Client': 'web',
+      },
+    });
+
+    // 1. Create session POST
+    const createHeaders = (h.fetchMock.mock.calls[0][1] as RequestInit)
+      .headers as Record<string, string>;
+    expect(createHeaders.Authorization).toBe('Bearer app-jwt-static');
+    expect(createHeaders['X-App-Client']).toBe('web');
+
+    // 2. Server tool relay POST
+    const server = h.pc().openServerChannel();
+    server.emit(
+      toBuf({
+        event_type: 'function_call',
+        call_id: 'c-hdr-1',
+        name: 'lookup',
+        arguments: {},
+      }),
+    );
+    await vi.waitFor(() => expect(toolHeaders).toHaveLength(1));
+    expect(toolHeaders[0].Authorization).toBe('Bearer app-jwt-static');
+    expect(toolHeaders[0]['X-App-Client']).toBe('web');
+    expect(toolHeaders[0]['X-Livebridge-Session']).toBe('tok-1');
+
+    // 3. Warm reconnect POST
+    server.emit(toBuf({ event_type: 'interaction.requires_reconnection' }));
+    await vi.waitFor(() => expect(h.t.usage.legs).toBe(2));
+    const reconCall = h.fetchMock.mock.calls.find(
+      (c) => c[0] === '/api/live/duplex/reconnect',
+    )!;
+    const reconHeaders = (reconCall[1] as RequestInit).headers as Record<
+      string,
+      string
+    >;
+    expect(reconHeaders.Authorization).toBe('Bearer app-jwt-static');
+    expect(reconHeaders['X-App-Client']).toBe('web');
+    expect(reconHeaders['X-Livebridge-Session']).toBe('tok-1');
+
+    // 4. Revoke DELETE (uses refreshed sessionToken tok-2)
+    h.t.disconnect();
+    const delCall = h.fetchMock.mock.calls.find(
+      (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
+    )!;
+    const delHeaders = (delCall[1] as RequestInit).headers as Record<
+      string,
+      string
+    >;
+    expect(delHeaders.Authorization).toBe('Bearer app-jwt-static');
+    expect(delHeaders['X-App-Client']).toBe('web');
+    expect(delHeaders['X-Livebridge-Session']).toBe('tok-2');
+  });
+
+  it('invokes an async headers provider on each broker call to refresh credentials', async () => {
+    let seq = 0;
+    const headersProvider = vi.fn(async () => ({
+      Authorization: `Bearer refreshed-jwt-${++seq}`,
+    }));
+    const toolHeaders: Record<string, string>[] = [];
+    const h = makeHarness(
+      PROXIED,
+      {},
+      {
+        '/api/live/duplex/tools': (init) => {
+          toolHeaders.push({ ...(init.headers as Record<string, string>) });
+          return jsonResponse({ result: { ok: true } });
+        },
+      },
+    );
+    await connect(h, { headers: headersProvider });
+
+    const createHeaders = (h.fetchMock.mock.calls[0][1] as RequestInit)
+      .headers as Record<string, string>;
+    expect(createHeaders.Authorization).toBe('Bearer refreshed-jwt-1');
+
+    const server = h.pc().openServerChannel();
+    server.emit(
+      toBuf({
+        event_type: 'function_call',
+        call_id: 'c-async-1',
+        name: 'lookup',
+        arguments: {},
+      }),
+    );
+    await vi.waitFor(() => expect(toolHeaders).toHaveLength(1));
+    expect(toolHeaders[0].Authorization).toBe('Bearer refreshed-jwt-2');
+    expect(toolHeaders[0]['X-Livebridge-Session']).toBe('tok-1');
+
+    server.emit(toBuf({ event_type: 'interaction.requires_reconnection' }));
+    await vi.waitFor(() => expect(h.t.usage.legs).toBe(2));
+    const reconCall = h.fetchMock.mock.calls.find(
+      (c) => c[0] === '/api/live/duplex/reconnect',
+    )!;
+    const reconHeaders = (reconCall[1] as RequestInit).headers as Record<
+      string,
+      string
+    >;
+    expect(reconHeaders.Authorization).toBe('Bearer refreshed-jwt-3');
+    expect(reconHeaders['X-Livebridge-Session']).toBe('tok-1');
+
+    h.t.disconnect();
+    await vi.waitFor(() =>
+      expect(
+        h.fetchMock.mock.calls.some(
+          (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
+        ),
+      ).toBe(true),
+    );
+    const delCall = h.fetchMock.mock.calls.find(
+      (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
+    )!;
+    const delHeaders = (delCall[1] as RequestInit).headers as Record<
+      string,
+      string
+    >;
+    expect(delHeaders.Authorization).toBe('Bearer refreshed-jwt-4');
+    expect(delHeaders['X-Livebridge-Session']).toBe('tok-2');
+    expect(headersProvider).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not leak custom application headers to external Google URLs in directAnswer()', async () => {
+    const h = makeHarness({
+      interactionId: 'int-2',
+      model: 'gemini-live-1',
+      authToken: 'auth-xyz',
+      webrtcUrl: 'https://example.test/v1beta/interactions/int-2:webrtc',
+    });
+    await connect(h, {
+      headers: {
+        Authorization: 'Bearer secret-app-jwt',
+        'X-Internal-Tenant': 'acme',
+      },
+    });
+
+    // Broker call receives custom headers
+    const brokerHeaders = (h.fetchMock.mock.calls[0][1] as RequestInit)
+      .headers as Record<string, string>;
+    expect(brokerHeaders.Authorization).toBe('Bearer secret-app-jwt');
+    expect(brokerHeaders['X-Internal-Tenant']).toBe('acme');
+
+    // Direct Google :webrtc call must NOT receive custom application headers
+    const [directUrl, directInit] = h.fetchMock.mock.calls[1] as [
+      string,
+      RequestInit,
+    ];
+    expect(directUrl).toContain(
+      'https://example.test/v1beta/interactions/int-2:webrtc',
+    );
+    const directHeaders = directInit.headers as Record<string, string>;
+    expect(directHeaders.Authorization).toBeUndefined();
+    expect(directHeaders['X-Internal-Tenant']).toBeUndefined();
+    expect(directHeaders['Content-Type']).toBe('application/json');
+    h.t.disconnect();
   });
 });
 
@@ -559,9 +729,9 @@ describe('LiveWebRTCTransport events', () => {
       (c) => c[0] === '/api/live/duplex/reconnect',
     )!;
     const reconInit = recon[1] as RequestInit;
-    expect((reconInit.headers as Record<string, string>).Authorization).toBe(
-      'Bearer tok-1',
-    );
+    const reconHeaders = reconInit.headers as Record<string, string>;
+    expect(reconHeaders['X-Livebridge-Session']).toBe('tok-1');
+    expect(reconHeaders.Authorization).toBeUndefined();
     expect(JSON.parse(reconInit.body as string)).toMatchObject({
       interactionId: 'int-1',
     });
@@ -774,9 +944,9 @@ describe('LiveWebRTCTransport tools', () => {
     const dc = h.pc().clientDC!;
     await vi.waitFor(() => expect(dc.sent).toHaveLength(1));
     expect(onToolCall).not.toHaveBeenCalled();
-    expect((toolCalls[0].headers as Record<string, string>).Authorization).toBe(
-      'Bearer tok-1',
-    );
+    const toolHeaders = toolCalls[0].headers as Record<string, string>;
+    expect(toolHeaders['X-Livebridge-Session']).toBe('tok-1');
+    expect(toolHeaders.Authorization).toBeUndefined();
     expect(JSON.parse(toolCalls[0].body as string)).toEqual({
       interactionId: 'int-1',
       callId: 'c2',
@@ -843,9 +1013,12 @@ describe('LiveWebRTCTransport teardown', () => {
       (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
     )!;
     expect(del[0]).toBe('/api/live/duplex/close');
-    expect(
-      ((del[1] as RequestInit).headers as Record<string, string>).Authorization,
-    ).toBe('Bearer tok-1');
+    const delHeaders = (del[1] as RequestInit).headers as Record<
+      string,
+      string
+    >;
+    expect(delHeaders['X-Livebridge-Session']).toBe('tok-1');
+    expect(delHeaders.Authorization).toBeUndefined();
     expect(pc.closed).toBe(true);
     expect(mic.readyState).toBe('ended');
     expect(h.t.status).toBe('Disconnected');
@@ -865,6 +1038,80 @@ describe('LiveWebRTCTransport teardown', () => {
         (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
       ),
     ).toHaveLength(1);
+  });
+
+  it('finalizes and fires onDisconnected on unexpected pc closed or DataChannel close/error', async () => {
+    // 1. pc.connectionState === 'closed'
+    const hPc = makeHarness(PROXIED);
+    const onDiscPc = vi.fn();
+    await connect(hPc, { onDisconnected: onDiscPc });
+    hPc.pc().connectionState = 'closed';
+    hPc.pc().dispatchEvent(new Event('connectionstatechange'));
+    expect(hPc.t.status).toBe('Disconnected');
+    expect(onDiscPc).toHaveBeenCalledOnce();
+    expect(hPc.warnings.some((w) => w.includes('closed'))).toBe(true);
+
+    // 2. Client DataChannel 'close'
+    const hClientClose = makeHarness(PROXIED);
+    const onDiscClient = vi.fn();
+    await connect(hClientClose, { onDisconnected: onDiscClient });
+    hClientClose.pc().clientDC!.dispatchEvent(new Event('close'));
+    expect(hClientClose.t.status).toBe('Disconnected');
+    expect(onDiscClient).toHaveBeenCalledOnce();
+    expect(hClientClose.warnings.some((w) => w.includes('DataChannel'))).toBe(
+      true,
+    );
+
+    // 3. Server DataChannel 'close'
+    const hServerClose = makeHarness(PROXIED);
+    const onDiscServer = vi.fn();
+    await connect(hServerClose, { onDisconnected: onDiscServer });
+    const serverDC = hServerClose.pc().openServerChannel();
+    serverDC.dispatchEvent(new Event('close'));
+    expect(hServerClose.t.status).toBe('Disconnected');
+    expect(onDiscServer).toHaveBeenCalledOnce();
+    expect(hServerClose.warnings.some((w) => w.includes('DataChannel'))).toBe(
+      true,
+    );
+
+    // 4. DataChannel 'error'
+    const hErr = makeHarness(PROXIED);
+    const onDiscErr = vi.fn();
+    await connect(hErr, { onDisconnected: onDiscErr });
+    const errEv = new Event('error') as Event & { error?: { message: string } };
+    errEv.error = { message: 'sctp reset' };
+    hErr.pc().clientDC!.dispatchEvent(errEv);
+    expect(hErr.t.status).toBe('Disconnected');
+    expect(onDiscErr).toHaveBeenCalledOnce();
+    expect(hErr.warnings.some((w) => w.includes('sctp reset'))).toBe(true);
+  });
+
+  it('does not emit false disconnect warnings on stale peer/DC events during warm reconnect or intentional teardown', async () => {
+    const h = makeHarness(PROXIED);
+    const onDisconnected = vi.fn();
+    await connect(h, { onDisconnected });
+    const firstPC = h.pc();
+    const firstServer = firstPC.openServerChannel();
+
+    // Warm reconnect closes old peer; stale events on old peer/DC must be ignored
+    firstServer.emit(
+      toBuf({ event_type: 'interaction.requires_reconnection' }),
+    );
+    await vi.waitFor(() => expect(h.t.usage.legs).toBe(2));
+    firstPC.connectionState = 'closed';
+    firstPC.dispatchEvent(new Event('connectionstatechange'));
+    firstPC.clientDC!.dispatchEvent(new Event('close'));
+    firstServer.dispatchEvent(new Event('close'));
+    expect(h.warnings).toHaveLength(0);
+    expect(onDisconnected).not.toHaveBeenCalled();
+
+    // Intentional terminate + remote DC close must not emit a warning
+    const secondPC = h.pc();
+    h.t.terminate();
+    secondPC.clientDC!.dispatchEvent(new Event('close'));
+    expect(h.warnings).toHaveLength(0);
+    expect(h.t.status).toBe('Disconnected');
+    expect(onDisconnected).toHaveBeenCalledOnce();
   });
 
   it('disconnect() is idempotent and fires onDisconnected once', async () => {

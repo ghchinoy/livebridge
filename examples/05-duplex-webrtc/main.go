@@ -78,7 +78,7 @@ func newMux(client *interactions.Client, defaultModel, defaultVoice string) http
 			BackchannelLevel:  interactions.LevelLow,
 			InterruptionLevel: interactions.LevelLow,
 			EnableVisualHUD:   true,
-			GreetFirst:        true,
+			GreetFirst:        defaultModel != interactions.ModelDuplex,
 		},
 		ClientOverridePolicy: livebridge.ClientOverridePolicy{
 			AllowVoiceAndLanguage:  true,

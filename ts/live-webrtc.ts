@@ -18,6 +18,7 @@ import type {
   SendToolResultOptions,
 } from './live-socket.js';
 import type {
+  LiveRequestHeaders,
   LiveSessionCapabilities,
   LiveTransport,
   LiveTransportConnectOptions,
@@ -91,6 +92,8 @@ export interface LiveWebRTCTransportOptions extends LiveWebRTCCallbacks {
   rmsIntervalMs?: number;
   /** Fetch override (defaults to `globalThis.fetch`). */
   fetch?: typeof fetch;
+  /** Optional static or async custom headers for broker HTTP requests. */
+  headers?: LiveRequestHeaders;
   /** `RTCPeerConnection` factory override. */
   createPeerConnection?: (config?: RTCConfiguration) => RTCPeerConnection;
   /** `getUserMedia` override. */
@@ -109,9 +112,18 @@ interface Session {
   webrtcUrl: string;
 }
 
+const SESSION_HEADER = 'X-Livebridge-Session';
 const DEFAULT_SCTP_MAX_MESSAGE_SIZE = 65536;
 const SCTP_RAW_JPEG_RATIO = 0.72;
 const MAX_BUFFERED_AMOUNT = 1 << 20;
+
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -291,7 +303,12 @@ export class LiveWebRTCTransport implements LiveTransport {
       }
       await this.openPeer(async (offerSdp) => {
         const extra = asRecord(options.initialPayload) ?? {};
-        const body = await this.postJson(endpoint, { ...extra, offerSdp });
+        const customHeaders = await this.resolveHeaders();
+        const body = await this.postJson(
+          endpoint,
+          { ...extra, offerSdp },
+          customHeaders,
+        );
         const session: Session = {
           interactionId: str(body.interactionId),
           model: str(body.model),
@@ -335,8 +352,7 @@ export class LiveWebRTCTransport implements LiveTransport {
       if (token !== this.connectToken) return;
       this.status = 'Error connecting';
       this.options.onWarning?.(`WebRTC connection failed: ${errMessage(err)}`);
-      this.options.onStateChange?.();
-      this.finalize();
+      this.finalize('Error connecting');
     }
   }
 
@@ -374,9 +390,9 @@ export class LiveWebRTCTransport implements LiveTransport {
     pc.addEventListener('connectionstatechange', () => {
       if (gen !== this.generation) return;
       if (pc.connectionState === 'failed') {
-        this.options.onWarning?.('WebRTC connection failed.');
-        this.status = 'Disconnected';
-        this.finalize();
+        this.handleUnexpectedDrop('WebRTC connection failed.');
+      } else if (pc.connectionState === 'closed') {
+        this.handleUnexpectedDrop('WebRTC connection closed.');
       }
     });
 
@@ -422,6 +438,25 @@ export class LiveWebRTCTransport implements LiveTransport {
     );
   }
 
+  private resolveHeaders(
+    settingsHeaders = this.settings.headers,
+    optionHeaders = this.options.headers,
+  ): Record<string, string> | Promise<Record<string, string>> {
+    const fromSettings =
+      typeof settingsHeaders === 'function'
+        ? settingsHeaders()
+        : settingsHeaders;
+    const fromOptions =
+      typeof optionHeaders === 'function' ? optionHeaders() : optionHeaders;
+    if (isPromiseLike(fromSettings) || isPromiseLike(fromOptions)) {
+      return Promise.all([fromSettings, fromOptions]).then(([a, b]) => ({
+        ...(a ?? {}),
+        ...(b ?? {}),
+      }));
+    }
+    return { ...(fromSettings ?? {}), ...(fromOptions ?? {}) };
+  }
+
   private async postJson(
     url: string,
     payload: unknown,
@@ -429,7 +464,7 @@ export class LiveWebRTCTransport implements LiveTransport {
   ): Promise<Record<string, unknown>> {
     const res = await this.fetcher()(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...extraHeaders },
+      headers: { ...extraHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -480,6 +515,24 @@ export class LiveWebRTCTransport implements LiveTransport {
         this.options.onStateChange?.();
       });
     }
+    dc.addEventListener('close', () => {
+      if (gen !== this.generation) return;
+      this.handleUnexpectedDrop('WebRTC DataChannel closed.');
+    });
+    dc.addEventListener('error', (ev: Event) => {
+      if (gen !== this.generation) return;
+      const err = (ev as Event & { error?: { message?: string } }).error;
+      const detail = err?.message ? `: ${err.message}` : '';
+      this.handleUnexpectedDrop(`WebRTC DataChannel error${detail}.`);
+    });
+  }
+
+  private handleUnexpectedDrop(warning: string): void {
+    if (this.finalized || this.reconnecting) return;
+    if (!this.isTerminating) {
+      this.options.onWarning?.(warning);
+    }
+    this.finalize();
   }
 
   // ---- Inbound events ------------------------------------------------------
@@ -638,6 +691,12 @@ export class LiveWebRTCTransport implements LiveTransport {
   ): Promise<void> {
     let result: Record<string, unknown>;
     try {
+      const headers: Record<string, string> = {
+        ...(await this.resolveHeaders()),
+      };
+      if (session.sessionToken) {
+        headers[SESSION_HEADER] = session.sessionToken;
+      }
       const body = await this.postJson(
         session.toolEndpoint,
         {
@@ -646,7 +705,7 @@ export class LiveWebRTCTransport implements LiveTransport {
           name,
           args,
         },
-        { Authorization: `Bearer ${session.sessionToken}` },
+        headers,
       );
       result = asRecord(body.result) ?? body;
     } catch (err) {
@@ -895,10 +954,16 @@ export class LiveWebRTCTransport implements LiveTransport {
 
       await this.openPeer(async (offerSdp) => {
         if (session.reconnectEndpoint) {
+          const headers: Record<string, string> = {
+            ...(await this.resolveHeaders()),
+          };
+          if (session.sessionToken) {
+            headers[SESSION_HEADER] = session.sessionToken;
+          }
           const body = await this.postJson(
             session.reconnectEndpoint,
             { interactionId: session.interactionId, offerSdp },
-            { Authorization: `Bearer ${session.sessionToken}` },
+            headers,
           );
           const refreshed = str(body.sessionToken);
           if (refreshed) session.sessionToken = refreshed;
@@ -984,9 +1049,9 @@ export class LiveWebRTCTransport implements LiveTransport {
     this.release();
   }
 
-  private finalize(): void {
+  private finalize(status = 'Disconnected'): void {
     this.release();
-    this.status = 'Disconnected';
+    this.status = status;
     this.options.onStateChange?.();
     if (!this.notifiedDisconnect) {
       this.notifiedDisconnect = true;
@@ -1016,16 +1081,35 @@ export class LiveWebRTCTransport implements LiveTransport {
     const session = this.session;
     if (!session || this.tokenRevoked || !session.closeEndpoint) return;
     this.tokenRevoked = true;
+    const fetcher = this.fetcher();
+    const closeEndpoint = session.closeEndpoint;
+    const sessionToken = session.sessionToken;
+    const sendDelete = (customHeaders: Record<string, string>): void => {
+      const headers: Record<string, string> = { ...customHeaders };
+      if (sessionToken) {
+        headers[SESSION_HEADER] = sessionToken;
+      }
+      try {
+        void Promise.resolve(
+          fetcher(closeEndpoint, {
+            method: 'DELETE',
+            headers,
+            keepalive: true,
+          }),
+        ).catch(() => {});
+      } catch {
+        // best-effort
+      }
+    };
     try {
-      void Promise.resolve(
-        this.fetcher()(session.closeEndpoint, {
-          method: 'DELETE',
-          headers: session.sessionToken
-            ? { Authorization: `Bearer ${session.sessionToken}` }
-            : {},
-          keepalive: true,
-        }),
-      ).catch(() => {});
+      const resolved = this.resolveHeaders();
+      if (isPromiseLike(resolved)) {
+        void resolved.then(sendDelete, () => {
+          // best-effort
+        });
+      } else {
+        sendDelete(resolved);
+      }
     } catch {
       // best-effort
     }
