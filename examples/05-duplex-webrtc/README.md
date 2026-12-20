@@ -23,7 +23,10 @@ Open **<http://localhost:8085>**, pick your `BC` / `INT` steering levels, and cl
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | *(required)* | Gemini Developer API key (`GOOGLE_API_KEY` accepted as fallback). Stays strictly on the Go server. |
+| `HOST` | `127.0.0.1` | Local HTTP bind host (loopback-only by default; non-loopback binds require `AUTH_TOKEN`). |
 | `PORT` | `8085` | Local HTTP listen port. |
+| `AUTH_TOKEN` | *(unset)* | Optional bearer token (`Authorization: Bearer <token>`) guarding `/api/live/duplex` and `/api/live/duplex/`. Required when `HOST` is non-loopback. |
+| `ALLOW_SYSTEM_INSTRUCTION` | `false` | Opt-in flag (`true`/`1`) allowing clients to override the server's default `systemInstruction`. |
 | `GEMINI_LIVE_MODEL` | `gemini-live-duplex-1` | Default Live Interactions model (`gemini-live-duplex-1` or `gemini-live-1`). |
 | `GEMINI_VOICE` | `Puck` | Default speech voice (`Puck`, `Kore`, `Charon`, `Aoede`, `Fenrir`). |
 | `ALLOWED_ORIGINS` | *(same-origin / loopback)* | Optional comma-separated CORS / Origin allowlist for non-localhost access (`NewOriginPolicyFromEnv`). |
