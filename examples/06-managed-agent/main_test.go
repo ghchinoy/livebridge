@@ -83,6 +83,34 @@ func TestManagedAgentVoiceServer_RoutesAndToolDelegation(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for sandbox tool response")
 	}
+
+	steps := make(map[string]map[string]any)
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for len(steps) < 3 {
+		var frame map[string]any
+		if err := ws.ReadJSON(&frame); err != nil {
+			t.Fatalf("reading sandbox_step frames failed (got %v): %v", steps, err)
+		}
+		if frame["type"] != "sandbox_step" {
+			continue
+		}
+		if kind, ok := frame["kind"].(string); ok {
+			steps[kind] = frame
+		}
+	}
+
+	if detail, _ := steps["queued"]["detail"].(string); !strings.Contains(detail, managedagent.DefaultAgent) {
+		t.Errorf("queued sandbox_step = %+v, want detail containing %q", steps["queued"], managedagent.DefaultAgent)
+	}
+	if detail, _ := steps["running"]["detail"].(string); detail != "Running Python" {
+		t.Errorf("running sandbox_step = %+v, want detail %q", steps["running"], "Running Python")
+	}
+	if detail, _ := steps["completed"]["detail"].(string); detail != "Sandbox interaction completed" {
+		t.Errorf("completed sandbox_step = %+v, want detail %q", steps["completed"], "Sandbox interaction completed")
+	}
+	if out, _ := steps["completed"]["output"].(string); out != "4" {
+		t.Errorf("completed sandbox_step output = %q, want %q", out, "4")
+	}
 }
 
 type stubSession struct {
