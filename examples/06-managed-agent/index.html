@@ -78,6 +78,7 @@
       .turn { padding: 0.55rem 0.8rem; border-radius: 10px; max-width: 85%; line-height: 1.45; font-size: 0.92rem; }
       .turn.user { align-self: flex-end; background: #1d4ed8; }
       .turn.assistant { align-self: flex-start; background: #334155; }
+      .turn.tool { align-self: flex-start; background: #1e3a5f; font-family: ui-monospace, monospace; font-size: 0.82rem; }
       .turn.sandbox { align-self: flex-start; background: #064e3b; font-family: ui-monospace, monospace; font-size: 0.82rem; }
       #artifacts { display: flex; gap: 0.75rem; flex-wrap: wrap; }
       #artifacts img { max-width: 240px; border-radius: 10px; border: 1px solid var(--border); }
@@ -116,56 +117,84 @@
 
       const el = (id) => document.getElementById(id);
       const session = new LiveSession({ mode: 'audio' });
+      const sandboxSteps = [];
 
-      const appendLine = (cls, text) => {
-        const div = document.createElement('div');
-        div.className = `turn ${cls}`;
-        div.textContent = text;
-        el('transcript').appendChild(div);
-        el('transcript').scrollTop = el('transcript').scrollHeight;
+      const renderTranscript = () => {
+        const pane = el('transcript');
+        const nodes = [];
+        const turns = session.transcript;
+        let stepIdx = 0;
+
+        const pushStep = (step) => {
+          const div = document.createElement('div');
+          div.className = 'turn sandbox';
+          div.textContent = step.text;
+          nodes.push(div);
+        };
+
+        for (let i = 0; i < turns.length; i++) {
+          while (stepIdx < sandboxSteps.length && sandboxSteps[stepIdx].afterIndex <= i) {
+            pushStep(sandboxSteps[stepIdx++]);
+          }
+          const item = turns[i];
+          if (!item.text) continue;
+          const div = document.createElement('div');
+          div.className = `turn ${item.type}`;
+          div.textContent = item.text;
+          nodes.push(div);
+        }
+        while (stepIdx < sandboxSteps.length) {
+          pushStep(sandboxSteps[stepIdx++]);
+        }
+
+        pane.replaceChildren(...nodes);
+        pane.scrollTop = pane.scrollHeight;
       };
 
-      session.addEventListener('statechange', (e) => {
-        const state = e.detail.state;
-        el('status').textContent = state;
-        const active = state === 'connected' || state === 'terminating';
-        el('start').disabled = active || state === 'connecting';
-        el('mic').disabled = !active;
-        el('end').disabled = !active;
-        el('send').disabled = !active;
-      });
-
-      session.addEventListener('transcript', (e) => {
-        if (e.detail.finished && e.detail.text) {
-          appendLine(e.detail.role === 'user' ? 'user' : 'assistant', e.detail.text);
-        }
-      });
-
-      session.addEventListener('message', (e) => {
-        const msg = e.detail;
-        if (msg.type === 'sandbox_step' && msg.detail) {
-          appendLine('sandbox', `[${msg.kind || 'sandbox'}] ${msg.detail}`);
-        } else if (msg.type === 'sandbox_artifact' && msg.url) {
+      const onCustomMessage = (msg) => {
+        if (msg.type === 'sandbox_step' && typeof msg.detail === 'string' && msg.detail) {
+          const kind = typeof msg.kind === 'string' && msg.kind ? msg.kind : 'sandbox';
+          sandboxSteps.push({
+            afterIndex: session.transcript.length,
+            text: `[${kind}] ${msg.detail}`,
+          });
+          renderTranscript();
+        } else if (msg.type === 'sandbox_artifact' && typeof msg.url === 'string' && msg.url) {
           const img = document.createElement('img');
           img.src = msg.url;
-          img.alt = msg.path || 'Sandbox chart';
+          img.alt = typeof msg.path === 'string' && msg.path ? msg.path : 'Sandbox chart';
           el('artifacts').appendChild(img);
         }
+      };
+
+      session.addEventListener('change', () => {
+        const active = session.isConnected && !session.isTerminating;
+        const connecting = session.status === 'Connecting...';
+        el('status').textContent = session.sessionModel
+          ? `${session.status} · ${session.sessionModel}`
+          : session.status;
+        el('start').disabled = session.isConnected || session.isTerminating || connecting;
+        el('mic').disabled = !active;
+        el('mic').textContent = session.isRecording ? 'Mute Mic' : 'Unmute Mic';
+        el('end').disabled = !active;
+        el('send').disabled = !active;
+        renderTranscript();
       });
 
-      el('start').addEventListener('click', () => session.connect({ endpoint: '/ws/live' }));
-      el('mic').addEventListener('click', () => {
-        const next = !session.mic.softMuted;
-        session.mic.setSoftMuted(next);
-        el('mic').textContent = next ? 'Unmute Mic' : 'Mute Mic';
+      el('start').addEventListener('click', () => {
+        sandboxSteps.length = 0;
+        el('artifacts').replaceChildren();
+        renderTranscript();
+        session.connect({ endpoint: '/ws/live', onCustomMessage });
       });
+      el('mic').addEventListener('click', () => session.toggleMic());
       el('end').addEventListener('click', () => session.terminate());
       el('text-form').addEventListener('submit', (e) => {
         e.preventDefault();
-        const text = el('text-input').value.trim();
-        if (!text) return;
-        session.sendText(text);
-        el('text-input').value = '';
+        const input = el('text-input');
+        if (session.sendText(input.value)) {
+          input.value = '';
+        }
       });
     </script>
   </body>
