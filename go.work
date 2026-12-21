@@ -2,6 +2,7 @@ go 1.26.12
 
 use (
 	.
+	./benchmarks/raw-minimal-voice
 	./examples/01-minimal-voice
 	./examples/02-avatar-desk
 	./examples/03-code-assistant

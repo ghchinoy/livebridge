@@ -1,13 +1,15 @@
-# 03 · Code Assistant (Zero-Copy Port of `local-code-assistant`)
+# 03 · Code Assistant
 
-Rebuilds `gemini-live-avatar/examples/local-code-assistant` directly on **`github.com/ghchinoy/livebridge`** and **`github.com/ghchinoy/livebridge/browser`**, eliminating all copied switchboard and Web Audio boilerplate.
+Voice-and-avatar codebase explorer and architecture diagram generator built directly on **`github.com/ghchinoy/livebridge`**, **`github.com/ghchinoy/livebridge/auth`**, and **`github.com/ghchinoy/livebridge/browser`**—zero copied switchboard or Web Audio boilerplate.
 
-| Metric | Copy-Pasted `local-code-assistant` | Library-Based `03-code-assistant` |
-| :--- | :--- | :--- |
-| Copied `internal/livebridge/*.go` files | 9 files (~1,900 LOC) | **0 files** |
-| Custom `tools/registry.go` wrapper | 2 files (~120 LOC) | **0 files** (`livebridge.FuncRegistry`) |
-| Inline Web Audio / MSE JS in `index.html` | ~450 LOC | **0 LOC** (`import { LiveSession } from '/livebridge.js'`) |
-| Total application code | ~3,100+ LOC (18 files) | **~360 LOC (3 files)** |
+Verify exact application line counts (excluding `main_test.go` and this README) from the repository root with `make check-docs-loc`:
+
+| File | Total Lines | Non-Empty Lines | Role |
+| :--- | ---: | ---: | :--- |
+| `main.go` | 200 | 175 | HTTP server, `livebridge.NewFixedHandler`, `auth.HostGuard`/`SessionCap`/`LoopbackBootstrap`, confined diagram route |
+| `tools.go` | 346 | 323 | `FuncRegistry` tools (`list_directory`, `read_file` via `os.OpenRoot`, `generate_diagram` with pruning) |
+| `index.html` | 195 | 184 | UI shell importing `LiveSession` from `/livebridge.js` |
+| **Total (3 files)** | **741** | **682** | Complete single-binary Go + browser application |
 
 ## Capabilities
 
