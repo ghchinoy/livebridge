@@ -214,14 +214,17 @@ await session.connect({ endpoint: '/ws/live', advertisePageTools: true });
 
 ### A. Public / Cloud Run Zero-Trust Stack (`import "github.com/ghchinoy/livebridge/auth"`)
 
-Browser `WebSocket` constructors cannot attach custom auth headers, so pair Google Cloud IAP (`IAPAuthenticator`) with single-use HMAC-SHA256 tickets (`TicketStore`), per-IP token buckets (`IPRateLimiter`), and concurrent session limits (`SessionCap`):
+Browser `WebSocket` constructors cannot attach custom auth headers, so pair Google Cloud IAP (`IAPAuthenticator`) with single-use HMAC-SHA256 tickets (`TicketStore`), per-IP token buckets (`IPRateLimiter`), and concurrent session limits (`SessionCap`). For multi-instance Cloud Run deployments, inject a shared `TICKET_HMAC_SECRET` from Secret Manager (via `auth.NewTicketStoreFromEnv()`, or `auth.NewTicketStore(auth.TicketConfig{Secret: []byte(os.Getenv("TICKET_HMAC_SECRET"))})` when customizing TTL/limits) and deploy with `--session-affinity` so `POST /api/ticket` and `GET /ws/live?ticket=` land on the same instance:
 
 ```go
 iapAuth, err := auth.NewIAPAuthenticatorFromEnv() // Reads IAP_AUDIENCE; verifies X-Goog-IAP-JWT-Assertion
 if err != nil {
   log.Fatal(err)
 }
-tickets := auth.NewTicketStore(auth.TicketConfig{}) // 60s single-use HMAC-SHA256 tickets
+tickets, err := auth.NewTicketStoreFromEnv() // Reads TICKET_HMAC_SECRET from Secret Manager; fails closed if unset
+if err != nil {
+  log.Fatal(err)
+}
 limiter := auth.NewIPRateLimiter(auth.RateLimitConfig{
   RequestsPerMinute: 60,
   Burst:             20,
@@ -333,9 +336,9 @@ Verification commands:
 
 ### Cloud Run Deployment (`deploy/cloudrun/` & `docs/deployment.md`)
 
-- **Container:** Reuse [`deploy/cloudrun/Dockerfile`](../../../deploy/cloudrun/Dockerfile) (`golang:1.26` `CGO_ENABLED=0` builder -> `gcr.io/distroless/static-debian12:nonroot`, `USER nonroot:nonroot`, `EXPOSE 8080`, configurable `--build-arg APP_PKG=...`).
-- **Deploy Script:** Validate with `deploy/cloudrun/deploy.sh --dry-run` before deploying. Always set `--timeout=900` (exceeding `DefaultSessionCap = 9m55s`) and `--session-affinity`, bind secrets from Secret Manager (`GEMINI_API_KEY`, `WEBMCP_OT_TOKEN`), and use a least-privilege service account (`roles/aiplatform.user`).
-- **VPC Sidecar (`mode: self_hosted`):** For VPC-scoped Managed Agents workloads, deploy [`deploy/cloudrun/service.sidecar.yaml`](../../../deploy/cloudrun/service.sidecar.yaml) pairing the `livebridge` ingress container with a `gemini-api environments connect` sidecar (`PinEnvironment: true`). See [`docs/deployment.md`](../../../docs/deployment.md).
+- **Container:** Reuse [`deploy/cloudrun/Dockerfile`](https://github.com/ghchinoy/livebridge/blob/main/deploy/cloudrun/Dockerfile) (`golang:1.26` `CGO_ENABLED=0` builder -> `gcr.io/distroless/static-debian12:nonroot`, `USER nonroot:nonroot`, `EXPOSE 8080`, configurable `--build-arg APP_PKG=...`).
+- **Deploy Script:** Validate with `deploy/cloudrun/deploy.sh --dry-run` before deploying. Always set `--timeout=900` (exceeding `DefaultSessionCap = 9m55s`) and `--session-affinity`, bind secrets from Secret Manager (`GEMINI_API_KEY`, `WEBMCP_OT_TOKEN`, `TICKET_HMAC_SECRET`), and use a least-privilege service account (`roles/aiplatform.user`).
+- **VPC Sidecar (`mode: self_hosted`):** For VPC-scoped Managed Agents workloads, deploy [`deploy/cloudrun/service.sidecar.yaml`](https://github.com/ghchinoy/livebridge/blob/main/deploy/cloudrun/service.sidecar.yaml) pairing the `livebridge` ingress container with a `gemini-api environments connect` sidecar (`PinEnvironment: true`). See [`docs/deployment.md`](https://github.com/ghchinoy/livebridge/blob/main/docs/deployment.md).
 
 ---
 
