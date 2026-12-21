@@ -1,0 +1,44 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/ghchinoy/livebridge
+cpu: Apple M5
+BenchmarkMergeSessionSpecWithPolicy-10                 	 1683398	       104.3 ns/op	     112 B/op	       3 allocs/op
+BenchmarkBuildConnectConfig_Audio-10                   	  378571	       504.7 ns/op	    1376 B/op	      23 allocs/op
+BenchmarkDeclarationsFromPageTools_Oversized100k-10    	   22072	      8352 ns/op	   14410 B/op	     173 allocs/op
+BenchmarkParseImageDimensions_PNG-10                   	  247971	       737.0 ns/op	    5280 B/op	       5 allocs/op
+BenchmarkSniffMP4/64KiB-10                             	  587898	       309.5 ns/op	     210 B/op	      11 allocs/op
+BenchmarkSniffMP4/256KiB-10                            	  604203	       324.2 ns/op	     210 B/op	      11 allocs/op
+BenchmarkSniffMP4/1MiB-10                              	  595590	       313.8 ns/op	     210 B/op	      11 allocs/op
+BenchmarkSniffMP4/4MiB-10                              	  582657	       307.8 ns/op	     210 B/op	      11 allocs/op
+BenchmarkValidRealtimeAudioMIME/lowercase-10           	 6608949	        26.87 ns/op	       0 B/op	       0 allocs/op
+BenchmarkValidRealtimeAudioMIME/mixed_case-10          	 6429958	        27.70 ns/op	       0 B/op	       0 allocs/op
+BenchmarkValidRealtimeAudioMIME/parameterless-10       	24204934	         7.448 ns/op	       0 B/op	       0 allocs/op
+BenchmarkValidRealtimeAudioMIME/multi_param-10         	 7158895	        23.97 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParsePCMSampleRate/lowercase-10               	 8115220	        21.87 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParsePCMSampleRate/mixed_case-10              	 8081503	        22.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParsePCMSampleRate/multi_param-10             	10410992	        16.41 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/ghchinoy/livebridge	2.953s
+goos: darwin
+goarch: arm64
+pkg: github.com/ghchinoy/livebridge/auth
+cpu: Apple M5
+BenchmarkTicketStore_IssueAndConsume-10          	  105314	      1684 ns/op	    2535 B/op	      29 allocs/op
+BenchmarkTicketStore_Issue_10kExpiredBurst-10    	  120885	      1447 ns/op	    2328 B/op	      29 allocs/op
+BenchmarkIPRateLimiter_Allow-10                  	 3856357	        47.11 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/ghchinoy/livebridge/auth	0.696s
+goos: darwin
+goarch: arm64
+pkg: github.com/ghchinoy/livebridge/managedagent
+cpu: Apple M5
+BenchmarkArtifactStore_Put/1MiB-10   	    3261	     54906 ns/op	 1048579 B/op	       1 allocs/op
+BenchmarkArtifactStore_Put/10MiB-10  	     831	    219088 ns/op	10485771 B/op	       1 allocs/op
+BenchmarkArtifactStore_Handler/HEAD_1MiB-10         	  911218	       192.4 ns/op	      88 B/op	       6 allocs/op
+BenchmarkArtifactStore_Handler/GET_1MiB-10          	  982800	       188.3 ns/op	      88 B/op	       6 allocs/op
+BenchmarkArtifactStore_Handler/HEAD_10MiB-10        	  974904	       185.2 ns/op	      88 B/op	       6 allocs/op
+BenchmarkArtifactStore_Handler/GET_10MiB-10         	  958764	       186.1 ns/op	      88 B/op	       6 allocs/op
+BenchmarkArtifactStore_List/32x1MiB-10              	  295443	       608.5 ns/op	    5376 B/op	       1 allocs/op
+BenchmarkArtifactStore_List/32x10MiB-10             	  225373	       712.1 ns/op	    5376 B/op	       1 allocs/op
+PASS
+ok  	github.com/ghchinoy/livebridge/managedagent	1.657s

@@ -1,6 +1,6 @@
 # `livebridge` Verified Go & TypeScript API Cheatsheet
 
-Every symbol in this reference is exported verbatim by `github.com/ghchinoy/livebridge` and `@ghchinoy/livebridge` (`v0.9.0`).
+Every symbol in this reference is exported verbatim by `github.com/ghchinoy/livebridge` and `@ghchinoy/livebridge` (`v0.10.0`).
 
 ---
 
