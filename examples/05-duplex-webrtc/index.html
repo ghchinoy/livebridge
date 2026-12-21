@@ -340,7 +340,7 @@
       let hudChannel = null;
 
       const toolHost = new WebmcpToolHost();
-      const toolsReady = toolHost.register([
+      toolHost.mount([
         {
           name: 'add_note',
           title: 'Add Scratchpad Note',
@@ -369,9 +369,7 @@
           },
         },
       ]);
-      toolHost.waitForToolsUntil(toolsReady);
       window.addEventListener('beforeunload', () => {
-        toolHost.unregisterAll();
         const tokenInput = el('auth-token');
         if (tokenInput) tokenInput.value = '';
       });

@@ -957,6 +957,112 @@ describe('LiveSession & @ghchinoy/livebridge/lit', () => {
       });
       expect(warnings[1]).toContain('enableGoogleSearch');
 
+      // Verify typed wire-event parity for tools_rejected, tool_timing,
+      // sandbox_step, sandbox_artifact, and pong:
+      const rejectedTools: string[][] = [];
+      const timings: Array<{ id: string; name: string; execMs?: number }> = [];
+      const steps: Array<{ jobId: string; kind: string; detail: string }> = [];
+      const artifacts: Array<{ id: string; path: string; url: string }> = [];
+      let pongs = 0;
+
+      const paritySession = new LiveSession({
+        mode: 'audio',
+        onWarning: (msg) => warnings.push(msg),
+      });
+      await paritySession.connect({
+        url: 'ws://localhost/ws',
+        autoStartMic: false,
+        onToolsRejected: (t) => rejectedTools.push(t),
+        onToolTiming: (ev) => timings.push(ev),
+        onSandboxStep: (ev) => steps.push(ev),
+        onSandboxArtifact: (ev) => artifacts.push(ev),
+        onPong: () => {
+          pongs++;
+        },
+      });
+      const wsParity =
+        MockWebSocket.instances[MockWebSocket.instances.length - 1];
+      wsParity.open();
+      wsParity.emitJson({
+        type: 'tools_rejected',
+        tools: ['evil_tool: not on allowlist'],
+      });
+      wsParity.emitJson({
+        type: 'tool_timing',
+        id: 'tc-9',
+        name: 'paint_status',
+        roundTripMs: 42,
+        execMs: 12,
+      });
+      wsParity.emitJson({
+        type: 'sandbox_step',
+        jobId: 'ag-7',
+        kind: 'running',
+        detail: 'Executing Python',
+      });
+      wsParity.emitJson({
+        type: 'sandbox_artifact',
+        id: 'art-7',
+        jobId: 'ag-7',
+        path: 'chart.png',
+        mimeType: 'image/png',
+        url: '/api/artifacts/art-7',
+      });
+      wsParity.emitJson({ type: 'pong' });
+
+      expect(rejectedTools).toEqual([['evil_tool: not on allowlist']]);
+      expect(warnings.at(-1)).toContain('evil_tool');
+      expect(timings).toEqual([
+        { id: 'tc-9', name: 'paint_status', roundTripMs: 42, execMs: 12 },
+      ]);
+      expect(steps).toEqual([
+        { jobId: 'ag-7', kind: 'running', detail: 'Executing Python' },
+      ]);
+      expect(artifacts).toEqual([
+        {
+          id: 'art-7',
+          jobId: 'ag-7',
+          path: 'chart.png',
+          mimeType: 'image/png',
+          url: '/api/artifacts/art-7',
+        },
+      ]);
+      expect(pongs).toBe(1);
+      paritySession.disconnect();
+
+      // Verify prepareAvatarImage accepts Blob / File directly without FileReader:
+      const blobCanvas = document.createElement('canvas');
+      blobCanvas.width = 160;
+      blobCanvas.height = 160;
+      blobCanvas.getContext('2d')!.fillRect(0, 0, 160, 160);
+      const pngBlob = await new Promise<Blob>((resolve, reject) =>
+        blobCanvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('toBlob failed'))),
+          'image/png',
+        ),
+      );
+      const blobPrepared = await prepareAvatarImage(pngBlob);
+      expect(blobPrepared.startsWith('data:image/jpeg;base64,')).toBe(true);
+
+      // Verify WebmcpToolHost.mount() registers and cleans up via beforeunload/dispose:
+      const unloadTarget = new EventTarget();
+      const mountHost = new WebmcpToolHost((signal) => ({ signal }), null);
+      const mounted = mountHost.mount(
+        [
+          {
+            name: 'mounted_tool',
+            description: 'Mounted helper tool',
+            execute: async () => ({ result: { ok: true } }),
+          },
+        ],
+        { target: unloadTarget },
+      );
+      await mounted.ready;
+      expect(mountHost.isRegistered('mounted_tool')).toBe(true);
+      unloadTarget.dispatchEvent(new Event('beforeunload'));
+      expect(mountHost.isRegistered('mounted_tool')).toBe(false);
+      mounted.dispose();
+
       // Verify avatar LiveSession preserves attached video element across
       // disconnect/reconnect without re-passing videoElement, and surfaces
       // Fmp4Player MSE errors via onWarning + onError('video', err):

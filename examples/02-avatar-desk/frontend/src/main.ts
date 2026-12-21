@@ -38,13 +38,7 @@ customFile.addEventListener('change', async () => {
     cropStatus.textContent = 'Using preset avatar.';
     return;
   }
-  const rawUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-  customAvatarDataUrl = await prepareAvatarImage(rawUrl);
+  customAvatarDataUrl = await prepareAvatarImage(file);
   cropStatus.textContent =
     'Prepared compliant 704x1280 / 1280x704 JPEG custom avatar.';
 });

@@ -56,7 +56,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
+	model := livebridge.DefaultModelFromEnv()
 	voice := envOr("GEMINI_VOICE", "Aoede")
 	agent := envOr("GEMINI_MANAGED_AGENT", managedagent.DefaultAgent)
 

@@ -194,20 +194,21 @@
         });
       };
 
-      const onCustomMessage = (msg) => {
-        if (msg.type === 'sandbox_step' && typeof msg.detail === 'string' && msg.detail) {
-          const kind = typeof msg.kind === 'string' && msg.kind ? msg.kind : 'sandbox';
-          sandboxSteps.push({
-            afterIndex: session.transcript.length,
-            text: `[${kind}] ${msg.detail}`,
-          });
-          renderTranscript();
-        } else if (msg.type === 'sandbox_artifact' && typeof msg.url === 'string' && msg.url) {
-          const img = document.createElement('img');
-          img.src = msg.url;
-          img.alt = typeof msg.path === 'string' && msg.path ? msg.path : 'Sandbox chart';
-          el('artifacts').appendChild(img);
-        }
+      const onSandboxStep = (step) => {
+        if (!step.detail) return;
+        sandboxSteps.push({
+          afterIndex: session.transcript.length,
+          text: `[${step.kind || 'sandbox'}] ${step.detail}`,
+        });
+        renderTranscript();
+      };
+
+      const onSandboxArtifact = (artifact) => {
+        if (!artifact.url) return;
+        const img = document.createElement('img');
+        img.src = artifact.url;
+        img.alt = artifact.path || 'Sandbox chart';
+        el('artifacts').appendChild(img);
       };
 
       session.addEventListener('warning', (e) => {
@@ -239,7 +240,8 @@
           .connect({
             endpoint: '/ws/live',
             ...(ticketAuthEnabled ? { ticketEndpoint: '/api/ticket' } : {}),
-            onCustomMessage,
+            onSandboxStep,
+            onSandboxArtifact,
           })
           .catch((err) => {
             renderWarning(

@@ -37,7 +37,7 @@ func main() {
 		log.Fatal(err)
 	}
 	port := envOr("PORT", "8081")
-	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
+	model := livebridge.DefaultModelFromEnv()
 	voice := envOr("GEMINI_VOICE", "Puck")
 
 	addr := ":" + port

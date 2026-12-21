@@ -598,6 +598,34 @@ export class WebmcpToolHost<
     }
   }
 
+  /**
+   * Registers `defs`, notifies the browser via `waitForToolsUntil(ready)`, and
+   * wires automatic `unregisterAll()` teardown on `beforeunload` (or via the
+   * returned idempotent `dispose()` callback).
+   */
+  mount(
+    defs: readonly WebmcpToolDefinition<TCtx>[],
+    options?: { target?: EventTarget | null },
+  ): { ready: Promise<void>; dispose: () => void } {
+    const ready = this.register(defs);
+    this.waitForToolsUntil(ready);
+    const unloadTarget =
+      options && 'target' in options
+        ? options.target
+        : typeof window !== 'undefined'
+          ? window
+          : null;
+    let disposed = false;
+    const dispose = (): void => {
+      if (disposed) return;
+      disposed = true;
+      unloadTarget?.removeEventListener('beforeunload', dispose);
+      this.unregisterAll();
+    };
+    unloadTarget?.addEventListener('beforeunload', dispose, { once: true });
+    return { ready, dispose };
+  }
+
   async register(defs: readonly WebmcpToolDefinition<TCtx>[]): Promise<void> {
     const useToolManager = this.diagnostics.surface === 'window.toolManager';
     for (const def of defs) {

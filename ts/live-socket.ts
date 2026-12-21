@@ -39,6 +39,31 @@ export interface ContextUpdatePayload {
   tools?: PageToolSpec[];
 }
 
+export interface ToolTimingEvent {
+  id: string;
+  name: string;
+  roundTripMs?: number;
+  execMs?: number;
+}
+
+export interface SandboxStepEvent {
+  jobId: string;
+  kind: string;
+  detail: string;
+  interactionId?: string;
+  output?: string;
+}
+
+export interface SandboxArtifactEvent {
+  id: string;
+  jobId: string;
+  path: string;
+  mimeType: string;
+  url: string;
+  interactionId?: string;
+  environmentId?: string;
+}
+
 export interface SendToolResultOptions {
   imageDataUrl?: string;
   execMs?: number;
@@ -126,6 +151,11 @@ export interface LiveSocketClientOptions {
     ids: string[],
     msg: Record<string, unknown>,
   ) => void;
+  onToolsRejected?: (tools: string[]) => void;
+  onToolTiming?: (timing: ToolTimingEvent) => void;
+  onSandboxStep?: (step: SandboxStepEvent) => void;
+  onSandboxArtifact?: (artifact: SandboxArtifactEvent) => void;
+  onPong?: () => void;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;
   onThought?: (text: string) => void;
@@ -516,6 +546,66 @@ export class LiveSocketClient {
       this.options?.onGoAway?.(timeLeftMs);
     } else if (type === 'proactive_alert') {
       this.options?.onProactiveAlert?.(msg);
+    } else if (type === 'tools_rejected' && Array.isArray(msg.tools)) {
+      const tools = msg.tools.filter(
+        (t): t is string => typeof t === 'string' && t.length > 0,
+      );
+      if (tools.length > 0) {
+        this.options?.onToolsRejected?.(tools);
+        this.options?.onWarning?.(`Rejected page tools: ${tools.join(', ')}`);
+      }
+    } else if (type === 'tool_timing') {
+      const timing: ToolTimingEvent = {
+        id: typeof msg.id === 'string' ? msg.id : '',
+        name: typeof msg.name === 'string' ? msg.name : '',
+        ...(typeof msg.roundTripMs === 'number'
+          ? { roundTripMs: msg.roundTripMs }
+          : {}),
+        ...(typeof msg.execMs === 'number' ? { execMs: msg.execMs } : {}),
+      };
+      if (this.options?.onToolTiming) {
+        this.options.onToolTiming(timing);
+      } else {
+        this.options?.onCustomMessage?.(msg);
+      }
+    } else if (type === 'sandbox_step') {
+      const step: SandboxStepEvent = {
+        jobId: typeof msg.jobId === 'string' ? msg.jobId : '',
+        kind: typeof msg.kind === 'string' ? msg.kind : 'sandbox',
+        detail: typeof msg.detail === 'string' ? msg.detail : '',
+        ...(typeof msg.interactionId === 'string' && msg.interactionId
+          ? { interactionId: msg.interactionId }
+          : {}),
+        ...(typeof msg.output === 'string' && msg.output
+          ? { output: msg.output }
+          : {}),
+      };
+      if (this.options?.onSandboxStep) {
+        this.options.onSandboxStep(step);
+      } else {
+        this.options?.onCustomMessage?.(msg);
+      }
+    } else if (type === 'sandbox_artifact') {
+      const artifact: SandboxArtifactEvent = {
+        id: typeof msg.id === 'string' ? msg.id : '',
+        jobId: typeof msg.jobId === 'string' ? msg.jobId : '',
+        path: typeof msg.path === 'string' ? msg.path : '',
+        mimeType: typeof msg.mimeType === 'string' ? msg.mimeType : '',
+        url: typeof msg.url === 'string' ? msg.url : '',
+        ...(typeof msg.interactionId === 'string' && msg.interactionId
+          ? { interactionId: msg.interactionId }
+          : {}),
+        ...(typeof msg.environmentId === 'string' && msg.environmentId
+          ? { environmentId: msg.environmentId }
+          : {}),
+      };
+      if (this.options?.onSandboxArtifact) {
+        this.options.onSandboxArtifact(artifact);
+      } else {
+        this.options?.onCustomMessage?.(msg);
+      }
+    } else if (type === 'pong') {
+      this.options?.onPong?.();
     } else if (
       type === 'status' &&
       (msg.error === 'session_limit_reached' ||

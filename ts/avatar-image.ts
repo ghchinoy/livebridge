@@ -35,89 +35,111 @@ export function pickAvatarTarget(
   return sourceWidth > sourceHeight ? AVATAR_LANDSCAPE : AVATAR_PORTRAIT;
 }
 
+function loadImageSource(
+  source: string | Blob,
+  errorMessage: string,
+): Promise<{ img: HTMLImageElement; objectUrl: string | null }> {
+  return new Promise((resolve, reject) => {
+    const objectUrl =
+      typeof Blob !== 'undefined' && source instanceof Blob
+        ? URL.createObjectURL(source)
+        : null;
+    const img = new Image();
+    img.onload = () => resolve({ img, objectUrl });
+    img.onerror = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      reject(new Error(errorMessage));
+    };
+    img.src = objectUrl ?? (source as string);
+  });
+}
+
 /**
- * Center-crops and resizes an image data URL to a valid Gemini Live
- * `CustomizedAvatar` target (`704x1280` portrait or `1280x704` landscape by
- * default) and returns a JPEG data URL.
+ * Center-crops and resizes an image data URL or `Blob` / `File` to a valid
+ * Gemini Live `CustomizedAvatar` target (`704x1280` portrait or `1280x704`
+ * landscape by default) and returns a JPEG data URL.
  */
 export async function prepareAvatarImage(
-  dataUrl: string,
+  source: string | Blob,
   targetWidth?: number,
   targetHeight?: number,
   quality = 0.9,
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      const target =
-        targetWidth && targetHeight
-          ? { width: targetWidth, height: targetHeight }
-          : pickAvatarTarget(img.width, img.height);
+  const { img, objectUrl } = await loadImageSource(
+    source,
+    'Failed to load avatar image',
+  );
+  try {
+    const target =
+      targetWidth && targetHeight
+        ? { width: targetWidth, height: targetHeight }
+        : pickAvatarTarget(img.width, img.height);
 
-      const canvas = document.createElement('canvas');
-      canvas.width = target.width;
-      canvas.height = target.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        reject(new Error('Failed to get 2D canvas context'));
-        return;
-      }
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to get 2D canvas context');
+    }
 
-      const imgRatio = img.width / img.height;
-      const targetRatio = target.width / target.height;
+    const imgRatio = img.width / img.height;
+    const targetRatio = target.width / target.height;
 
-      let drawWidth = img.width;
-      let drawHeight = img.height;
-      let offsetX = 0;
-      let offsetY = 0;
+    let drawWidth = img.width;
+    let drawHeight = img.height;
+    let offsetX = 0;
+    let offsetY = 0;
 
-      if (imgRatio > targetRatio) {
-        drawWidth = img.height * targetRatio;
-        offsetX = (img.width - drawWidth) / 2;
-      } else {
-        drawHeight = img.width / targetRatio;
-        offsetY = (img.height - drawHeight) / 2;
-      }
+    if (imgRatio > targetRatio) {
+      drawWidth = img.height * targetRatio;
+      offsetX = (img.width - drawWidth) / 2;
+    } else {
+      drawHeight = img.width / targetRatio;
+      offsetY = (img.height - drawHeight) / 2;
+    }
 
-      ctx.drawImage(
-        img,
-        offsetX,
-        offsetY,
-        drawWidth,
-        drawHeight,
-        0,
-        0,
-        target.width,
-        target.height,
-      );
+    ctx.drawImage(
+      img,
+      offsetX,
+      offsetY,
+      drawWidth,
+      drawHeight,
+      0,
+      0,
+      target.width,
+      target.height,
+    );
 
-      resolve(canvas.toDataURL('image/jpeg', quality));
-    };
-    img.onerror = () => reject(new Error('Failed to load avatar image'));
-    img.src = dataUrl;
-  });
+    return canvas.toDataURL('image/jpeg', quality);
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 
 /** Alias matching `gemini-live-avatar` `image-utils.ts`. */
 export const resizeAndCropImage = prepareAvatarImage;
 
 /**
- * Downscales an image data URL proportionally so neither dimension exceeds `maxDim`.
+ * Downscales an image data URL or `Blob` / `File` proportionally so neither
+ * dimension exceeds `maxDim`.
  */
 export async function resizeToMaxDimension(
-  dataUrl: string,
+  source: string | Blob,
   maxDim = 1024,
   quality = 0.85,
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      let width = img.width;
-      let height = img.height;
-      if (width <= maxDim && height <= maxDim) {
-        resolve(dataUrl);
-        return;
-      }
+  const { img, objectUrl } = await loadImageSource(
+    source,
+    'Failed to load image for resize',
+  );
+  try {
+    let width = img.width;
+    let height = img.height;
+    if (width <= maxDim && height <= maxDim && typeof source === 'string') {
+      return source;
+    }
+    if (width > maxDim || height > maxDim) {
       if (width > height) {
         height = Math.round((height * maxDim) / width);
         width = maxDim;
@@ -125,18 +147,17 @@ export async function resizeToMaxDimension(
         width = Math.round((width * maxDim) / height);
         height = maxDim;
       }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        reject(new Error('Failed to get 2D canvas context'));
-        return;
-      }
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', quality));
-    };
-    img.onerror = () => reject(new Error('Failed to load image for resize'));
-    img.src = dataUrl;
-  });
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to get 2D canvas context');
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL('image/jpeg', quality);
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }

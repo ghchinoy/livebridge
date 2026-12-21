@@ -52,7 +52,7 @@ func main() {
 		log.Fatal(err)
 	}
 	alerts := livebridge.NewAlertBus(16)
-	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
+	model := livebridge.DefaultModelFromEnv()
 
 	guard, err := newWatchtowerGuardFromEnv()
 	if err != nil {

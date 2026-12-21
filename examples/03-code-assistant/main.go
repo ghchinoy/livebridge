@@ -58,7 +58,7 @@ func main() {
 	}
 	rootDir := envOr("WORKSPACE_ROOT", ".")
 	diagramsDir := filepath.Join(os.TempDir(), "livebridge-code-assistant-diagrams")
-	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
+	model := livebridge.DefaultModelFromEnv()
 	addr, err := guard.ResolveBindAddr(envOr("PORT", "8083"))
 	if err != nil {
 		log.Fatal(err)

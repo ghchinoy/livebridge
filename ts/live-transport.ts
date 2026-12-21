@@ -17,8 +17,11 @@ import {
   type ContextUpdatePayload,
   type InteractionStatus,
   type LiveSocketClientOptions,
+  type SandboxArtifactEvent,
+  type SandboxStepEvent,
   type SendToolResultOptions,
   type SessionResumptionUpdate,
+  type ToolTimingEvent,
 } from './live-socket.js';
 import type { TranscriptItem } from './transcript-assembler.js';
 
@@ -64,6 +67,11 @@ export interface LiveTransportConnectOptions {
     ids: string[],
     msg: Record<string, unknown>,
   ) => void;
+  onToolsRejected?: (tools: string[]) => void;
+  onToolTiming?: (timing: ToolTimingEvent) => void;
+  onSandboxStep?: (step: SandboxStepEvent) => void;
+  onSandboxArtifact?: (artifact: SandboxArtifactEvent) => void;
+  onPong?: () => void;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;
   onThought?: (text: string) => void;

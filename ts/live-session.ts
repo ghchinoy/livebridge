@@ -24,8 +24,11 @@ import {
   type ContextUpdatePayload,
   type InteractionStatus,
   type MediaResolution,
+  type SandboxArtifactEvent,
+  type SandboxStepEvent,
   type SessionResumptionUpdate,
   type ThinkingLevel,
+  type ToolTimingEvent,
   type TurnCoverage,
 } from './live-socket.js';
 import {
@@ -156,6 +159,11 @@ export interface LiveSessionConnectOptions {
   mediaResolution?: MediaResolution;
   onProactiveAlert?: (alert: Record<string, unknown>) => void;
   onToolCall?: (msg: Record<string, unknown>) => void;
+  onToolsRejected?: (tools: string[]) => void;
+  onToolTiming?: (timing: ToolTimingEvent) => void;
+  onSandboxStep?: (step: SandboxStepEvent) => void;
+  onSandboxArtifact?: (artifact: SandboxArtifactEvent) => void;
+  onPong?: () => void;
   onCustomMessage?: (msg: Record<string, unknown>) => void;
   onDisconnected?: () => void;
   onFirstVideoChunk?: () => void;
@@ -619,6 +627,49 @@ export class LiveSession extends EventTarget {
           this.inFlightPageTools.delete(id);
         }
       },
+      onToolsRejected: (tools) => {
+        options.onToolsRejected?.(tools);
+        this.dispatchEvent(
+          new CustomEvent<string[]>('toolsrejected', { detail: tools }),
+        );
+      },
+      ...(options.onToolTiming
+        ? {
+            onToolTiming: (timing: ToolTimingEvent) => {
+              options.onToolTiming?.(timing);
+              this.dispatchEvent(
+                new CustomEvent<ToolTimingEvent>('tooltiming', {
+                  detail: timing,
+                }),
+              );
+            },
+          }
+        : {}),
+      ...(options.onSandboxStep
+        ? {
+            onSandboxStep: (step: SandboxStepEvent) => {
+              options.onSandboxStep?.(step);
+              this.dispatchEvent(
+                new CustomEvent<SandboxStepEvent>('sandboxstep', {
+                  detail: step,
+                }),
+              );
+            },
+          }
+        : {}),
+      ...(options.onSandboxArtifact
+        ? {
+            onSandboxArtifact: (artifact: SandboxArtifactEvent) => {
+              options.onSandboxArtifact?.(artifact);
+              this.dispatchEvent(
+                new CustomEvent<SandboxArtifactEvent>('sandboxartifact', {
+                  detail: artifact,
+                }),
+              );
+            },
+          }
+        : {}),
+      onPong: options.onPong,
       onInterrupted: () => {
         if (this.mode === 'avatar') {
           this.fmp4Player.flushAndAbort();
