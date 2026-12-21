@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Lockstep semantic version shared with Go livebridge.Version.
-export const VERSION = '0.7.0';
+export const VERSION = '0.8.0';
 
 export * from './auth.js';
 export * from './avatar-image.js';

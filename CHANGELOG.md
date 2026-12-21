@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-20
+
+### Added
+
+- **Built-In `LiveSession` Ticket Auth Lifecycle & Fail-Closed `NewTicketStoreFromEnv()` (`ts/auth.ts`, `ts/live-session.ts`, `auth/ticket.go`, PR #30):**
+  - Exported `fetchWebSocketTicket()`, `appendTicketToUrl()`, and `WebSocketTicketError` from `@ghchinoy/livebridge` and `/livebridge.js`.
+  - Extended `LiveSessionConnectOptions` with `ticketEndpoint`, `ticketQueryParam`, `ticketFetchInit`, and `getTicket` to acquire fresh single-use WebSocket upgrade tickets before every connect/reconnect with stale-fetch cancellation and clean `401`/`403` error surfacing.
+  - Added fail-closed `auth.NewTicketStoreFromEnv()` (`EnvTicketHMACSecret = "TICKET_HMAC_SECRET"`), fixed `SessionCap` scoping in `docs/deployment.md`, and hardened `examples/03-code-assistant` and `examples/04-ops-watchtower` with loopback binding, `HostGuard`, WS-scoped `SessionCap`, and opt-in bootstrap/ticket auth.
+- **Accessible Transcript Helpers (`ts/transcript-log.ts`, PR #29):**
+  - Exported zero-dependency `syncTranscriptLog()`, `getSpeakerLabel()`, and `DEFAULT_SPEAKER_LABELS` from `@ghchinoy/livebridge` and `/livebridge.js` for WCAG 2.2 incremental `role="log"` transcript reconciliation (`aria-relevant="additions text"`, visible speaker labels, keyboard focus rings) and adopted them across in-repo examples.
+- **WebRTC `X-Livebridge-Session`, Custom Request Headers & Disconnect Handling (`ts/live-webrtc.ts`, `ts/live-transport.ts`, `ts/live-session.ts`, PR #24):**
+  - Switched `LiveWebRTCTransport` session tokens from `Authorization: Bearer` to `X-Livebridge-Session` so brokered WebRTC composes cleanly behind bearer-based `auth.Middleware`, exported `LiveRequestHeaders` (`headers` scoped strictly to broker URLs), preserved `'Error connecting'` on setup failures, detected unexpected `pc.connectionState === 'closed'` and DataChannel drops, and added a warning banner + zero-warning default `duplex-1` startup to `examples/05-duplex-webrtc`.
+
+### Security
+
+- **Multi-Header `X-Forwarded-For` Rate-Limit Bypass Fix (`auth/limits.go`, PR #25):**
+  - Updated `IPRateLimiter.ClientIP` to join all `r.Header.Values("X-Forwarded-For")` lines before applying `TrustedProxyHops`, blocking spoofed first-header rotation bypasses behind appending proxies.
+- **Hardened Duplex & Managed-Agent Examples (`examples/05-duplex-webrtc/`, `examples/06-managed-agent/`, PRs #23 & #28):**
+  - Hardened `examples/05-duplex-webrtc` with `127.0.0.1` default binding, `IPRateLimiter`, `Origin` header check, optional `AUTH_TOKEN` (required on non-loopback binds), and opt-in `ALLOW_SYSTEM_INSTRUCTION=true` (omitting `systemInstruction` from UI payloads unless edited).
+  - Hardened `examples/06-managed-agent` with `auth.LoopbackAddr` default binding, `HostGuard`, `IPRateLimiter`, `SessionCap`, default `LoopbackBootstrap` startup token auth, and fail-closed `IAP_AUDIENCE` + `auth.NewTicketStoreFromEnv()` mode.
+
+### Performance
+
+- **Zero-Clone `ArtifactStore` Reads (`managedagent/coordinator.go`, PR #27):**
+  - Eliminated redundant 10 MiB `Artifact.Data` clones inside `ArtifactStore.Put`, `List`, and `Handler` (`GET`/`HEAD` 8.0 ms → 1.2 µs, `List` 1.87 s → 24 µs) while retaining defensive input cloning on `Put` and output cloning on `Get`.
+
+### Fixed
+
+- **Managed Agent Example UI Wiring (`examples/06-managed-agent/index.html`, `ts/__tests__/managed-agent-ui.test.ts`, PR #26):**
+  - Wired `examples/06-managed-agent/index.html` to real `LiveSession` `change` events, `onCustomMessage`, and `session.toggleMic()`, backed by headless Chromium regression coverage.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added
@@ -278,6 +309,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.8.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.8.0
 [0.7.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.6.0
 [0.5.2]: https://github.com/ghchinoy/livebridge/releases/tag/v0.5.2
