@@ -52,6 +52,9 @@ jobs:
       - name: Verify LICENSE Recognition (Apache-2.0)
         run: make check-license
 
+      - name: Verify Agent Skill Packaging, Links & Go Snippets
+        run: make check-skill
+
       - name: Build TypeScript ESM & Verify Lockstep Bundle
         run: |
           make bundle

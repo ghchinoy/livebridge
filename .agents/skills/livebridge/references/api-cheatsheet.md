@@ -1,6 +1,6 @@
 # `livebridge` Verified Go & TypeScript API Cheatsheet
 
-Every symbol in this reference is exported verbatim by `github.com/ghchinoy/livebridge` and `@ghchinoy/livebridge` (`v0.3.1` + Epic 7 packages).
+Every symbol in this reference is exported verbatim by `github.com/ghchinoy/livebridge` and `@ghchinoy/livebridge` (`v0.9.0`).
 
 ---
 
@@ -30,8 +30,9 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 ### Handlers, Switchboard & Upstream Clients (`handler.go`, `switchboard.go`, `conn.go`, `clients.go`)
 
 - **Handlers:**
-  - `NewFixedHandler(FixedHandlerConfig) http.Handler` (`Connector`, `Spec`, `OriginPolicy`, `SpecFromRequest`, `Registry`, `ToolTimeout`, `NewTools`, `AlertBus`, `FormatAlert`, `Bridge`, `DisableSessionInfo`)
-  - `NewDynamicHandler(DynamicHandlerConfig) http.Handler` (`Connector`, `Defaults`, `AllowedModels`, `AllowedLocations`, `OriginPolicy`, `ClientOverridePolicy`, `InitialConfigTimeout`, `TransformSpec`, `Registry`, `AllowPageTools`, `PageToolPolicy`, `ToolTimeout`, `SeeVisualResults`, `VisualResultDelivery`, `EmitToolTiming`, `NewTools`, `AlertBus`, `FormatAlert`, `Bridge`, `DisableSessionInfo`)
+  - `NewFixedHandler(FixedHandlerConfig) http.Handler` (`Connector`, `Spec`, `OriginPolicy`, `SpecFromRequest`, `SessionSetup`, `Registry`, `ToolTimeout`, `NewTools`, `AlertBus`, `FormatAlert`, `Bridge`, `DisableSessionInfo`)
+  - `NewDynamicHandler(DynamicHandlerConfig) http.Handler` (`Connector`, `Defaults`, `AllowedModels`, `AllowedLocations`, `OriginPolicy`, `ClientOverridePolicy`, `InitialConfigTimeout`, `TransformSpec`, `SessionSetup`, `Registry`, `AllowPageTools`, `PageToolPolicy`, `ToolTimeout`, `SeeVisualResults`, `VisualResultDelivery`, `EmitToolTiming`, `NewTools`, `AlertBus`, `FormatAlert`, `Bridge`, `DisableSessionInfo`)
+  - `SessionHooks` (returned by `SessionSetup`): `Registry`, `Tools`, `ToolTimeout`, `AlertBus`, `FormatAlert`, `OnBridge`, `OnSetupComplete`, `OnSessionEnd`, `Close`
 - **Switchboard (`Bridge`):**
   - `NewBridge(parentCtx context.Context, ws *SafeConn, upstream Session, cfg BridgeConfig) *Bridge`
   - Methods: `Run()`, `Shutdown(code int, reason string)`, `Context()`, `WriteJSON(v any)`, `SendRealtime(...)`, `SendTextPrompt(text string)`, `SendToolResponses(...)`, `SendContextUpdate(genai.LiveClientContextUpdate) error`, `Forward(what string, send func() error)`
@@ -59,7 +60,7 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 
 ---
 
-## 2. Subpackages (`browser`, `auth`, `managedagent`)
+## 2. Subpackages (`browser`, `auth`, `managedagent`, `interactions`)
 
 ### `github.com/ghchinoy/livebridge/browser`
 
@@ -69,7 +70,7 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 
 - **Core:** `Identity{Subject, Email, Provider, Claims}`, `WithIdentity(ctx, id)`, `IdentityFromContext(ctx) (Identity, bool)`, `Authenticator`, `AuthenticatorFunc`, `AnyAuthenticator(...Authenticator)`, `Middleware(Authenticator, http.Handler) http.Handler`, `ErrUnauthenticated`, `ErrInvalidToken`, `ErrTokenExpired`, `ErrTokenReplayed`
 - **Cloud IAP:** `IAPConfig{Audience, Header, ExpectedIssuer, DisableIssuerCheck, Validator}`, `IAPValidator`, `IAPAuthenticator`, `NewIAPAuthenticator(IAPConfig)`, `NewIAPAuthenticatorFromEnv()`, `(*IAPAuthenticator).Authenticate`, `(*IAPAuthenticator).Middleware`, `DefaultIAPHeader` (`"X-Goog-IAP-JWT-Assertion"`), `DefaultIAPIssuer` (`"https://cloud.google.com/iap"`), `EnvIAPAudience` (`"IAP_AUDIENCE"`)
-- **Single-Use WebSocket Tickets:** `TicketConfig{Secret, TTL, MaxPending, QueryParam, Now}`, `TicketStore`, `NewTicketStore(TicketConfig)`, `(*TicketStore).Issue(Identity)`, `VerifyAndConsume(token)`, `PendingCount()`, `Authenticate(r)`, `Middleware(next)`, `IssueHandler(issueAuth Authenticator) http.Handler` (`POST /api/ticket` -> `{"ticket","expiresAt"}`), `DefaultTicketTTL` (`60s`), `DefaultTicketQueryParam` (`"ticket"`)
+- **Single-Use WebSocket Tickets:** `TicketConfig{Secret, TTL, MaxPending, QueryParam, Now}`, `TicketStore`, `NewTicketStore(TicketConfig)`, `NewTicketStoreFromEnv() (*TicketStore, error)`, `(*TicketStore).Issue(Identity)`, `VerifyAndConsume(token)`, `PendingCount()`, `Authenticate(r)`, `Middleware(next)`, `IssueHandler(issueAuth Authenticator) http.Handler` (`POST /api/ticket` -> `{"ticket","expiresAt"}`), `DefaultTicketTTL` (`60s`), `DefaultTicketQueryParam` (`"ticket"`), `EnvTicketHMACSecret` (`"TICKET_HMAC_SECRET"`)
 - **Loopback & DNS-Rebinding:** `LoopbackAddr(port string) string` (`"127.0.0.1:<port>"`), `HostGuardConfig{AllowedHosts, AllowTailscale}`, `HostGuard`, `NewHostGuard(csv)`, `NewHostGuardWithConfig(HostGuardConfig)`, `NewHostGuardFromEnv()`, `AllowsHost`, `Allows`, `Middleware` (`421 Misdirected Request`), `EnvAllowedHosts` (`"ALLOWED_HOSTS"`); `LoopbackBootstrapConfig{BootstrapToken, CookieName, QueryParam, RedirectPath, Subject, SessionTTL, SecureCookie, Now}`, `LoopbackBootstrap`, `NewLoopbackBootstrap(LoopbackBootstrapConfig)`, `BootstrapToken()`, `BootstrapURL(baseURL)`, `Authenticate(r)`, `Middleware(next)` (`303 See Other` + `HttpOnly; SameSite=Strict` cookie)
 - **Quota Guardrails:** `RateLimitConfig{RequestsPerMinute, Burst, MaxTrackedIPs, IdleTTL, TrustProxyHeaders, TrustedProxyHops, Now}`, `IPRateLimiter`, `NewIPRateLimiter(RateLimitConfig)` (`Allow`, `ClientIP`, `TrackedIPs`, `Middleware` -> `429`); `SessionCap`, `NewSessionCap(maxConcurrent int)` (`Active`, `Max`, `Middleware` -> `503`), `SessionCapMiddleware(maxConcurrent int, next http.Handler)`
 
@@ -77,7 +78,14 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 
 - **Runner:** `DefaultAgent` (`"antigravity-preview-09-2026"`), `DefaultFilesBaseURL`, `DefaultMaxArtifactBytes` (`10 MiB`), `Step{Kind, Summary, InteractionID}`, `StepFunc`, `RunRequest{Agent, Prompt, EnvironmentID, Environment, PreviousInteractionID, OutputFile, SystemInstruction}`, `Result{InteractionID, EnvironmentID, OutputText, ArtifactPath, ArtifactMIME, ArtifactBytes}`, `Runner` (`RunStream`, `Cancel`), `GenAIRunner`, `NewGenAIRunnerWithClient(*genai.Client, ...RunnerOption)`, `NewGenAIRunnerFromEnv(ctx, ...RunnerOption)`, `WithAPIKey`, `WithFilesBaseURL`, `WithHTTPClient`, `WithMaxArtifactBytes`, `WithAllowedArtifactMIMEs`, `WithRunnerLogger`, `ValidateSandboxPath(raw string)`
 - **Coordinator & Artifacts:** `Artifact{ID, JobID, InteractionID, EnvironmentID, Path, MIMEType, Data, SizeBytes, CreatedAt}`, `ArtifactStore`, `NewArtifactStore(maxItems int)` (`Put`, `Get`, `List`, `Len`, `Handler() http.Handler`), `Status`, `CoordinatorConfig{Runner, Agent, InitialEnvironmentID, Environment, PinEnvironment, SystemInstruction, Alerts, EmitStepAlerts, MaxAlertBodyRunes, JobTimeout, ArtifactStore, MaxArtifacts, ArtifactURLPrefix, NonBlocking, Scheduling, AsyncDispatch, Logger}`, `Coordinator`, `NewCoordinator(sessionCtx, CoordinatorConfig)`, `(*Coordinator).BindBridge(*livebridge.Bridge)`, `RegisterTools(*livebridge.FuncRegistry)`, `Registry() *livebridge.FuncRegistry`, `StartAsync(task, outputFile string, fresh bool)`, `CancelActive()`, `Close()`, `Status()`, `ArtifactStore()`, `Artifact(id)`, `Artifacts()`, `ArtifactHandler()`, `FormatAlert(livebridge.Alert) (string, any)`, `ToolDelegateSandboxTask` (`"delegate_sandbox_task"`), `ToolGetSandboxStatus` (`"get_sandbox_status"`), `ToolCancelSandboxTask` (`"cancel_sandbox_task"`)
+- **Per-Session Handler Wiring (`SessionSetup`):** `NewSessionSetup(baseCfg CoordinatorConfig, opts ...SessionSetupOption)` (returns `SessionSetup` hook for `NewFixedHandler` / `NewDynamicHandler` with isolated per-session `AlertBus`, tool registration, `ToolTimeout` alignment, `BindBridge`, and deferred `Close`), `SessionSetupOption`, `DefaultSessionAlertBuffer` (`16`), `WithAlertBuffer(size int)`, `WithFormatAlert(fn)`, `WithCoordinatorConfigFunc(fn)`, `WithOnCoordinator(fn)`
 - **Write-Only Credentials:** `CredentialKind` (`CredentialKindBearerToken`, `CredentialKindEnvVar`, `CredentialKindOAuth2`), `InjectionLocation` (`InjectHeader`, `InjectQuery`, `InjectBody`), `CredentialRef{ID, Kind, Status, CreateTime, UpdateTime}`, `BearerCredentialInput`, `EnvCredentialInput`, `OAuth2CredentialInput` (implement `slog.LogValuer`), `CredentialsStore` (`CreateBearer`, `CreateEnvVar`, `CreateOAuth2`, `Get`, `List`, `Delete`), `GenAICredentialsClient`, `NewGenAICredentialsClient`, `NewGenAICredentialsClientFromEnv`, `ValidateCredentialID`, `EgressRule{Domain, CredentialID}`, `CredentialEnvironmentConfig{EnvironmentID, Mode, EnvCredentials, PlainEnv, EgressRules}`, `BuildCredentialEnvironment(CredentialEnvironmentConfig) (*interactions.Environment, error)`
+
+### `github.com/ghchinoy/livebridge/interactions`
+
+- **Models & Steering:** `ModelDuplex` (`"gemini-live-duplex-1"`), `ModelLive` (`"gemini-live-1"`), `DefaultAllowedModels()`, `IsDuplexModel(model)`, `LevelLow` (`"LOW"`), `LevelHigh` (`"HIGH"`), `NormalizeLevel(name, v)`, `SteeringBlock(backchannel, interruption)`, `DuplexOptions{BackchannelLevel, InterruptionLevel, SilentSeedInput, EnableVisualHUD, GreetFirst, StandbyIdleTimeoutSeconds}`, `PresetResponsiveAssistant()`, `PresetStoryteller()`, `PresetQuietListener()`, `PresetCollaborativePair()`
+- **WebRTC Broker Handler:** `NewWebRTCHandler(WebRTCHandlerConfig) http.Handler` (mount on `<base>` and `<base>/`; handles `POST <base>`, `POST <base>/reconnect`, `POST <base>/tools`, `DELETE <base>`), `WebRTCHandlerConfig{Client, Defaults, Duplex, ClientDuplexPolicy, ClientOverridePolicy, AllowedModels, OriginPolicy, TransformSpec, Registry, ToolTimeout, AllowPageTools, PageToolPolicy, AllowTrustedAPIKeySDPProxy, ExposeAuthToken, SessionSecret, SessionTTL, PublicBasePath, Logger, Now}`, `ClientDuplexPolicy{AllowBackchannel, AllowInterruption, AllowSilentSeedInput, AllowVisualHUD, AllowGreetFirst, AllowStandbyTimeout}`, `DefaultSessionTTL` (`30m`), `SessionHeader` (`"X-Livebridge-Session"`), `CreateSessionRequest`, `CreateSessionResponse`, `ReconnectRequest`, `ReconnectResponse`, `ToolRequest`, `ToolResponse`
+- **REST Client & Request Builder:** `DefaultBaseURL`, `ErrMissingAPIKey`, `Client{BaseURL, APIKey, HTTPClient, Logger}`, `Interaction`, `AuthToken`, `APIError`, `CreateRequest`, `GenerationConfig`, `SpeechConfig`, `BuildInteractionRequest(spec livebridge.SessionSpec, opts DuplexOptions)`, `BuildTools(spec)`, `FunctionTools(groups...)`
 
 ---
 
@@ -117,5 +125,6 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 | `ALLOWED_ORIGINS` | `livebridge` | Comma-separated `scheme://host[:port]` allowlist for `NewOriginPolicyFromEnv()`. |
 | `WEBMCP_OT_TOKEN` | `livebridge` | Comma/whitespace-separated Origin Trial tokens emitted by `NewWebmcpHeadersFromEnv()`. |
 | `IAP_AUDIENCE` | `livebridge/auth` | Expected Google Cloud IAP JWT `aud` claim for `NewIAPAuthenticatorFromEnv()`. |
+| `TICKET_HMAC_SECRET` | `livebridge/auth` | Shared HMAC-SHA256 signing key read by `NewTicketStoreFromEnv()` (required in multi-instance Cloud Run with `--session-affinity`; inject via Secret Manager). |
 | `ALLOWED_HOSTS` | `livebridge/auth` | Additional hostnames / `*.domain` wildcards permitted by `NewHostGuardFromEnv()`. |
 | `GEMINI_FILES_BASE_URL` | `livebridge/managedagent` | Optional base URL override for `v1beta` environment file downloads and credentials. |
