@@ -17,16 +17,15 @@
 // quota guardrails for livebridge servers.
 //
 // All middlewares follow standard http.Handler composition conventions so
-// deployments can assemble layered protection cleanly around
-// livebridge.NewFixedHandler or livebridge.NewDynamicHandler:
+// deployments can assemble layered protection cleanly—either manually or via
+// the one-line ServerGuard helper (NewServerGuardFromEnv):
 //
-//	handler := hostGuard.Middleware(
-//		rateLimiter.Middleware(
-//			auth.Middleware(authenticator,
-//				sessionCap.Middleware(wsHandler),
-//			),
-//		),
-//	)
+//	guard, err := auth.NewServerGuardFromEnv()
+//	addr, err := guard.ResolveBindAddr("8080")
+//	guard.MountAuthRoutes(mux)
+//	mux.Handle("GET /{$}", guard.ProtectHTTP(indexHandler))
+//	mux.Handle("GET /ws/live", guard.ProtectWS(wsHandler))
+//	srv := livebridge.NewHTTPServer(addr, guard.GuardMux(mux))
 //
 // # Public / Cloud Run Zero-Trust Deployments
 //

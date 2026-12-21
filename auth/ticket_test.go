@@ -17,6 +17,7 @@ package auth
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewTicketStoreFromEnv(t *testing.T) {
@@ -79,4 +80,60 @@ func TestNewTicketStoreFromEnv(t *testing.T) {
 			t.Fatal("expected store with different secret to reject ticket")
 		}
 	})
+}
+
+func TestTicketStore_BoundedExpiredSweep(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	store := NewTicketStore(TicketConfig{
+		Secret:     []byte("bounded-sweep-secret"),
+		TTL:        30 * time.Second,
+		MaxPending: 500,
+		Now:        func() time.Time { return now },
+	})
+
+	const total = 200
+	tokens := make([]string, total)
+	for i := range total {
+		tok, _, err := store.Issue(Identity{Subject: "user"})
+		if err != nil {
+			t.Fatalf("Issue(%d) failed: %v", i, err)
+		}
+		tokens[i] = tok
+	}
+
+	// Expire all 200 tickets simultaneously.
+	now = now.Add(60 * time.Second)
+
+	// A single Issue call must sweep at most defaultTicketSweepLimit entries
+	// under the mutex rather than doing an unbounded O(N) sweep.
+	if _, _, err := store.Issue(Identity{Subject: "fresh"}); err != nil {
+		t.Fatalf("Issue(fresh) failed: %v", err)
+	}
+	store.mu.Lock()
+	remainingAfterIssue := len(store.pending)
+	store.mu.Unlock()
+	wantMin := total - defaultTicketSweepLimit + 1
+	if remainingAfterIssue != wantMin {
+		t.Errorf("pending map len after 1 Issue = %d, want %d (bounded sweep of %d)",
+			remainingAfterIssue, wantMin, defaultTicketSweepLimit)
+	}
+
+	// A single VerifyAndConsume on an expired ticket also sweeps at most defaultTicketSweepLimit.
+	if _, err := store.VerifyAndConsume(tokens[total-1]); err != ErrTokenExpired {
+		t.Fatalf("VerifyAndConsume(expired) err = %v, want %v", err, ErrTokenExpired)
+	}
+	store.mu.Lock()
+	remainingAfterVerify := len(store.pending)
+	store.mu.Unlock()
+	// tokens[total-1] was removed directly + up to defaultTicketSweepLimit swept from front.
+	wantAfterVerify := remainingAfterIssue - 1 - defaultTicketSweepLimit
+	if remainingAfterVerify != wantAfterVerify {
+		t.Errorf("pending map len after 1 VerifyAndConsume = %d, want %d",
+			remainingAfterVerify, wantAfterVerify)
+	}
+
+	// PendingCount performs a full sweep and reports only the 1 fresh active ticket.
+	if got := store.PendingCount(); got != 1 {
+		t.Errorf("PendingCount() = %d, want 1", got)
+	}
 }

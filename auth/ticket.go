@@ -46,6 +46,11 @@ const (
 	// EnvTicketHMACSecret is the environment variable read by
 	// NewTicketStoreFromEnv.
 	EnvTicketHMACSecret = "TICKET_HMAC_SECRET"
+
+	// defaultTicketSweepLimit caps lazy expired-ticket evictions performed
+	// under the TicketStore mutex on each Issue or VerifyAndConsume call so
+	// simultaneous expirations cannot cause O(N) tail-latency spikes.
+	defaultTicketSweepLimit = 64
 )
 
 // TicketConfig configures a TicketStore.
@@ -194,7 +199,7 @@ func (s *TicketStore) Issue(id Identity) (string, time.Time, error) {
 	storedID.Provider = "ticket"
 
 	s.mu.Lock()
-	s.sweepExpiredLocked(now)
+	s.sweepExpiredLocked(now, defaultTicketSweepLimit)
 	for len(s.pending) >= s.maxPending && s.order.Len() > 0 {
 		oldest := s.order.Front()
 		entry := oldest.Value.(*pendingTicket)
@@ -252,7 +257,7 @@ func (s *TicketStore) VerifyAndConsume(token string) (Identity, error) {
 	s.mu.Lock()
 	elem, exists := s.pending[payload.ID]
 	if !exists {
-		s.sweepExpiredLocked(now)
+		s.sweepExpiredLocked(now, defaultTicketSweepLimit)
 		s.mu.Unlock()
 		if now.Unix() > payload.Exp {
 			return Identity{}, ErrTokenExpired
@@ -262,7 +267,7 @@ func (s *TicketStore) VerifyAndConsume(token string) (Identity, error) {
 	entry := elem.Value.(*pendingTicket)
 	delete(s.pending, payload.ID)
 	s.order.Remove(elem)
-	s.sweepExpiredLocked(now)
+	s.sweepExpiredLocked(now, defaultTicketSweepLimit)
 	s.mu.Unlock()
 
 	if now.After(entry.expiresAt) || now.Unix() > payload.Exp {
@@ -278,7 +283,7 @@ func (s *TicketStore) VerifyAndConsume(token string) (Identity, error) {
 func (s *TicketStore) PendingCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sweepExpiredLocked(s.now().UTC())
+	s.sweepExpiredLocked(s.now().UTC(), 0)
 	return len(s.pending)
 }
 
@@ -366,8 +371,8 @@ func (s *TicketStore) sign(encodedPayload string) []byte {
 	return mac.Sum(nil)
 }
 
-func (s *TicketStore) sweepExpiredLocked(now time.Time) {
-	for s.order.Len() > 0 {
+func (s *TicketStore) sweepExpiredLocked(now time.Time, limit int) {
+	for swept := 0; (limit <= 0 || swept < limit) && s.order.Len() > 0; swept++ {
 		front := s.order.Front()
 		entry := front.Value.(*pendingTicket)
 		if !now.After(entry.expiresAt) {

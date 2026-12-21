@@ -82,6 +82,31 @@ Browser `WebSocket` constructors cannot attach custom `Authorization` or `X-Goog
 2. Browser immediately opens `wss://host/ws?ticket=<token>`.
 3. `TicketStore.Authenticate` verifies the HMAC-SHA256 signature in constant time, checks expiry (`DefaultTicketTTL = 60s`), and atomically consumes the nonce (`DefaultMaxPendingTickets = 10000`) so any replay fails with `auth.ErrTokenReplayed` (`401 Unauthorized`).
 
+For most Go apps, `auth.NewServerGuardFromEnv()` wires all four layers (`HostGuard`, `IPRateLimiter`, `LoopbackBootstrap` locally or `IAPAuthenticator` + `TicketStore` in Cloud Run, and `SessionCap`) plus fail-closed `BIND_ADDR` checks and `POST /api/ticket` / `GET /api/bootstrap` routes in ~10 lines:
+
+```go
+guard, err := auth.NewServerGuardFromEnv(auth.ServerGuardConfig{
+	MaxConcurrentSessions:      100,
+	RequireTicketSecretWithIAP: true, // Fail closed on Cloud Run if TICKET_HMAC_SECRET is unset
+})
+if err != nil {
+	log.Fatal(err)
+}
+addr, err := guard.ResolveBindAddr(os.Getenv("PORT"))
+if err != nil {
+	log.Fatal(err)
+}
+guard.PrintStartupNotice(os.Stderr, "Live App", addr)
+
+mux := http.NewServeMux()
+guard.MountAuthRoutes(mux) // POST /api/ticket (IAP+ticket) or GET /api/bootstrap (loopback)
+mux.Handle("GET /ws", guard.ProtectWS(wsHandler)) // RateLimit -> Auth -> SessionCap -> wsHandler
+mux.Handle("/", livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), guard.ProtectHTTP(uiHandler)))
+log.Fatal(livebridge.NewHTTPServer(addr, guard.GuardMux(mux)).ListenAndServe())
+```
+
+For fine-grained manual wiring, you can also compose each `auth` primitive directly:
+
 ```go
 package main
 
