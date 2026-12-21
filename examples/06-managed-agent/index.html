@@ -120,45 +120,46 @@
     </main>
 
     <script type="module">
-      import { LiveSession, getSpeakerLabel } from '/livebridge.js';
+      import { LiveSession, syncTranscriptLog, getSpeakerLabel } from '/livebridge.js';
 
       const el = (id) => document.getElementById(id);
       const session = new LiveSession({ mode: 'audio' });
       const sandboxSteps = [];
 
-      const createTurnNode = (cls, text) => {
-        const div = document.createElement('div');
-        div.className = `turn ${cls}`;
-        const speaker = document.createElement('div');
-        speaker.className = 'turn-speaker';
-        speaker.textContent = getSpeakerLabel(cls === 'sandbox' ? 'tool' : cls);
-        const body = document.createElement('div');
-        body.className = 'turn-text';
-        body.textContent = text;
-        div.append(speaker, body);
-        return div;
-      };
-
       const renderTranscript = () => {
         const pane = el('transcript');
-        const nodes = [];
+        const items = [];
         const turns = session.transcript;
         let stepIdx = 0;
 
         for (let i = 0; i < turns.length; i++) {
           while (stepIdx < sandboxSteps.length && sandboxSteps[stepIdx].afterIndex <= i) {
-            nodes.push(createTurnNode('sandbox', sandboxSteps[stepIdx++].text));
+            items.push({ type: 'tool', text: sandboxSteps[stepIdx++].text, _sandbox: true });
           }
           const item = turns[i];
           if (!item.text) continue;
-          nodes.push(createTurnNode(item.type, item.text));
+          items.push(item);
         }
         while (stepIdx < sandboxSteps.length) {
-          nodes.push(createTurnNode('sandbox', sandboxSteps[stepIdx++].text));
+          items.push({ type: 'tool', text: sandboxSteps[stepIdx++].text, _sandbox: true });
         }
 
-        pane.replaceChildren(...nodes);
-        pane.scrollTop = pane.scrollHeight;
+        syncTranscriptLog(pane, items, {
+          renderItem: (item, ctx) => {
+            const cls = item._sandbox ? 'sandbox' : item.type;
+            const div = document.createElement('div');
+            div.className = `turn ${cls}`;
+            const speaker = document.createElement('div');
+            speaker.className = 'turn-speaker';
+            speaker.textContent = getSpeakerLabel(item.type);
+            const body = document.createElement('div');
+            body.className = 'turn-text';
+            body.dataset.transcriptText = '';
+            body.textContent = ctx.text;
+            div.append(speaker, body);
+            return { element: div, textElement: body };
+          },
+        });
       };
 
       const onCustomMessage = (msg) => {

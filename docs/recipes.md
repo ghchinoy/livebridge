@@ -260,6 +260,7 @@ Use `github.com/ghchinoy/livebridge/interactions` on the server and `transport: 
 ```go
 h := interactions.NewWebRTCHandler(interactions.WebRTCHandlerConfig{
   AllowedModels: interactions.DefaultAllowedModels(),
+  SessionSecret: []byte(os.Getenv("SESSION_SECRET")), // Shared across stateless replicas
   Registry:      reg, // Executed via HMAC-scoped POST /api/live/duplex/tools
   AllowPageTools: true,
   PageToolPolicy: livebridge.PageToolPolicy{
@@ -277,22 +278,74 @@ h := interactions.NewWebRTCHandler(interactions.WebRTCHandlerConfig{
     AllowVisualHUD:       true,
     AllowGreetFirst:      true,
   },
+  // Privacy-safe stateless lifecycle telemetry (no prompts, args, or tokens):
+  OnSessionStart: func(ev interactions.SessionStartEvent) {
+    slog.Info("webrtc session started", "model", ev.Model, "mode", ev.Mode, "server_tools", ev.ServerTools)
+  },
+  OnToolCall: func(ev interactions.ToolCallEvent) {
+    slog.Info("webrtc tool completed", "tool", ev.Tool, "execMs", ev.ExecMs, "is_error", ev.IsError, "timed_out", ev.TimedOut)
+  },
+  OnSessionEnd: func(ev interactions.SessionEndEvent) {
+    slog.Info("webrtc session ended", "mode", ev.Mode, "durationMs", ev.DurationMs, "revoked", ev.Revoked)
+  },
 })
 
 mux.Handle("/api/live/duplex", h)
 mux.Handle("/api/live/duplex/", h)
 ```
 
-### Browser (`LiveSession` + `RollingCaptionAssembler` + `VisualHudChannel`)
+### Browser (`LiveSession` + Keyed `RollingCaptionRow` + `VisualHudChannel`)
+
+Avoid calling `replaceChildren()` on `aria-live="polite"` caption panes. Key rolling caption DOM nodes by `RollingCaptionRow.id` using `getSpeakerLabel`, and fall back to `syncTranscriptLog` when `rollingCaptions.rows` is empty:
 
 ```ts
-import { LiveSession } from '@ghchinoy/livebridge'; // or '/livebridge.js'
+import {
+  LiveSession,
+  getSpeakerLabel,
+  syncTranscriptLog,
+  type RollingCaptionRow,
+} from '@ghchinoy/livebridge'; // or '/livebridge.js'
 
 const session = new LiveSession({ mode: 'audio', toolHost });
+const captionPane = document.querySelector<HTMLElement>('#captions')!;
+const captionNodes = new Map<number, { el: HTMLElement; textEl: HTMLElement }>();
+const labels = { user: 'You', assistant: 'Gemini' };
+
+function renderCaptions(rows: readonly RollingCaptionRow[]) {
+  if (rows.length === 0) {
+    for (const entry of captionNodes.values()) entry.el.remove();
+    captionNodes.clear();
+    syncTranscriptLog(captionPane, session.transcript.slice(-3), { labels });
+    return;
+  }
+  const active = new Set(rows.map((r) => r.id));
+  for (const [id, entry] of captionNodes) {
+    if (!active.has(id)) {
+      entry.el.remove();
+      captionNodes.delete(id);
+    }
+  }
+  for (const row of rows) {
+    let entry = captionNodes.get(row.id);
+    if (!entry) {
+      const el = document.createElement('div');
+      el.className = `cap-row ${row.source}`;
+      const who = document.createElement('span');
+      who.textContent = getSpeakerLabel(row.source === 'user' ? 'user' : 'assistant', labels);
+      const textEl = document.createElement('span');
+      el.append(who, textEl);
+      captionPane.appendChild(el);
+      entry = { el, textEl };
+      captionNodes.set(row.id, entry);
+    }
+    const nextText = row.interim ? `${row.text} ${row.interim}`.trim() : row.text;
+    if (entry.textEl.textContent !== nextText) entry.textEl.textContent = nextText;
+  }
+}
 
 session.addEventListener('change', () => {
   // 3-row rolling window for overlapping user & model speech
-  renderRollingCaptions(session.rollingCaptions?.rows ?? []);
+  renderCaptions(session.rollingCaptions?.rows ?? []);
 });
 
 await session.connect({
@@ -319,3 +372,75 @@ await hud?.sendBurst({ text: 'SLOW DOWN', urgent: false });
 ```
 
 See [`examples/05-duplex-webrtc/`](../examples/05-duplex-webrtc/) and [WebSocket vs. WebRTC Best Practices](ws-webrtc-best-practices.md).
+
+---
+
+## 7. Privacy-Safe Session Telemetry & Accessible Live Transcripts
+
+### Backend WebSocket Telemetry (`SessionStats` + `BridgeConfig.OnSessionEnd` / `SessionHooks.OnSessionEnd`)
+
+`Bridge` collects structural counters (`Turns`, `InterruptedTurns`, `ToolCalls`, `ToolCancellations`, `ToolCounts`, `DurationMs`) in `livebridge.SessionStats` without retaining prompts, transcripts, or tool arguments. Attach `BridgeConfig.OnSessionEnd` for handler-wide metrics and optionally `SessionHooks.OnSessionEnd` inside `SessionSetup` for request-scoped correlation (both callbacks run in order: handler-level first, then per-session):
+
+```go
+mux.Handle("GET /ws/live", livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+  Connector: clients,
+  Spec:      spec,
+  Bridge: livebridge.BridgeConfig{
+    OnSessionEnd: func(stats livebridge.SessionStats) {
+      slog.Info("live session ended",
+        "turns", stats.Turns,
+        "interruptedTurns", stats.InterruptedTurns,
+        "toolCalls", stats.ToolCalls,
+        "toolCancellations", stats.ToolCancellations,
+        "toolCounts", stats.ToolCounts,
+        "durationMs", stats.DurationMs,
+      )
+    },
+  },
+  SessionSetup: func(ctx context.Context, r *http.Request, spec livebridge.SessionSpec) (livebridge.SessionHooks, error) {
+    traceID := r.Header.Get("X-Cloud-Trace-Context")
+    return livebridge.SessionHooks{
+      OnSessionEnd: func(stats livebridge.SessionStats) {
+        slog.Info("session metrics",
+          "trace", traceID,
+          "turns", stats.Turns,
+          "durationMs", stats.DurationMs,
+        )
+      },
+    }, nil
+  },
+}))
+```
+
+### Browser Accessible Live Transcript (`syncTranscriptLog` + `getSpeakerLabel`)
+
+`syncTranscriptLog` configures `role="log"`, `aria-live="polite"`, `aria-relevant="additions text"`, and `tabindex="0"`, preserves existing sibling DOM nodes across streaming deltas, and updates partial turns in place:
+
+```ts
+import { LiveSession, syncTranscriptLog, getSpeakerLabel } from '@ghchinoy/livebridge';
+
+const transcriptEl = document.querySelector<HTMLElement>('#transcript')!;
+const session = new LiveSession({ mode: 'audio' });
+
+session.addEventListener('change', () => {
+  syncTranscriptLog(transcriptEl, session.transcript, {
+    labels: { user: 'You', assistant: 'Assistant', tool: 'Tool' },
+    // Optional custom DOM builder using getSpeakerLabel():
+    renderItem: (item, ctx) => {
+      const card = document.createElement('div');
+      card.className = `turn ${item.type}`;
+      const speaker = document.createElement('div');
+      speaker.className = 'turn-speaker';
+      speaker.textContent = getSpeakerLabel(item.type, { assistant: 'Agent' });
+      const body = document.createElement('div');
+      body.className = 'turn-text';
+      body.dataset.transcriptText = '';
+      body.textContent = ctx.text;
+      card.append(speaker, body);
+      return { element: card, textElement: body };
+    },
+  });
+});
+```
+
+See [`examples/01-minimal-voice/index.html`](../examples/01-minimal-voice/index.html) and [`examples/06-managed-agent/index.html`](../examples/06-managed-agent/index.html).

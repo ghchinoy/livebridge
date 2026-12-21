@@ -74,7 +74,7 @@ Both transports sit behind the same `LiveSession` API. The `LiveTransport` seam 
 
 In a full-duplex call the user and the model can speak at the same time, so a single "current turn" bubble no longer works.
 
-- **Rolling Captions:** use `RollingCaptionAssembler` for overlapping speech. It keeps a **3-row** window, splits a speaker's row after **900 ms** of silence, wraps rows at **13 words**, and shows live `interim` text above a full committed `history`. Each delta carries a `transcript_id` and a `source` (user or model), so both speakers update their own rows without clobbering each other.
+- **Rolling Captions & Accessible Live Regions:** use `RollingCaptionAssembler` for overlapping speech. It keeps a **3-row** window, splits a speaker's row after **900 ms** of silence, wraps rows at **13 words**, and shows live `interim` text above a full committed `history`. Each delta carries a `transcript_id` and a `source` (user or model), so both speakers update their own rows without clobbering each other. When rendering into an `aria-live="polite"` container, update DOM rows in place keyed by `RollingCaptionRow.id` with `getSpeakerLabel` instead of calling `replaceChildren()`, and use `syncTranscriptLog` for turn-based transcripts or the fallback transcript path.
 - **No hard flush:** `output.interrupted` is **not** emitted on `duplex-1`, and the model pivots mid-sentence by itself. Never cut remote audio from client-side VAD.
 - **No `input.audio.stop`:** it silently stalls inference on `duplex-1`. `stopMic()` and `toggleMic()` mute the audio track locally instead.
 - **Steering order:** `livebridge` composes the system steering blocks verbatim as `BC` + `\n\n` + `INT`, in that order, with em-dashes preserved. Do not re-wrap or reorder them in your own prompts.
@@ -218,7 +218,10 @@ Muting **audio** with `track.enabled = false` is fine: it is the correct way to 
 - **`ClientOverridePolicy`** defaults to deny, so browsers cannot override model, voice, system instruction, or tools unless you allow it. `AllowedModels` and `PageToolPolicy` still apply.
 - **`livebridge/auth`** supplies the per-session HMAC token that scopes reconnects and `/tools` calls to one `interactionId`.
 
-**Privacy: continuous listening.** Full-duplex calls keep the microphone open and the model listening throughout. Tell users when a session is live, show a persistent mic indicator, make mute and hang-up obvious, and obtain consent before using in shared spaces where bystanders may be captured. Do not log transcript or prompt text; log counts only.
+**Privacy & Server-Side Observability.** Full-duplex calls keep the microphone open and the model listening throughout. Tell users when a session is live, show a persistent mic indicator, make mute and hang-up obvious, and obtain consent before using in shared spaces where bystanders may be captured. Do not log transcript, prompt, or tool argument text; log counts and durations only:
+
+- **WebSocket (`Bridge`):** Attach `BridgeConfig.OnSessionEnd` or `SessionHooks.OnSessionEnd` to receive privacy-safe `SessionStats` (`Turns`, `InterruptedTurns`, `ToolCalls`, `ToolCancellations`, `ToolCounts`, `DurationMs`) on shutdown.
+- **Brokered Direct WebRTC (`interactions.NewWebRTCHandler`):** Configure `OnSessionStart`, `OnToolCall` (`execMs`, `timedOut`), and `OnSessionEnd` (`durationMs`, `revoked`) on `WebRTCHandlerConfig` with a shared `SessionSecret` so multi-instance Cloud Run replicas emit lifecycle metrics statelessly without in-memory session state.
 
 **Pitfalls**
 
