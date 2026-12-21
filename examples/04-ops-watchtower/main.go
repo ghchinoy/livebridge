@@ -150,7 +150,7 @@ func newWatchtowerHandler(connector livebridge.Connector, alerts *livebridge.Ale
 		_ = json.NewEncoder(w).Encode(map[string]any{"published": true, "id": alert.ID})
 	}))
 
-	var wsHandler http.Handler = livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
+	wsHandler := livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
 		Connector:    connector,
 		OriginPolicy: origins,
 		Defaults: livebridge.SessionSpec{

@@ -306,7 +306,11 @@ describe('examples/06-managed-agent/index.html', () => {
         speaker: 'Tool',
         text: '[queued] Dispatching task to antigravity-preview-09-2026',
       },
-      { cls: 'turn sandbox', speaker: 'Tool', text: '[running] Running Python' },
+      {
+        cls: 'turn sandbox',
+        speaker: 'Tool',
+        text: '[running] Running Python',
+      },
       {
         cls: 'turn assistant',
         speaker: 'Assistant',

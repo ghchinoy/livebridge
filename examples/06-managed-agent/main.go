@@ -119,9 +119,10 @@ func newAuthConfigFromEnv() (authConfig, error) {
 		if err != nil {
 			return authConfig{}, err
 		}
-		tickets := auth.NewTicketStore(auth.TicketConfig{
-			Secret: []byte(os.Getenv("TICKET_HMAC_SECRET")),
-		})
+		tickets, err := auth.NewTicketStoreFromEnv()
+		if err != nil {
+			return authConfig{}, err
+		}
 		rateLimiter := auth.NewIPRateLimiter(auth.RateLimitConfig{
 			TrustProxyHeaders: true,
 			TrustedProxyHops:  1,

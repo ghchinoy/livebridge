@@ -162,7 +162,7 @@ func newMux(cfg serverConfig) http.Handler {
 		},
 	})
 
-	var duplexHandler http.Handler = requireOrigin(origins, webrtcHandler)
+	duplexHandler := requireOrigin(origins, webrtcHandler)
 	if token := strings.TrimSpace(cfg.AuthToken); token != "" {
 		duplexHandler = auth.Middleware(newBearerTokenAuthenticator(token), duplexHandler)
 	}

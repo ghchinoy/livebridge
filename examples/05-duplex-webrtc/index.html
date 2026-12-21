@@ -266,8 +266,8 @@
 
         <div class="grid">
           <label>
-            System Instruction
-            <textarea id="instruction">You are a concise, natural full-duplex voice collaborator. Use get_server_time for server clock questions and add_note to save scratchpad notes.</textarea>
+            System Instruction (optional; requires ALLOW_SYSTEM_INSTRUCTION=true)
+            <textarea id="instruction" placeholder="Uses server default persona (set ALLOW_SYSTEM_INSTRUCTION=true to override)..."></textarea>
           </label>
           <label>
             Silent Seed Input (optional)
@@ -501,7 +501,7 @@
             voiceName: voice,
             languageCode: 'en-US',
             ...(thinking ? { thinkingLevel: thinking } : {}),
-            systemInstruction,
+            ...(systemInstruction ? { systemInstruction } : {}),
             enableGoogleSearch: googleSearch,
           },
           duplex: {
