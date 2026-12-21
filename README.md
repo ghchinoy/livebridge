@@ -165,7 +165,13 @@ See [WebSocket vs. WebRTC Best Practices](docs/ws-webrtc-best-practices.md) and 
 | **Browser tools lack visual grounding** | `WebmcpToolHost` + `ToolRunner` (`SeeVisualResults: true`) embed `<canvas>` PNG/JPEG snapshots inline inside `FunctionResponse.Parts` for same-turn visual grounding (with `VisualResultRealtimeVideo` fallback). |
 | **Full-duplex WebRTC interop & billing traps (`duplex-1`)** | `interactions.NewWebRTCHandler` + `LiveWebRTCTransport` keep `GEMINI_API_KEY` on Go, decode dual `"events"` DataChannels (`id=0`/`id=1`), normalize `:webrtc` SDP candidates, detach video via `replaceTrack(null)` (avoiding black-frame billing), stream `RollingCaptionAssembler` + `VisualHudChannel`, and accumulate multi-leg usage. |
 
-In [`examples/03-code-assistant`](examples/03-code-assistant/), replacing copy-pasted switchboard files and inline Web Audio/MSE scripts with `livebridge` + `livebridge/browser` reduced total application code from **~3,100+ lines (18 files) to ~360 lines (3 files)**.
+Compared against the minimal, runnable raw `genai.Live.Connect` voice baseline in [`benchmarks/raw-minimal-voice`](benchmarks/raw-minimal-voice/), `livebridge` + `livebridge/browser` reduces minimal voice application code from **753 lines** to **235 lines** (**69% fewer lines**) while eliminating manual WebSocket write locking, `AudioWorklet` PCM capture/playback queues, barge-in flushes, farewell `TurnComplete` gating, and explicit upstream session teardown. Run `make check-docs-loc` (enforced by CI in `make lint`) to verify these counts locally:
+
+| Application | Files | Total Lines | Non-Empty Lines | Notes |
+| :--- | :--- | ---: | ---: | :--- |
+| [`benchmarks/raw-minimal-voice`](benchmarks/raw-minimal-voice/) | 2 files | 753 | 698 | Raw `genai.Live.Connect` + `gorilla/websocket` + inline Web Audio (`main.go`, `index.html`). |
+| [`examples/01-minimal-voice`](examples/01-minimal-voice/) | 2 files | 235 | 218 | Same 24 kHz voice assistant on `livebridge` + `livebridge/browser` (`main.go`, `index.html`). |
+| [`examples/03-code-assistant`](examples/03-code-assistant/) | 3 files | 741 | 682 | Sandboxed workspace tools (`os.OpenRoot`), Graphviz diagrams, Google Search, and optional avatar mode (`main.go`, `tools.go`, `index.html`). |
 
 ---
 

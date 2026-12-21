@@ -15,13 +15,14 @@
 # livebridge: Paired Go (github.com/ghchinoy/livebridge) & TypeScript
 # (@ghchinoy/livebridge) libraries + standalone examples for Gemini Live.
 
-.PHONY: help build bundle check-bundle check-deploy check-license check-skill check-version diagrams lint license license-check \
-	test test-go test-ts test-examples test-live vulncheck
+.PHONY: help build bundle check-bundle check-deploy check-docs-loc check-license check-skill check-version diagrams lint license license-check \
+	test test-go test-ts test-examples test-benchmarks test-live vulncheck
 
 LUMINOUS_THEME ?= ../graphviz-style/theme/luminous.gvpr
 DOT_SOURCES := $(wildcard docs/assets/*.dot)
 
-PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/... ./interactions/... ./tools/skillcheck/...
+PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/... ./interactions/... ./tools/skillcheck/... ./tools/docsloc/...
+BENCHMARKS_GO := benchmarks/raw-minimal-voice
 EXAMPLES_GO := examples/01-minimal-voice examples/02-avatar-desk \
 	examples/03-code-assistant examples/04-ops-watchtower \
 	examples/05-duplex-webrtc examples/06-managed-agent
@@ -40,6 +41,7 @@ help:
 	@echo "  make bundle        - Compile TS ESM (dist/) + embedded browser bundle (browser/dist/)"
 	@echo "  make check-bundle  - Verify browser/dist/livebridge.esm.js is fresh & framework-free"
 	@echo "  make check-deploy  - Verify Cloud Run Dockerfile, deploy.sh, and service.sidecar.yaml"
+	@echo "  make check-docs-loc - Verify documented file/line counts match raw baseline and examples"
 	@echo "  make check-license - Verify LICENSE is recognized as Apache-2.0 by licensecheck"
 	@echo "  make check-skill   - Verify skill npm tarball, version lockstep, portable links, and Go snippets"
 	@echo "  make check-version - Verify version.go, ts/index.ts, and package.json match"
@@ -75,6 +77,9 @@ check-bundle:
 check-deploy:
 	@./deploy/cloudrun/verify.sh
 
+check-docs-loc:
+	@go run ./tools/docsloc
+
 check-license:
 	@(cd tools/licensecheck && GOWORK=off go run . ../../LICENSE)
 
@@ -86,18 +91,18 @@ check-version:
 
 build: bundle
 	@go build $(PACKAGES_GO)
-	@for d in $(EXAMPLES_GO); do (cd $$d && go build -o /dev/null .) || exit 1; done
+	@for d in $(EXAMPLES_GO) $(BENCHMARKS_GO); do (cd $$d && go build -o /dev/null .) || exit 1; done
 	@for fe in $(EXAMPLES_FE); do (cd $$fe && npm run build) || exit 1; done
 
-lint: check-version check-bundle check-license check-skill
+lint: check-version check-bundle check-license check-skill check-docs-loc
 	@test -f dist/index.d.ts || npm run --silent build:esm
 	@unformatted="$$(gofmt -s -l $$(find . -name '*.go' -not -path '*/node_modules/*' -not -path './.dolt/*'))"; \
 		test -z "$$unformatted" || { echo "gofmt -s needed:"; echo "$$unformatted"; exit 1; }
 	@go vet $(PACKAGES_GO)
-	@for d in $(EXAMPLES_GO); do (cd $$d && go vet .) || exit 1; done
+	@for d in $(EXAMPLES_GO) $(BENCHMARKS_GO); do (cd $$d && go vet .) || exit 1; done
 	@if command -v golangci-lint >/dev/null; then \
 		golangci-lint run $(PACKAGES_GO) && \
-		for d in $(EXAMPLES_GO); do (cd $$d && golangci-lint run .) || exit 1; done; \
+		for d in $(EXAMPLES_GO) $(BENCHMARKS_GO); do (cd $$d && golangci-lint run .) || exit 1; done; \
 	fi
 	@if command -v addlicense >/dev/null; then \
 		$(MAKE) license-check; \
@@ -113,7 +118,7 @@ license:
 	@files="$$(git ls-files)"; \
 		if [ -n "$$files" ]; then addlicense -c "Google LLC" -l apache -y $$(date +%Y) $(LICENSE_IGNORES) $$files; fi
 
-test: test-go test-ts test-examples
+test: test-go test-ts test-examples test-benchmarks
 
 test-go:
 	@go test -race $(PACKAGES_GO)
@@ -124,6 +129,9 @@ test-ts:
 test-examples:
 	@for d in $(EXAMPLES_GO); do (cd $$d && go test -race .) || exit 1; done
 	@for fe in $(EXAMPLES_FE); do (cd $$fe && npm run build) || exit 1; done
+
+test-benchmarks:
+	@for d in $(BENCHMARKS_GO); do (cd $$d && go test -race .) || exit 1; done
 
 test-live:
 	@GEMINI_LIVE_SMOKE=1 GOOGLE_CLOUD_PROJECT="$${GOOGLE_CLOUD_PROJECT:-$$(gcloud config get project 2>/dev/null)}" \

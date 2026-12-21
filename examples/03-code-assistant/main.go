@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Command code-assistant is the zero-copy port of local-code-assistant built
-// directly on github.com/ghchinoy/livebridge and livebridge/browser.
+// Command code-assistant demonstrates a sandboxed codebase explorer and
+// diagram generator built on github.com/ghchinoy/livebridge and livebridge/browser.
 package main
 
 import (

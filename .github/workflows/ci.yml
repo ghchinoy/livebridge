@@ -55,6 +55,9 @@ jobs:
       - name: Verify Agent Skill Packaging, Links & Go Snippets
         run: make check-skill
 
+      - name: Verify Documentation Line Counts
+        run: make check-docs-loc
+
       - name: Build TypeScript ESM & Verify Lockstep Bundle
         run: |
           make bundle
