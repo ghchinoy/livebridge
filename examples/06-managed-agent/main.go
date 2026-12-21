@@ -21,12 +21,15 @@ package main
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 	"github.com/ghchinoy/livebridge/browser"
 	"github.com/ghchinoy/livebridge/managedagent"
 )
@@ -34,10 +37,25 @@ import (
 //go:embed index.html
 var indexHTML []byte
 
-const assistantPersona = `You are a voice assistant backed by an isolated Gemini Managed Agent Linux sandbox.
+const (
+	defaultMaxConcurrentSessions = 16
+
+	assistantPersona = `You are a voice assistant backed by an isolated Gemini Managed Agent Linux sandbox.
 - Answer quick questions directly.
 - For coding, data analysis, or chart generation, call delegate_sandbox_task.
 - Keep spoken summaries concise and natural.`
+)
+
+type authConfig struct {
+	Authenticator   auth.Authenticator
+	WSAuthenticator auth.Authenticator
+	Bootstrap       *auth.LoopbackBootstrap
+	Tickets         *auth.TicketStore
+	HostGuard       *auth.HostGuard
+	RateLimiter     *auth.IPRateLimiter
+	SessionCap      *auth.SessionCap
+	Mode            string
+}
 
 func main() {
 	ctx := context.Background()
@@ -55,32 +73,134 @@ func main() {
 	voice := envOr("GEMINI_VOICE", "Aoede")
 	agent := envOr("GEMINI_MANAGED_AGENT", managedagent.DefaultAgent)
 
-	addr := ":" + port
+	addr := resolveBindAddr(port)
+	authCfg, err := newAuthConfigFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	slog.Info("Managed Agent Voice listening",
-		"url", "http://localhost"+addr,
+		"addr", addr,
+		"auth", authCfg.Mode,
 		"model", model,
 		"voice", voice,
 		"agent", agent,
 	)
-	srv := livebridge.NewHTTPServer(addr, newMux(clients, runner, model, voice, agent))
+	if authCfg.Bootstrap != nil {
+		// Print the single-use startup URL directly to stderr for the local
+		// operator; never emit bootstrap tokens to shared structured logs.
+		_, _ = fmt.Fprintf(os.Stderr, "Open local UI: %s\n", authCfg.Bootstrap.BootstrapURL(localBaseURL(addr)))
+	}
+
+	srv := livebridge.NewHTTPServer(addr, newMux(clients, runner, model, voice, agent, authCfg))
 	log.Fatal(srv.ListenAndServe())
+}
+
+func resolveBindAddr(port string) string {
+	if addr := strings.TrimSpace(os.Getenv("LISTEN_ADDR")); addr != "" {
+		return addr
+	}
+	return auth.LoopbackAddr(port)
+}
+
+func localBaseURL(addr string) string {
+	if strings.HasPrefix(addr, ":") {
+		return "http://127.0.0.1" + addr
+	}
+	return "http://" + addr
+}
+
+func newAuthConfigFromEnv() (authConfig, error) {
+	hostGuard := auth.NewHostGuardFromEnv()
+	sessionCap := auth.NewSessionCap(defaultMaxConcurrentSessions)
+
+	if strings.TrimSpace(os.Getenv(auth.EnvIAPAudience)) != "" {
+		iapAuth, err := auth.NewIAPAuthenticatorFromEnv()
+		if err != nil {
+			return authConfig{}, err
+		}
+		tickets := auth.NewTicketStore(auth.TicketConfig{
+			Secret: []byte(os.Getenv("TICKET_HMAC_SECRET")),
+		})
+		rateLimiter := auth.NewIPRateLimiter(auth.RateLimitConfig{
+			TrustProxyHeaders: true,
+			TrustedProxyHops:  1,
+		})
+		return authConfig{
+			Authenticator:   iapAuth,
+			WSAuthenticator: auth.AnyAuthenticator(iapAuth, tickets),
+			Tickets:         tickets,
+			HostGuard:       hostGuard,
+			RateLimiter:     rateLimiter,
+			SessionCap:      sessionCap,
+			Mode:            "iap",
+		}, nil
+	}
+
+	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
+	rateLimiter := auth.NewIPRateLimiter(auth.RateLimitConfig{})
+	return authConfig{
+		Authenticator:   bootstrap,
+		WSAuthenticator: bootstrap,
+		Bootstrap:       bootstrap,
+		HostGuard:       hostGuard,
+		RateLimiter:     rateLimiter,
+		SessionCap:      sessionCap,
+		Mode:            "loopback-bootstrap",
+	}, nil
 }
 
 func newMux(
 	connector livebridge.Connector,
 	runner managedagent.Runner,
 	model, voice, agent string,
-) *http.ServeMux {
+	cfg authConfig,
+) http.Handler {
 	artifacts := managedagent.NewArtifactStore(managedagent.DefaultMaxArtifacts)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+	hostGuard := cfg.HostGuard
+	if hostGuard == nil {
+		hostGuard = auth.NewHostGuardFromEnv()
+	}
+	rateLimiter := cfg.RateLimiter
+	if rateLimiter == nil {
+		rateLimiter = auth.NewIPRateLimiter(auth.RateLimitConfig{})
+	}
+	sessionCap := cfg.SessionCap
+	if sessionCap == nil {
+		sessionCap = auth.NewSessionCap(defaultMaxConcurrentSessions)
+	}
+	authenticator := cfg.Authenticator
+	if authenticator == nil && cfg.Bootstrap != nil {
+		authenticator = cfg.Bootstrap
+	}
+	wsAuthenticator := cfg.WSAuthenticator
+	if wsAuthenticator == nil {
+		wsAuthenticator = authenticator
+	}
+
+	indexHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 	})
+
+	mux := http.NewServeMux()
+	mux.Handle("GET /{$}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Bootstrap != nil && r.URL.Query().Has(auth.DefaultBootstrapQueryParam) {
+			cfg.Bootstrap.Middleware(indexHandler).ServeHTTP(w, r)
+			return
+		}
+		indexHandler.ServeHTTP(w, r)
+	}))
 	mux.Handle("GET /livebridge.js", browser.Handler())
-	mux.Handle("GET /api/artifacts/{id}", artifacts.Handler())
-	mux.Handle("GET /ws/live", livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+	if cfg.Tickets != nil {
+		mux.Handle("POST /api/ticket",
+			rateLimiter.Middleware(auth.Middleware(authenticator, cfg.Tickets.IssueHandler(nil))),
+		)
+	}
+	mux.Handle("GET /api/artifacts/{id}", auth.Middleware(authenticator, artifacts.Handler()))
+
+	wsHandler := livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
 		Connector: connector,
 		Spec: livebridge.SessionSpec{
 			Mode:                     livebridge.ModeAudio,
@@ -97,8 +217,14 @@ func newMux(
 			ArtifactStore: artifacts,
 			NonBlocking:   true,
 		}),
-	}))
-	return mux
+	})
+	mux.Handle("GET /ws/live",
+		rateLimiter.Middleware(
+			auth.Middleware(wsAuthenticator, sessionCap.Middleware(wsHandler)),
+		),
+	)
+
+	return hostGuard.Middleware(mux)
 }
 
 func envOr(key, fallback string) string {
