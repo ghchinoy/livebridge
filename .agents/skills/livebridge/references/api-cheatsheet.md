@@ -9,7 +9,7 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 ### Session Configuration & Policy (`config.go`, `validation.go`, `presets.go`)
 
 - **Pointer helpers:** `Bool(bool) *bool`, `Float32(float32) *float32`, `Int32(int32) *int32`
-- **Modes & defaults:** `ModeAudio` (`"audio"`), `ModeAvatar` (`"avatar"`), `DefaultModel` (`"gemini-3.8-live"`), `DefaultLocation` (`"us-central1"`), `DefaultGeminiAPIVersion` (`"v1beta"`), `DefaultSessionCap` (`9m55s`), `DefaultInitialConfigTimeout` (`10s`), `DefaultToolTimeout` (`2m`)
+- **Modes & defaults:** `ModeAudio` (`"audio"`), `ModeAvatar` (`"avatar"`), `DefaultModel` (`"gemini-3.8-live"`), `DefaultModelFromEnv() string` (`GEMINI_LIVE_MODEL` fallback), `DefaultLocation` (`"us-central1"`), `DefaultGeminiAPIVersion` (`"v1beta"`), `DefaultSessionCap` (`9m55s`), `DefaultInitialConfigTimeout` (`10s`), `DefaultToolTimeout` (`2m`)
 - **`SessionSpec`:**
   - Identity & media: `Mode`, `Model` (`json:"liveModel"`), `Location` (`json:"liveLocation"`), `AvatarType` (`"preset"` | `"custom"`), `AvatarData`, `ValidateAvatarDimensions`, `VideoBitrateBps`, `AudioBitrateBps`, `VoiceName`, `ReplicatedVoice`, `LanguageCode`
   - Persona & grounding: `WelcomeMessage`, `GreetingPrompt`, `SystemInstruction`, `GroundingContext`, `AdaptationPhrases`

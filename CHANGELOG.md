@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Exported privacy-safe `SessionStartEvent`, `ToolCallEvent` (`ExecMs`, `IsError`, `TimedOut`), and `SessionEndEvent` (`DurationMs`, `Revoked`) plus optional `OnSessionStart`, `OnToolCall`, and `OnSessionEnd` callbacks on `WebRTCHandlerConfig`, paired with structured `slog` output and zero-PII guarantees.
 - **Bundled Agent Skill in npm & `make check-skill` CI Gate (`package.json`, `tools/skillcheck/`, PR #32):**
   - Included `.agents/skills/livebridge` in the `@ghchinoy/livebridge` npm package `files` allowlist and added a hermetic `make check-skill` gate (wired into `make lint` and CI) validating npm tarball packaging, `api-cheatsheet.md` version lockstep, portable links, and Go snippet compilation in `SKILL.md`.
+- **Core `GEMINI_LIVE_MODEL` Fallback & Raw `genai.Live.Connect` LOC Baseline (`clients.go`, `config.go`, `handler.go`, `benchmarks/raw-minimal-voice/`, `tools/docsloc/`, PRs #33 & #34):**
+  - Added `DefaultModelFromEnv()` and wired it into `NewFixedHandler` and `MergeSessionSpecWithPolicy` when `Model` is empty (preserving explicit model overrides and `AllowedModels` enforcement).
+  - Added a runnable, `-race`-tested raw `genai.Live.Connect` parity baseline in `benchmarks/raw-minimal-voice/` alongside a deterministic `make check-docs-loc` (`tools/docsloc/`) gate verifying exact README line-count tables (`753 → 235` total lines, `69%` fewer lines).
 
 ### Fixed
 

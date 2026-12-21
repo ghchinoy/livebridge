@@ -7,6 +7,8 @@
 
 # Local tooling / IDE
 .serena/
+.stitch.json
+stitch.json
 .DS_Store
 .env
 .env.*

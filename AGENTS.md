@@ -40,7 +40,7 @@ bd close <id>
 npm ci             # Required once on a fresh checkout before bundle/lint/test
 make bundle        # Build dist/ (NPM ESM + .d.ts) and browser/dist/livebridge.esm.js
 make check-bundle  # Verify committed browser/dist/livebridge.esm.js is up to date & Lit-free
-make lint          # check-version, check-bundle, check-license, check-skill, gofmt -s, go vet, golangci-lint, tsc, prettier
+make lint          # check-version, check-bundle, check-license, check-skill, check-docs-loc, gofmt -s, go vet, golangci-lint, tsc, prettier
 make test          # Go race tests + Vitest headless Chromium + all standalone examples
 make test-live     # Optional real Gemini Live API smoke test (uses quota)
 ```
