@@ -31,6 +31,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1923,4 +1924,136 @@ func (l *lockedLogBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.buf.String()
+}
+
+func TestBridge_IdleParentContextShutdown(t *testing.T) {
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	defer parentCancel()
+
+	fake := newFakeLiveSession()
+	bridgeDone := make(chan struct{})
+	var sessionEndCalled atomic.Bool
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		ws := NewSafeConn(raw)
+		b := NewBridge(parentCtx, ws, fake, BridgeConfig{
+			Mode:            ModeAudio,
+			EmitSessionInfo: true,
+			Timings: Timings{
+				SessionCap: 1 * time.Minute,
+			},
+			OnSessionEnd: func(SessionStats) {
+				sessionEndCalled.Store(true)
+			},
+		})
+		b.Run()
+		close(bridgeDone)
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial() failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := conn.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+		t.Fatalf("first frame = %+v (err=%v), want session_info", info, err)
+	}
+
+	// Cancel parentCtx while both clientLoop and receiveLoop are completely idle.
+	start := time.Now()
+	parentCancel()
+
+	select {
+	case <-bridgeDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Bridge.Run() did not exit promptly on parent context cancellation while idle")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("Bridge.Run() shutdown took %v, want < 500ms", elapsed)
+	}
+	if !sessionEndCalled.Load() {
+		t.Errorf("OnSessionEnd was not invoked before Bridge.Run() returned")
+	}
+
+	fake.mu.Lock()
+	closed := fake.closed
+	fake.mu.Unlock()
+	if !closed {
+		t.Errorf("upstream session was not closed on parent context cancellation")
+	}
+
+	_, _, closeErr := conn.ReadMessage()
+	var ce *websocket.CloseError
+	if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseGoingAway {
+		t.Errorf("browser closeErr = %v, want CloseGoingAway (1001)", closeErr)
+	}
+}
+
+func TestHandlers_NewToolsPanicClosesUpstream(t *testing.T) {
+	for _, mode := range []string{"fixed", "dynamic"} {
+		t.Run(mode, func(t *testing.T) {
+			fake := newFakeLiveSession()
+			fc := &fakeConnector{session: fake}
+			panicNewTools := func(*http.Request, SessionSpec) *ToolRunner {
+				panic("synthetic NewTools panic")
+			}
+
+			var inner http.Handler
+			if mode == "fixed" {
+				inner = NewFixedHandler(FixedHandlerConfig{
+					Connector: fc,
+					Spec:      SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+					NewTools:  panicNewTools,
+				})
+			} else {
+				inner = NewDynamicHandler(DynamicHandlerConfig{
+					Connector: fc,
+					Defaults:  SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+					NewTools:  panicNewTools,
+				})
+			}
+
+			recovered := make(chan any, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer func() {
+					if rec := recover(); rec != nil {
+						recovered <- rec
+					}
+				}()
+				inner.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("websocket.Dial() failed: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+			if mode == "dynamic" {
+				_ = conn.WriteJSON(map[string]any{})
+			}
+
+			select {
+			case <-recovered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for NewTools panic")
+			}
+
+			fake.mu.Lock()
+			closed := fake.closed
+			fake.mu.Unlock()
+			if !closed {
+				t.Errorf("%s handler leaked upstream session when NewTools panicked", mode)
+			}
+		})
+	}
 }

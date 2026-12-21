@@ -47,6 +47,9 @@ const (
 	// DefaultMaxAlertRunes caps untrusted sandbox output wrapped for AlertBus.
 	DefaultMaxAlertRunes = 900
 
+	defaultRemoteCancelTimeout = 5 * time.Second
+	maxConcurrentRemoteCancels = 8
+
 	defaultAlertInstruction     = "Summarize the Managed Agent sandbox update for the user in 1-2 clear sentences."
 	defaultStepAlertInstruction = "Briefly note the ongoing Managed Agent sandbox step only if helpful; do not interrupt the user unnecessarily."
 	wrappedAlertMetaKey         = "_managedagent_wrapped"
@@ -358,6 +361,7 @@ type Coordinator struct {
 	latestStep            string
 	closed                bool
 	seq                   atomic.Uint64
+	cancelSem             chan struct{}
 
 	wg sync.WaitGroup
 }
@@ -402,6 +406,7 @@ func NewCoordinator(sessionCtx context.Context, cfg CoordinatorConfig) (*Coordin
 		store:         store,
 		logger:        logger,
 		environmentID: cfg.InitialEnvironmentID,
+		cancelSem:     make(chan struct{}, maxConcurrentRemoteCancels),
 	}, nil
 }
 
@@ -443,7 +448,9 @@ func (c *Coordinator) Status() Status {
 }
 
 // CancelActive aborts any currently running Managed Agent interaction and returns
-// its job ID (or "" when idle).
+// its job ID (or "" when idle). Best-effort remote cancellation via
+// Runner.Cancel runs asynchronously with a bounded timeout and concurrency cap
+// so tool replies, job superseding, and session teardown never stall.
 func (c *Coordinator) CancelActive() string {
 	c.mu.Lock()
 	cancel := c.activeCancel
@@ -461,13 +468,25 @@ func (c *Coordinator) CancelActive() string {
 		cancel()
 	}
 	if intID != "" {
-		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(c.baseCtx), 5*time.Second)
-		defer stop()
-		if err := c.cfg.Runner.Cancel(cleanupCtx, intID); err != nil {
-			c.logger.Debug("cancelling managed agent interaction", "interactionID", intID, "err", err)
-		}
+		c.dispatchRemoteCancel(intID)
 	}
 	return jobID
+}
+
+func (c *Coordinator) dispatchRemoteCancel(intID string) {
+	select {
+	case c.cancelSem <- struct{}{}:
+		go func() {
+			defer func() { <-c.cancelSem }()
+			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(c.baseCtx), defaultRemoteCancelTimeout)
+			defer stop()
+			if err := c.cfg.Runner.Cancel(cleanupCtx, intID); err != nil {
+				c.logger.Debug("cancelling managed agent interaction", "interactionID", intID, "err", err)
+			}
+		}()
+	default:
+		c.logger.Debug("dropping remote managed agent cancel: concurrent cancel limit reached", "interactionID", intID)
+	}
 }
 
 // Close cancels the coordinator context, aborts any in-flight Managed Agent

@@ -457,9 +457,17 @@ func (b *Bridge) Run() {
 	}
 
 	capTimer := time.AfterFunc(b.cfg.Timings.SessionCap, b.onSessionCap)
+	watchDone := make(chan struct{})
+	stopCtxWatch := context.AfterFunc(b.ctx, func() {
+		defer close(watchDone)
+		b.Shutdown(websocket.CloseGoingAway, "Server shutting down")
+	})
 	defer func() {
 		capTimer.Stop()
 		b.stopTimers()
+		if !stopCtxWatch() {
+			<-watchDone
+		}
 	}()
 
 	var loops sync.WaitGroup

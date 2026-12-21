@@ -40,6 +40,10 @@ export interface Fmp4PlaybackTelemetry {
 
 export interface Fmp4PlayerCallbacks {
   onFirstChunk?: () => void;
+  /** Invoked when non-fatal playback issues occur (for example autoplay block). */
+  onWarning?: (message: string) => void;
+  /** Invoked when MSE, codec, SourceBuffer, or HTMLVideoElement errors occur. */
+  onError?: (err: unknown, message: string) => void;
   /** Opt-in callback invoked on playback, buffer, and gap-jump telemetry events. */
   onTelemetry?: (
     snapshot: Fmp4PlaybackTelemetry,
@@ -99,6 +103,7 @@ export class Fmp4Player {
   private turnEnded = false;
   private isWaitingForData = false;
   private playInFlight = false;
+  private autoplayWarningSurfaced = false;
 
   private chunksAppended = 0;
   private waitingCount = 0;
@@ -118,6 +123,7 @@ export class Fmp4Player {
 
   private readonly handleSourceError = (e: Event): void => {
     console.error('MediaSource error:', e);
+    this.reportError('Avatar MediaSource encountered an error.', e);
   };
 
   private readonly handleSourceBufferUpdateEnd = (): void => {
@@ -126,11 +132,16 @@ export class Fmp4Player {
 
   private readonly handleSourceBufferError = (e: Event): void => {
     console.error('SourceBuffer error:', e);
+    this.reportError('Avatar video SourceBuffer encountered an error.', e);
   };
 
   private readonly handleVideoError = (): void => {
     if (this.videoEl?.error) {
       console.error('HTMLVideoElement error:', this.videoEl.error);
+      this.reportError(
+        `Avatar video playback failed (code ${this.videoEl.error.code}).`,
+        this.videoEl.error,
+      );
     }
   };
 
@@ -158,6 +169,7 @@ export class Fmp4Player {
 
   private readonly handleVideoPlaying = (): void => {
     this.isWaitingForData = false;
+    this.autoplayWarningSurfaced = false;
     this.emitTelemetry('playing');
   };
 
@@ -187,9 +199,24 @@ export class Fmp4Player {
     this.debugTelemetryEnabled = this.readDebugTelemetryEnabled();
   }
 
+  get isAttached(): boolean {
+    return this.videoEl !== null;
+  }
+
   attach(videoEl: HTMLVideoElement): void {
+    // Preserve chunks queued before a late attach() so an early fMP4 init
+    // segment (ftyp/moov) is never dropped when the <video> mounts after the
+    // WebSocket connects.
+    const pendingChunks =
+      this.videoEl === null && this.bufferQueue.length > 0
+        ? this.bufferQueue.slice()
+        : [];
+    const preservedFirstChunk =
+      pendingChunks.length > 0 && this.hasReceivedVideo;
+
     this.destroy();
-    this.hasReceivedVideo = false;
+    this.bufferQueue = pendingChunks;
+    this.hasReceivedVideo = preservedFirstChunk;
     this.resetTelemetry();
     this.debugTelemetryEnabled = this.readDebugTelemetryEnabled();
     if (typeof window !== 'undefined') {
@@ -206,6 +233,13 @@ export class Fmp4Player {
     this.videoEl.addEventListener('seeked', this.handleVideoSeeked);
     this.videoEl.addEventListener('playing', this.handleVideoPlaying);
     this.videoEl.addEventListener('timeupdate', this.handleVideoTimeUpdate);
+
+    if (typeof MediaSource === 'undefined') {
+      this.reportError(
+        'Avatar video playback is unavailable: MediaSource Extensions (MSE) are not supported in this browser.',
+      );
+      return;
+    }
 
     this.mediaSource = new MediaSource();
     this.mediaSource.addEventListener('sourceopen', this.handleSourceOpen);
@@ -363,6 +397,7 @@ export class Fmp4Player {
     this.lastChunkAtMs = null;
     this.isWaitingForData = false;
     this.playInFlight = false;
+    this.autoplayWarningSurfaced = false;
 
     if (typeof window !== 'undefined') {
       window.removeEventListener('storage', this.handleStorage);
@@ -435,11 +470,30 @@ export class Fmp4Player {
       .catch((e) => {
         if (this.videoEl === targetVideo) {
           console.warn('Autoplay wait:', e);
+          if (!this.autoplayWarningSurfaced) {
+            this.autoplayWarningSurfaced = true;
+            const isNotAllowed =
+              e instanceof DOMException && e.name === 'NotAllowedError';
+            this.reportWarning(
+              isNotAllowed
+                ? 'Browser blocked avatar video autoplay — interact with the page or unmute to start playback.'
+                : 'Avatar video playback could not start automatically.',
+            );
+          }
         }
       })
       .finally(() => {
         this.playInFlight = false;
       });
+  }
+
+  private reportWarning(message: string): void {
+    this.callbacks.onWarning?.(message);
+  }
+
+  private reportError(message: string, err?: unknown): void {
+    this.callbacks.onError?.(err ?? new Error(message), message);
+    this.callbacks.onWarning?.(message);
   }
 
   private readDebugTelemetryEnabled(): boolean {
@@ -569,10 +623,17 @@ export class Fmp4Player {
           this.sourceBuffer = this.mediaSource.addSourceBuffer('video/mp4');
         } catch (e2) {
           console.error('All SourceBuffer attempts failed', e2);
+          this.reportError(
+            `Failed to initialize fMP4 avatar video buffer (${this.configuredCodec}).`,
+            e2,
+          );
         }
       }
     } else {
       console.error('Browser does not support fMP4 video playback');
+      this.reportError(
+        `Browser does not support fMP4 avatar video codec (${this.configuredCodec}).`,
+      );
     }
 
     if (this.sourceBuffer) {
@@ -748,6 +809,7 @@ export class Fmp4Player {
           }
         } else {
           console.error('Error appending video buffer:', e);
+          this.reportError('Failed to append avatar video fragment.', e);
         }
       }
     }

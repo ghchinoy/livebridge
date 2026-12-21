@@ -922,4 +922,134 @@ describe('Fmp4Player MSE buffering, jitter pre-roll, and gap recovery', () => {
     }).not.toThrow();
     expect(debugSpy).not.toHaveBeenCalled();
   });
+
+  it('retains queued init and media segments across late video attachment', async () => {
+    const video = createTestVideo();
+    let sawUpdateEnd = false;
+    let firstChunks = 0;
+    const player = trackPlayer(
+      new Fmp4Player({
+        preRollMs: 0,
+        onFirstChunk: () => {
+          firstChunks++;
+        },
+        onTelemetry: (_snap, kind) => {
+          if (kind === 'updateend') {
+            sawUpdateEnd = true;
+          }
+        },
+      }),
+    );
+
+    // Enqueue init segment + first media fragment BEFORE attach(video).
+    player.appendChunk(
+      concatBytes(
+        buildMuxedInitSegment(),
+        buildMuxedMediaFragment({
+          sequenceNumber: 1,
+          startSec: 0,
+          frameCount: 6,
+        }),
+      ),
+    );
+    expect(player.isAttached).toBe(false);
+    expect(firstChunks).toBe(1);
+
+    // Late attach must retain and flush the queued init segment rather than wiping it.
+    player.attach(video);
+    expect(player.isAttached).toBe(true);
+
+    await waitForCondition(() => sawUpdateEnd && video.buffered.length > 0);
+    expect(video.buffered.end(0)).toBeGreaterThan(0.1);
+    expect(firstChunks).toBe(1);
+  });
+
+  it('surfaces missing MediaSource, unsupported codec, and autoplay failures cleanly', async () => {
+    // 1. Missing MediaSource Extensions (MSE): must not throw uncaught ReferenceError.
+    const RealMediaSource = globalThis.MediaSource;
+    const mseWarnings: string[] = [];
+    const mseErrors: Array<{ err: unknown; message: string }> = [];
+    (globalThis as unknown as { MediaSource: undefined }).MediaSource =
+      undefined;
+    try {
+      const video = createTestVideo();
+      const player = trackPlayer(
+        new Fmp4Player({
+          onWarning: (msg) => mseWarnings.push(msg),
+          onError: (err, message) => mseErrors.push({ err, message }),
+        }),
+      );
+      expect(() => player.attach(video)).not.toThrow();
+      expect(mseWarnings).toHaveLength(1);
+      expect(mseWarnings[0]).toContain('MediaSource');
+      expect(mseErrors).toHaveLength(1);
+    } finally {
+      globalThis.MediaSource = RealMediaSource;
+    }
+
+    // 2. Unsupported codec on sourceopen: surfaces warning and error cleanly.
+    const isTypeSpy = vi
+      .spyOn(MediaSource, 'isTypeSupported')
+      .mockReturnValue(false);
+    const consoleErrSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    try {
+      const codecWarnings: string[] = [];
+      const codecErrors: string[] = [];
+      const video = createTestVideo();
+      const player = trackPlayer(
+        new Fmp4Player({
+          onWarning: (msg) => codecWarnings.push(msg),
+          onError: (_err, msg) => codecErrors.push(msg),
+        }),
+      );
+      player.attach(video);
+      await waitForCondition(() => codecErrors.length > 0);
+      expect(codecWarnings[0]).toContain('codec');
+      expect(codecErrors[0]).toContain('codec');
+    } finally {
+      isTypeSpy.mockRestore();
+      consoleErrSpy.mockRestore();
+    }
+
+    // 3. Autoplay NotAllowedError: surfaces deduplicated warning via onWarning.
+    const consoleWarnSpy = vi
+      .spyOn(console, 'warn')
+      .mockImplementation(() => {});
+    try {
+      const autoplayWarnings: string[] = [];
+      const video = createTestVideo();
+      vi.spyOn(video, 'play').mockRejectedValue(
+        new DOMException('Autoplay blocked', 'NotAllowedError'),
+      );
+      const player = trackPlayer(
+        new Fmp4Player({
+          preRollMs: 0,
+          onWarning: (msg) => autoplayWarnings.push(msg),
+        }),
+      );
+      player.attach(video);
+      player.appendChunk(
+        concatBytes(
+          buildMuxedInitSegment(),
+          buildMuxedMediaFragment({
+            sequenceNumber: 1,
+            startSec: 0,
+            frameCount: 6,
+          }),
+        ),
+      );
+      await waitForCondition(() => autoplayWarnings.length > 0);
+      expect(autoplayWarnings).toHaveLength(1);
+      expect(autoplayWarnings[0]).toContain('autoplay');
+
+      // A second playback trigger before 'playing' must not spam duplicate warnings.
+      player.notifyTurnComplete();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(autoplayWarnings).toHaveLength(1);
+    } finally {
+      consoleWarnSpy.mockRestore();
+    }
+  });
 });

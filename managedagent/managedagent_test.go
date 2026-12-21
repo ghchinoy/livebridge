@@ -2197,3 +2197,96 @@ func BenchmarkArtifactStore_List(b *testing.B) {
 		})
 	}
 }
+
+type slowCancelRunner struct {
+	mu           sync.Mutex
+	startedCh    chan string
+	cancelGate   chan struct{}
+	cancelCalled chan string
+	seq          int
+}
+
+func (r *slowCancelRunner) RunStream(ctx context.Context, _ RunRequest, onStep StepFunc) (Result, error) {
+	r.mu.Lock()
+	r.seq++
+	intID := fmt.Sprintf("int-slow-cancel-%d", r.seq)
+	r.mu.Unlock()
+
+	onStep(Step{InteractionID: intID, Kind: "running", Summary: "Running"})
+	r.startedCh <- intID
+	<-ctx.Done()
+	return Result{}, ctx.Err()
+}
+
+func (r *slowCancelRunner) Cancel(ctx context.Context, interactionID string) error {
+	r.cancelCalled <- interactionID
+	select {
+	case <-r.cancelGate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestCoordinator_CancelActiveNonBlockingAndBounded(t *testing.T) {
+	runner := &slowCancelRunner{
+		startedCh:    make(chan string, 4),
+		cancelGate:   make(chan struct{}),
+		cancelCalled: make(chan string, 4),
+	}
+	defer close(runner.cancelGate)
+
+	coord, err := NewCoordinator(context.Background(), CoordinatorConfig{
+		Runner:        runner,
+		AsyncDispatch: true,
+	})
+	if err != nil {
+		t.Fatalf("NewCoordinator() error: %v", err)
+	}
+
+	job1, _, err := coord.StartAsync("task one", "", false)
+	if err != nil {
+		t.Fatalf("StartAsync(1) error: %v", err)
+	}
+	int1 := <-runner.startedCh
+
+	// CancelActive must return immediately without waiting for blocked Runner.Cancel.
+	t0 := time.Now()
+	cancelledJob := coord.CancelActive()
+	if elapsed := time.Since(t0); elapsed > 100*time.Millisecond {
+		t.Errorf("CancelActive() blocked for %v while Runner.Cancel hung, want < 100ms", elapsed)
+	}
+	if cancelledJob != job1 {
+		t.Errorf("CancelActive() = %q, want %q", cancelledJob, job1)
+	}
+
+	select {
+	case got := <-runner.cancelCalled:
+		if got != int1 {
+			t.Errorf("Runner.Cancel received %q, want %q", got, int1)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("Runner.Cancel was not invoked asynchronously for job 1")
+	}
+
+	// Close() must also return promptly even when Runner.Cancel is blocked.
+	if _, _, err := coord.StartAsync("task two", "", false); err != nil {
+		t.Fatalf("StartAsync(2) error: %v", err)
+	}
+	int2 := <-runner.startedCh
+
+	t1 := time.Now()
+	coord.Close()
+	if elapsed := time.Since(t1); elapsed > 200*time.Millisecond {
+		t.Errorf("Close() blocked for %v while Runner.Cancel hung, want < 200ms", elapsed)
+	}
+
+	select {
+	case got := <-runner.cancelCalled:
+		if got != int2 {
+			t.Errorf("Runner.Cancel received %q, want %q", got, int2)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("Runner.Cancel was not invoked asynchronously on Close()")
+	}
+}

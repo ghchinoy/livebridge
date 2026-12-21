@@ -144,16 +144,16 @@ var f = class {
 	}
 }, p = 220, m = 180, h = .045, g = .14, _ = .05, ee = 2e3, v = "ga_debug_fmp4", y = class {
 	constructor(e = {}) {
-		this.hasReceivedVideo = !1, this.configuredCodec = "avc1.42C020, mp4a.40.2", this.videoEl = null, this.mediaSource = null, this.sourceBuffer = null, this.bufferQueue = [], this.objectUrl = null, this.pendingTrimFuture = !1, this.preRollTimer = null, this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.isWaitingForData = !1, this.playInFlight = !1, this.chunksAppended = 0, this.waitingCount = 0, this.stalledCount = 0, this.seekingCount = 0, this.gapJumpCount = 0, this.preRollHoldCount = 0, this.lastChunkAtMs = null, this.lastInterArrivalMs = 0, this.maxInterArrivalMs = 0, this.maxQueueDepth = 0, this.debugTelemetryEnabled = !1, this.handleSourceOpen = () => {
+		this.hasReceivedVideo = !1, this.configuredCodec = "avc1.42C020, mp4a.40.2", this.videoEl = null, this.mediaSource = null, this.sourceBuffer = null, this.bufferQueue = [], this.objectUrl = null, this.pendingTrimFuture = !1, this.preRollTimer = null, this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.isWaitingForData = !1, this.playInFlight = !1, this.autoplayWarningSurfaced = !1, this.chunksAppended = 0, this.waitingCount = 0, this.stalledCount = 0, this.seekingCount = 0, this.gapJumpCount = 0, this.preRollHoldCount = 0, this.lastChunkAtMs = null, this.lastInterArrivalMs = 0, this.maxInterArrivalMs = 0, this.maxQueueDepth = 0, this.debugTelemetryEnabled = !1, this.handleSourceOpen = () => {
 			this.initSourceBuffer();
 		}, this.handleSourceError = (e) => {
-			console.error("MediaSource error:", e);
+			console.error("MediaSource error:", e), this.reportError("Avatar MediaSource encountered an error.", e);
 		}, this.handleSourceBufferUpdateEnd = () => {
 			this.onSourceBufferUpdateEnd();
 		}, this.handleSourceBufferError = (e) => {
-			console.error("SourceBuffer error:", e);
+			console.error("SourceBuffer error:", e), this.reportError("Avatar video SourceBuffer encountered an error.", e);
 		}, this.handleVideoError = () => {
-			this.videoEl?.error && console.error("HTMLVideoElement error:", this.videoEl.error);
+			this.videoEl?.error && (console.error("HTMLVideoElement error:", this.videoEl.error), this.reportError(`Avatar video playback failed (code ${this.videoEl.error.code}).`, this.videoEl.error));
 		}, this.handleVideoWaiting = () => {
 			this.waitingCount++, this.isWaitingForData = !0, this.emitTelemetry("waiting"), this.syncPlayheadAndPlayback();
 		}, this.handleVideoStalled = () => {
@@ -163,15 +163,19 @@ var f = class {
 		}, this.handleVideoSeeked = () => {
 			this.syncPlayheadAndPlayback();
 		}, this.handleVideoPlaying = () => {
-			this.isWaitingForData = !1, this.emitTelemetry("playing");
+			this.isWaitingForData = !1, this.autoplayWarningSurfaced = !1, this.emitTelemetry("playing");
 		}, this.handleVideoTimeUpdate = () => {
 			this.syncPlayheadAndPlayback();
 		}, this.handleStorage = (e) => {
 			this.callbacks.debugTelemetry || e.key !== v && e.key !== null || (this.debugTelemetryEnabled = e.key === v ? e.newValue === "1" : this.readDebugTelemetryEnabled());
 		}, this.callbacks = e, this.preRollMs = Math.max(0, e.preRollMs ?? p), this.maxPreRollWaitMs = Math.max(20, e.maxPreRollWaitMs ?? m), this.debugTelemetryEnabled = this.readDebugTelemetryEnabled();
 	}
+	get isAttached() {
+		return this.videoEl !== null;
+	}
 	attach(e) {
-		this.destroy(), this.hasReceivedVideo = !1, this.resetTelemetry(), this.debugTelemetryEnabled = this.readDebugTelemetryEnabled(), typeof window < "u" && window.addEventListener("storage", this.handleStorage), this.videoEl = e, this.videoEl.autoplay = !1, this.videoEl.addEventListener("error", this.handleVideoError), this.videoEl.addEventListener("waiting", this.handleVideoWaiting), this.videoEl.addEventListener("stalled", this.handleVideoStalled), this.videoEl.addEventListener("seeking", this.handleVideoSeeking), this.videoEl.addEventListener("seeked", this.handleVideoSeeked), this.videoEl.addEventListener("playing", this.handleVideoPlaying), this.videoEl.addEventListener("timeupdate", this.handleVideoTimeUpdate), this.mediaSource = new MediaSource(), this.mediaSource.addEventListener("sourceopen", this.handleSourceOpen), this.mediaSource.addEventListener("error", this.handleSourceError), this.objectUrl = URL.createObjectURL(this.mediaSource), this.videoEl.src = this.objectUrl;
+		let t = this.videoEl === null && this.bufferQueue.length > 0 ? this.bufferQueue.slice() : [], n = t.length > 0 && this.hasReceivedVideo;
+		this.destroy(), this.bufferQueue = t, this.hasReceivedVideo = n, this.resetTelemetry(), this.debugTelemetryEnabled = this.readDebugTelemetryEnabled(), typeof window < "u" && window.addEventListener("storage", this.handleStorage), this.videoEl = e, this.videoEl.autoplay = !1, this.videoEl.addEventListener("error", this.handleVideoError), this.videoEl.addEventListener("waiting", this.handleVideoWaiting), this.videoEl.addEventListener("stalled", this.handleVideoStalled), this.videoEl.addEventListener("seeking", this.handleVideoSeeking), this.videoEl.addEventListener("seeked", this.handleVideoSeeked), this.videoEl.addEventListener("playing", this.handleVideoPlaying), this.videoEl.addEventListener("timeupdate", this.handleVideoTimeUpdate), typeof MediaSource > "u" ? this.reportError("Avatar video playback is unavailable: MediaSource Extensions (MSE) are not supported in this browser.") : (this.mediaSource = new MediaSource(), this.mediaSource.addEventListener("sourceopen", this.handleSourceOpen), this.mediaSource.addEventListener("error", this.handleSourceError), this.objectUrl = URL.createObjectURL(this.mediaSource), this.videoEl.src = this.objectUrl);
 	}
 	setCodec(e) {
 		if (e && e !== this.configuredCodec && (this.configuredCodec = e, this.sourceBuffer && typeof this.sourceBuffer.changeType == "function")) {
@@ -227,7 +231,7 @@ var f = class {
 		this.chunksAppended = 0, this.waitingCount = 0, this.stalledCount = 0, this.seekingCount = 0, this.gapJumpCount = 0, this.preRollHoldCount = 0, this.lastChunkAtMs = null, this.lastInterArrivalMs = 0, this.maxInterArrivalMs = 0, this.maxQueueDepth = 0;
 	}
 	destroy() {
-		this.bufferQueue = [], this.pendingTrimFuture = !1, this.clearPreRollTimer(), this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.lastChunkAtMs = null, this.isWaitingForData = !1, this.playInFlight = !1, typeof window < "u" && window.removeEventListener("storage", this.handleStorage), this.sourceBuffer &&= (this.sourceBuffer.removeEventListener("updateend", this.handleSourceBufferUpdateEnd), this.sourceBuffer.removeEventListener("error", this.handleSourceBufferError), null), this.mediaSource &&= (this.mediaSource.removeEventListener("sourceopen", this.handleSourceOpen), this.mediaSource.removeEventListener("error", this.handleSourceError), null), this.videoEl &&= (this.videoEl.removeEventListener("error", this.handleVideoError), this.videoEl.removeEventListener("waiting", this.handleVideoWaiting), this.videoEl.removeEventListener("stalled", this.handleVideoStalled), this.videoEl.removeEventListener("seeking", this.handleVideoSeeking), this.videoEl.removeEventListener("seeked", this.handleVideoSeeked), this.videoEl.removeEventListener("playing", this.handleVideoPlaying), this.videoEl.removeEventListener("timeupdate", this.handleVideoTimeUpdate), this.videoEl.removeAttribute("src"), this.videoEl.load(), null), this.objectUrl &&= (URL.revokeObjectURL(this.objectUrl), null);
+		this.bufferQueue = [], this.pendingTrimFuture = !1, this.clearPreRollTimer(), this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.lastChunkAtMs = null, this.isWaitingForData = !1, this.playInFlight = !1, this.autoplayWarningSurfaced = !1, typeof window < "u" && window.removeEventListener("storage", this.handleStorage), this.sourceBuffer &&= (this.sourceBuffer.removeEventListener("updateend", this.handleSourceBufferUpdateEnd), this.sourceBuffer.removeEventListener("error", this.handleSourceBufferError), null), this.mediaSource &&= (this.mediaSource.removeEventListener("sourceopen", this.handleSourceOpen), this.mediaSource.removeEventListener("error", this.handleSourceError), null), this.videoEl &&= (this.videoEl.removeEventListener("error", this.handleVideoError), this.videoEl.removeEventListener("waiting", this.handleVideoWaiting), this.videoEl.removeEventListener("stalled", this.handleVideoStalled), this.videoEl.removeEventListener("seeking", this.handleVideoSeeking), this.videoEl.removeEventListener("seeked", this.handleVideoSeeked), this.videoEl.removeEventListener("playing", this.handleVideoPlaying), this.videoEl.removeEventListener("timeupdate", this.handleVideoTimeUpdate), this.videoEl.removeAttribute("src"), this.videoEl.load(), null), this.objectUrl &&= (URL.revokeObjectURL(this.objectUrl), null);
 	}
 	clearPreRollTimer() {
 		this.preRollTimer !== null && (clearTimeout(this.preRollTimer), this.preRollTimer = null);
@@ -241,10 +245,20 @@ var f = class {
 		if (!this.videoEl || !this.videoEl.paused || this.playInFlight) return;
 		let e = this.videoEl;
 		this.playInFlight = !0, e.play().catch((t) => {
-			this.videoEl === e && console.warn("Autoplay wait:", t);
+			if (this.videoEl === e && (console.warn("Autoplay wait:", t), !this.autoplayWarningSurfaced)) {
+				this.autoplayWarningSurfaced = !0;
+				let e = t instanceof DOMException && t.name === "NotAllowedError";
+				this.reportWarning(e ? "Browser blocked avatar video autoplay — interact with the page or unmute to start playback." : "Avatar video playback could not start automatically.");
+			}
 		}).finally(() => {
 			this.playInFlight = !1;
 		});
+	}
+	reportWarning(e) {
+		this.callbacks.onWarning?.(e);
+	}
+	reportError(e, t) {
+		this.callbacks.onError?.(t ?? Error(e), e), this.callbacks.onWarning?.(e);
 	}
 	readDebugTelemetryEnabled() {
 		if (this.callbacks.debugTelemetry) return !0;
@@ -305,10 +319,10 @@ var f = class {
 			try {
 				this.sourceBuffer = this.mediaSource.addSourceBuffer("video/mp4");
 			} catch (e) {
-				console.error("All SourceBuffer attempts failed", e);
+				console.error("All SourceBuffer attempts failed", e), this.reportError(`Failed to initialize fMP4 avatar video buffer (${this.configuredCodec}).`, e);
 			}
 		}
-		else console.error("Browser does not support fMP4 video playback");
+		else console.error("Browser does not support fMP4 video playback"), this.reportError(`Browser does not support fMP4 avatar video codec (${this.configuredCodec}).`);
 		this.sourceBuffer && (this.sourceBuffer.addEventListener("updateend", this.handleSourceBufferUpdateEnd), this.sourceBuffer.addEventListener("error", this.handleSourceBufferError), this.processBufferQueue());
 	}
 	onSourceBufferUpdateEnd() {
@@ -346,7 +360,7 @@ var f = class {
 			try {
 				this.sourceBuffer.appendBuffer(e);
 			} catch (t) {
-				t instanceof DOMException && t.name === "QuotaExceededError" ? (this.bufferQueue.unshift(e), this.evictOldBufferedMedia() || this.bufferQueue.shift()) : console.error("Error appending video buffer:", t);
+				t instanceof DOMException && t.name === "QuotaExceededError" ? (this.bufferQueue.unshift(e), this.evictOldBufferedMedia() || this.bufferQueue.shift()) : (console.error("Error appending video buffer:", t), this.reportError("Failed to append avatar video fragment.", t));
 			}
 		}
 	}
@@ -1743,9 +1757,17 @@ var W = class {
 		}), this.pcmPlayer = new G({
 			onStateChange: () => this.emitChange(),
 			onPlayingChange: () => this.emitChange()
-		}), this.fmp4Player = new y({ onFirstChunk: () => {
-			this.onFirstVideoChunkCb?.(), this.emitChange();
-		} }), this.vision = new K({
+		}), this.fmp4Player = new y({
+			onFirstChunk: () => {
+				this.onFirstVideoChunkCb?.(), this.emitChange();
+			},
+			onWarning: (e) => {
+				this.emitWarning(e);
+			},
+			onError: (e) => {
+				this.initOpts.onError?.("video", e);
+			}
+		}), this.vision = new K({
 			intervalMs: e.visionIntervalMs ?? 1e3,
 			onStateChange: () => this.emitChange(),
 			onError: (e, t) => this.initOpts.onError?.(e, t)
@@ -1834,7 +1856,7 @@ var W = class {
 			onStep: a
 		})) : this.activeTransport.kind !== "websocket" && (this.activeTransport.cleanup(), this.activeTransport = this.socketTransport);
 		let o = this.activeTransport instanceof R ? this.activeTransport : null;
-		o && (this.mic.stop({ emitAudioStreamEnd: !1 }), o.setMicMuted(e.autoStartMic === !1)), e.videoElement !== void 0 && this.attachVideoElement(e.videoElement), !o && this.mode === "audio" && this.pcmPlayer.init(24e3);
+		o && (this.mic.stop({ emitAudioStreamEnd: !1 }), o.setMicMuted(e.autoStartMic === !1)), e.videoElement === void 0 ? !o && this.mode === "avatar" && this.attachedVideoEl && this.fmp4Player.attach(this.attachedVideoEl) : this.attachVideoElement(e.videoElement), !o && this.mode === "audio" && this.pcmPlayer.init(24e3);
 		let s = {};
 		e.thinkingBudget !== void 0 && (s.thinkingBudget = e.thinkingBudget), e.thinkingLevel !== void 0 && (s.thinkingLevel = e.thinkingLevel), e.includeThoughts !== void 0 && (s.includeThoughts = e.includeThoughts), e.sessionResumption !== void 0 && (s.sessionResumption = e.sessionResumption), e.resumptionHandle !== void 0 && (s.resumptionHandle = e.resumptionHandle), e.resumptionTransparent !== void 0 && (s.resumptionTransparent = e.resumptionTransparent), e.turnCoverage !== void 0 && (s.turnCoverage = e.turnCoverage), e.mediaResolution !== void 0 && (s.mediaResolution = e.mediaResolution), e.duplex && (e.duplex.backchannel && (s.backchannel = e.duplex.backchannel), e.duplex.interruption && (s.interruption = e.duplex.interruption), e.duplex.silentSeedInput !== void 0 && (s.silentSeedInput = e.duplex.silentSeedInput), e.duplex.enableVisualHud !== void 0 && (s.enableVisualHud = e.duplex.enableVisualHud), e.duplex.greetFirst !== void 0 && (s.greetFirst = e.duplex.greetFirst), e.duplex.standbyIdleTimeoutSeconds !== void 0 && (s.standbyIdleTimeoutSeconds = e.duplex.standbyIdleTimeoutSeconds));
 		let c = e.initialPayload === null ? Object.keys(s).length > 0 ? { ...s } : void 0 : {
@@ -1867,7 +1889,7 @@ var W = class {
 			onUsage: i,
 			onStep: a,
 			onMediaConfig: (e) => {
-				if (e.mimeType === "video/mp4") this.mode = "avatar", typeof e.codecs == "string" && this.fmp4Player.setCodec(e.codecs);
+				if (e.mimeType === "video/mp4") this.mode = "avatar", this.attachedVideoEl && !this.fmp4Player.isAttached && this.fmp4Player.attach(this.attachedVideoEl), typeof e.codecs == "string" && this.fmp4Player.setCodec(e.codecs);
 				else if (typeof e.mimeType == "string" && e.mimeType.startsWith("audio/pcm")) {
 					this.mode = "audio";
 					let t = typeof e.sampleRate == "number" ? e.sampleRate : 24e3;
@@ -1917,7 +1939,7 @@ var W = class {
 				this.mic.stop({ emitAudioStreamEnd: !1 }), this.vision.stopAll(), this.abortInFlightTools();
 			},
 			onWarning: (e) => {
-				this.lastWarning = e, this.initOpts.onWarning?.(e), this.dispatchEvent(new CustomEvent("warning", { detail: e })), this.emitChange();
+				this.emitWarning(e);
 			},
 			onStateChange: () => {
 				(this.activeTransport.sessionMode === "avatar" || this.activeTransport.sessionMode === "audio") && (this.mode = this.activeTransport.sessionMode), this.emitChange();
@@ -1989,7 +2011,7 @@ var W = class {
 		} catch (e) {
 			if (t !== this.connectGeneration || r.signal.aborted) return null;
 			let n = e instanceof Error && e.message ? e.message : "Failed to acquire WebSocket authentication ticket.";
-			throw this.lastWarning = n, this.initOpts.onWarning?.(n), this.dispatchEvent(new CustomEvent("warning", { detail: n })), this.emitChange(), e;
+			throw this.emitWarning(n), e;
 		} finally {
 			i && i.removeEventListener("abort", a), this.ticketAbortController === r && (this.ticketAbortController = null);
 		}
@@ -2014,6 +2036,9 @@ var W = class {
 	abortInFlightTools() {
 		for (let e of this.inFlightPageTools.values()) e.abort();
 		this.inFlightPageTools.clear();
+	}
+	emitWarning(e) {
+		this.lastWarning = e, this.initOpts.onWarning?.(e), this.dispatchEvent(new CustomEvent("warning", { detail: e })), this.emitChange();
 	}
 	emitChange() {
 		this.initOpts.onStateChange?.(), this.dispatchEvent(new Event("change"));

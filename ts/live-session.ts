@@ -81,7 +81,10 @@ export interface LiveSessionInit {
   onStateChange?: () => void;
   onRmsLevel?: (rms: number) => void;
   onWarning?: (message: string) => void;
-  onError?: (source: 'mic' | 'camera' | 'screen', err: unknown) => void;
+  onError?: (
+    source: 'mic' | 'camera' | 'screen' | 'video',
+    err: unknown,
+  ) => void;
 }
 
 export interface LiveSessionConnectOptions {
@@ -251,6 +254,12 @@ export class LiveSession extends EventTarget {
       onFirstChunk: () => {
         this.onFirstVideoChunkCb?.();
         this.emitChange();
+      },
+      onWarning: (message) => {
+        this.emitWarning(message);
+      },
+      onError: (err) => {
+        this.initOpts.onError?.('video', err);
       },
     });
 
@@ -452,6 +461,12 @@ export class LiveSession extends EventTarget {
 
     if (options.videoElement !== undefined) {
       this.attachVideoElement(options.videoElement);
+    } else if (
+      !webrtcTransport &&
+      this.mode === 'avatar' &&
+      this.attachedVideoEl
+    ) {
+      this.fmp4Player.attach(this.attachedVideoEl);
     }
     if (!webrtcTransport && this.mode === 'audio') {
       this.pcmPlayer.init(24000);
@@ -567,6 +582,9 @@ export class LiveSession extends EventTarget {
       onMediaConfig: (msg) => {
         if (msg.mimeType === 'video/mp4') {
           this.mode = 'avatar';
+          if (this.attachedVideoEl && !this.fmp4Player.isAttached) {
+            this.fmp4Player.attach(this.attachedVideoEl);
+          }
           if (typeof msg.codecs === 'string') {
             this.fmp4Player.setCodec(msg.codecs);
           }
@@ -667,12 +685,7 @@ export class LiveSession extends EventTarget {
         this.abortInFlightTools();
       },
       onWarning: (warning) => {
-        this.lastWarning = warning;
-        this.initOpts.onWarning?.(warning);
-        this.dispatchEvent(
-          new CustomEvent<string>('warning', { detail: warning }),
-        );
-        this.emitChange();
+        this.emitWarning(warning);
       },
       onStateChange: () => {
         if (
@@ -844,12 +857,7 @@ export class LiveSession extends EventTarget {
         err instanceof Error && err.message
           ? err.message
           : 'Failed to acquire WebSocket authentication ticket.';
-      this.lastWarning = message;
-      this.initOpts.onWarning?.(message);
-      this.dispatchEvent(
-        new CustomEvent<string>('warning', { detail: message }),
-      );
-      this.emitChange();
+      this.emitWarning(message);
       throw err;
     } finally {
       if (callerSignal) {
@@ -920,6 +928,13 @@ export class LiveSession extends EventTarget {
       ac.abort();
     }
     this.inFlightPageTools.clear();
+  }
+
+  private emitWarning(message: string): void {
+    this.lastWarning = message;
+    this.initOpts.onWarning?.(message);
+    this.dispatchEvent(new CustomEvent<string>('warning', { detail: message }));
+    this.emitChange();
   }
 
   private emitChange(): void {

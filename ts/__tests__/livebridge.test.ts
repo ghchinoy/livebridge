@@ -957,6 +957,66 @@ describe('LiveSession & @ghchinoy/livebridge/lit', () => {
       });
       expect(warnings[1]).toContain('enableGoogleSearch');
 
+      // Verify avatar LiveSession preserves attached video element across
+      // disconnect/reconnect without re-passing videoElement, and surfaces
+      // Fmp4Player MSE errors via onWarning + onError('video', err):
+      const avatarVideo = document.createElement('video');
+      avatarVideo.muted = true;
+      avatarVideo.playsInline = true;
+      document.body.appendChild(avatarVideo);
+
+      const avatarWarnings: string[] = [];
+      const avatarErrors: Array<{ source: string; err: unknown }> = [];
+      const avatarSession = new LiveSession({
+        mode: 'avatar',
+        chimePreset: 'off',
+        onWarning: (msg) => avatarWarnings.push(msg),
+        onError: (source, err) => avatarErrors.push({ source, err }),
+      });
+      avatarSession.attachVideoElement(avatarVideo);
+      expect(avatarSession.fmp4Player.isAttached).toBe(true);
+
+      await avatarSession.connect({
+        url: 'ws://localhost/ws',
+        mode: 'avatar',
+        autoStartMic: false,
+      });
+      const wsAvatar1 =
+        MockWebSocket.instances[MockWebSocket.instances.length - 1];
+      wsAvatar1.open();
+      wsAvatar1.close(1000, 'Session terminated');
+      expect(avatarSession.fmp4Player.isAttached).toBe(false);
+
+      // Reconnect without passing videoElement again -> re-attaches automatically!
+      await avatarSession.connect({
+        url: 'ws://localhost/ws',
+        mode: 'avatar',
+        autoStartMic: false,
+      });
+      expect(avatarSession.fmp4Player.isAttached).toBe(true);
+      avatarSession.disconnect();
+
+      // Reconnect with MSE unavailable -> surfaces via onWarning and onError('video').
+      const RealMS = globalThis.MediaSource;
+      (globalThis as unknown as { MediaSource: undefined }).MediaSource =
+        undefined;
+      try {
+        await avatarSession.connect({
+          url: 'ws://localhost/ws',
+          mode: 'avatar',
+          autoStartMic: false,
+        });
+        expect(avatarWarnings.some((m) => m.includes('MediaSource'))).toBe(
+          true,
+        );
+        expect(avatarSession.lastWarning).toContain('MediaSource');
+        expect(avatarErrors.some((e) => e.source === 'video')).toBe(true);
+      } finally {
+        globalThis.MediaSource = RealMS;
+        avatarSession.disconnect();
+        avatarVideo.remove();
+      }
+
       el.remove();
     } finally {
       globalThis.WebSocket = RealWS;

@@ -201,6 +201,12 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 			ws.WriteCloseAndDrain(code, reason)
 			return
 		}
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				_ = upstream.Close()
+			}
+		}()
 
 		toolRunner := buildFixedToolRunner(cfg, hooks, r, spec)
 		bCfg := populateBridgeConfig(cfg.Bridge, spec, !cfg.DisableSessionInfo, toolRunner, logger)
@@ -221,6 +227,7 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 		}
 
 		bridge := NewBridge(ctx, ws, upstream, bCfg)
+		handedOff = true
 		defer bridge.Shutdown(0, "")
 		if hooks.OnBridge != nil {
 			hooks.OnBridge(bridge)
@@ -413,6 +420,12 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 			ws.WriteCloseAndDrain(code, reason)
 			return
 		}
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				_ = upstream.Close()
+			}
+		}()
 
 		toolRunner := buildDynamicToolRunner(cfg, hooks, r, spec)
 		bCfg := populateBridgeConfig(cfg.Bridge, spec, !cfg.DisableSessionInfo, toolRunner, logger)
@@ -437,6 +450,7 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		}
 
 		bridge := NewBridge(ctx, ws, upstream, bCfg)
+		handedOff = true
 		defer bridge.Shutdown(0, "")
 		if hooks.OnBridge != nil {
 			hooks.OnBridge(bridge)
