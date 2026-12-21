@@ -1222,6 +1222,43 @@ func TestWebRTCTelemetrySessionEndWithoutRevocation(t *testing.T) {
 	}
 }
 
+func TestWebRTCTelemetryToolCanceledNotTimedOut(t *testing.T) {
+	f := newFakeUpstream(t)
+	var logBuf bytes.Buffer
+	var toolCalls []ToolCallEvent
+
+	cfg := baseConfig(f)
+	cfg.Registry = testRegistry()
+	cfg.ToolTimeout = 5 * time.Second
+	cfg.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+	cfg.OnToolCall = func(ev ToolCallEvent) { toolCalls = append(toolCalls, ev) }
+	h := NewWebRTCHandler(cfg)
+
+	sess := createProxySession(t, h)
+	reqCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+
+	body := strings.NewReader(`{"callId":"call-cancel","name":"slow"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/live/duplex/tools", body).WithContext(reqCtx)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(SessionHeader, sess.SessionToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if len(toolCalls) != 1 {
+		t.Fatalf("OnToolCall calls = %d, want 1", len(toolCalls))
+	}
+	if ev := toolCalls[0]; !ev.IsError || ev.TimedOut || ev.Tool != "slow" {
+		t.Errorf("canceled ToolCallEvent = %+v, want isError=true timedOut=false", ev)
+	}
+	if !strings.Contains(logBuf.String(), "timed_out=false") {
+		t.Errorf("logs missing timed_out=false:\n%s", logBuf.String())
+	}
+}
+
 type syncWriter struct {
 	mu *sync.Mutex
 	w  io.Writer

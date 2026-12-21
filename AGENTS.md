@@ -40,14 +40,14 @@ bd close <id>
 npm ci             # Required once on a fresh checkout before bundle/lint/test
 make bundle        # Build dist/ (NPM ESM + .d.ts) and browser/dist/livebridge.esm.js
 make check-bundle  # Verify committed browser/dist/livebridge.esm.js is up to date & Lit-free
-make lint          # check-version, check-bundle, gofmt -s, go vet, golangci-lint, addlicense, tsc, prettier
+make lint          # check-version, check-bundle, check-license, check-skill, gofmt -s, go vet, golangci-lint, tsc, prettier
 make test          # Go race tests + Vitest headless Chromium + all standalone examples
 make test-live     # Optional real Gemini Live API smoke test (uses quota)
 ```
 
 - **Prerequisites:** `make test` runs Vitest in headless Chromium (`npx playwright install chromium` once, or set `CHROMIUM_PATH`). `make license-check` enumerates tracked files via `git ls-files`, so `git add` newly created files before running `make lint`.
 - **Lockstep Release Checklist:**
-  1. Bump the lockstep version in `version.go`, `package.json`, and `ts/index.ts`, and move `[Unreleased]` entries in `CHANGELOG.md`.
+  1. Bump the lockstep version in `version.go`, `package.json`, `package-lock.json`, `ts/index.ts`, and `.agents/skills/livebridge/references/api-cheatsheet.md` (verified by `make check-version` and `make check-skill`), and move `[Unreleased]` entries in `CHANGELOG.md`.
   2. Run `make bundle && make lint && make test` (and `make vulncheck`).
   3. Validate `../livebridge-examples` (`make use-tarball && make verify`), publish/tag `vX.Y.Z`, then bump `examples/*/go.mod` requires and re-verify `../livebridge-examples` (`make use-npm && make verify`).
 - **Session Completion:** Before ending a session, ensure quality gates pass, update `bd` issue state, commit all changes, run `git pull --rebase && git push`, and confirm `git status` is up to date with `origin`.

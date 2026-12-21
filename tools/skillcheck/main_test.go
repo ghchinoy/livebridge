@@ -47,6 +47,13 @@ func TestVerifyTarballJSON_MissingSkillFiles(t *testing.T) {
 	}
 }
 
+func TestVerifyTarballJSON_Npm12ObjectFormat(t *testing.T) {
+	raw := `{"@ghchinoy/livebridge":{"files":[{"path":".agents/skills/livebridge/SKILL.md"},{"path":".agents/skills/livebridge/references/api-cheatsheet.md"}]}}`
+	if err := verifyTarballJSON([]byte(raw)); err != nil {
+		t.Fatalf("expected npm 12 object format to pass, got: %v", err)
+	}
+}
+
 func TestVerifyCheatsheetVersion_Mismatch(t *testing.T) {
 	content := "# Cheatsheet\n\nEvery symbol is exported (`v0.3.1`).\n"
 	err := verifyCheatsheetVersion("0.9.0", content)

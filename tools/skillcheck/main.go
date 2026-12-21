@@ -107,8 +107,15 @@ type npmPackEntry struct {
 }
 
 func checkTarball(repoRoot string) error {
+	cacheDir, err := os.MkdirTemp("", "livebridge-npm-cache-*")
+	if err != nil {
+		return fmt.Errorf("create temp npm cache dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(cacheDir) }()
+
 	cmd := exec.Command("npm", "pack", "--dry-run", "--json")
 	cmd.Dir = repoRoot
+	cmd.Env = append(os.Environ(), "npm_config_cache="+cacheDir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -118,10 +125,48 @@ func checkTarball(repoRoot string) error {
 	return verifyTarballJSON(out)
 }
 
+func parseTarballEntries(raw []byte) ([]npmPackEntry, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("npm pack --dry-run --json returned empty output")
+	}
+	// npm <= 11 emits a JSON array of package entries: [{"files":[...]}].
+	if trimmed[0] == '[' {
+		var entries []npmPackEntry
+		if err := json.Unmarshal(trimmed, &entries); err != nil {
+			return nil, fmt.Errorf("parse npm pack JSON output: %w", err)
+		}
+		return entries, nil
+	}
+	// npm 12+ emits a JSON object keyed by package name: {"@scope/pkg":{"files":[...]}}.
+	var byName map[string]npmPackEntry
+	if err := json.Unmarshal(trimmed, &byName); err != nil {
+		return nil, fmt.Errorf("parse npm pack JSON output: %w", err)
+	}
+	names := make([]string, 0, len(byName))
+	for k := range byName {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	entries := make([]npmPackEntry, 0, len(names))
+	for _, name := range names {
+		if len(byName[name].Files) > 0 {
+			entries = append(entries, byName[name])
+		}
+	}
+	if len(entries) == 0 {
+		var single npmPackEntry
+		if err := json.Unmarshal(trimmed, &single); err == nil && len(single.Files) > 0 {
+			entries = append(entries, single)
+		}
+	}
+	return entries, nil
+}
+
 func verifyTarballJSON(raw []byte) error {
-	var entries []npmPackEntry
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		return fmt.Errorf("parse npm pack JSON output: %w", err)
+	entries, err := parseTarballEntries(raw)
+	if err != nil {
+		return err
 	}
 	if len(entries) == 0 {
 		return fmt.Errorf("npm pack --dry-run --json returned no package entries")
@@ -382,7 +427,7 @@ func buildPNG(context.Context, map[string]any) ([]byte, error) { return nil, nil
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("Go snippets in %s failed to compile:\n%s", skillMDRel, strings.TrimSpace(string(out)))
+		return fmt.Errorf("compile Go snippets in %s:\n%s", skillMDRel, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

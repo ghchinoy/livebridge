@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Stateless WebRTC Telemetry Hooks (`interactions/handler.go`, PR #31):**
+  - Added `CreatedAt` (`cat`, Unix ms) to encrypted `sessionClaims` so `DELETE <base>` computes elapsed `DurationMs` statelessly across Cloud Run replicas sharing `SessionSecret` (backward-compatible with existing tokens).
+  - Exported privacy-safe `SessionStartEvent`, `ToolCallEvent` (`ExecMs`, `IsError`, `TimedOut`), and `SessionEndEvent` (`DurationMs`, `Revoked`) plus optional `OnSessionStart`, `OnToolCall`, and `OnSessionEnd` callbacks on `WebRTCHandlerConfig`, paired with structured `slog` output and zero-PII guarantees.
+- **Bundled Agent Skill in npm & `make check-skill` CI Gate (`package.json`, `tools/skillcheck/`, PR #32):**
+  - Included `.agents/skills/livebridge` in the `@ghchinoy/livebridge` npm package `files` allowlist and added a hermetic `make check-skill` gate (wired into `make lint` and CI) validating npm tarball packaging, `api-cheatsheet.md` version lockstep, portable links, and Go snippet compilation in `SKILL.md`.
+
+### Fixed
+
+- **Accessible Live-Region Examples & Skill Recipes (`examples/05-duplex-webrtc/`, `examples/06-managed-agent/`, `.agents/skills/livebridge/SKILL.md`, PRs #31 & #32):**
+  - Replaced `replaceChildren()` on `aria-live="polite"` panes with keyed `RollingCaptionRow` updates (`05-duplex-webrtc`) and `syncTranscriptLog` (`06-managed-agent`), replaced the `renderTranscript` doc stub in `docs/developers-guide.md`, and updated `SKILL.md`'s Cloud Run recipe to fail-closed `auth.NewTicketStoreFromEnv()` with canonical GitHub links.
+  - Distinguished client request cancellations (`context.Canceled`) from server `ToolTimeout` expirations (`context.DeadlineExceeded`) in `interactions` `POST <base>/tools` so client disconnects are not reported as `TimedOut: true`.
+
 ## [0.9.0] - 2026-12-20
 
 ### Added

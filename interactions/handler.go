@@ -656,8 +656,12 @@ func (h *webrtcHandler) tools(w http.ResponseWriter, r *http.Request) {
 			res = o.res
 		}
 	case <-ctx.Done():
-		timedOut = true
-		res = map[string]any{"error": "tool timed out"}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			timedOut = true
+			res = map[string]any{"error": "tool timed out"}
+		} else {
+			res = map[string]any{"error": "tool cancelled"}
+		}
 	}
 	execMs := max(int64(0), h.now().Sub(start).Milliseconds())
 	_, isErr := res["error"]
