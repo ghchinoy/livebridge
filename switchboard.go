@@ -126,6 +126,12 @@ type BridgeConfig struct {
 
 	// EmitSessionInfo emits {"type": "session_info", ...} when Run starts.
 	EmitSessionInfo bool
+	// RejectedOverrides lists disallowed SessionSpec JSON field names dropped
+	// by ClientOverridePolicy during dynamic setup. When non-empty, they are
+	// attached to session_info as "rejectedOverrides" (or emitted as
+	// {"type": "overrides_rejected", "fields": [...]} when EmitSessionInfo is
+	// false) so browsers surface actionable warnings instead of silent drops.
+	RejectedOverrides []string
 	// EmitTurnComplete forwards {"type": "turn_complete"} on TurnComplete.
 	EmitTurnComplete bool
 	// StringifyTranscriptFinished emits "finished": "true"/"false" strings
@@ -433,11 +439,20 @@ func (b *Bridge) Forward(what string, send func() error) {
 func (b *Bridge) Run() {
 	b.logger.Info("Live session established")
 	if b.cfg.EmitSessionInfo {
-		b.WriteJSON(map[string]string{
+		info := map[string]any{
 			"type":     "session_info",
 			"mode":     string(b.cfg.Mode),
 			"model":    b.cfg.Model,
 			"location": b.cfg.Location,
+		}
+		if len(b.cfg.RejectedOverrides) > 0 {
+			info["rejectedOverrides"] = b.cfg.RejectedOverrides
+		}
+		b.WriteJSON(info)
+	} else if len(b.cfg.RejectedOverrides) > 0 {
+		b.WriteJSON(map[string]any{
+			"type":   "overrides_rejected",
+			"fields": b.cfg.RejectedOverrides,
 		})
 	}
 
@@ -945,6 +960,10 @@ func (b *Bridge) handleClientMessage(msg ClientMessage) {
 		)
 	case "context_update":
 		b.handleContextUpdate(msg)
+	case "":
+		// Ignore empty setup frames (for example "{}") sent by browser clients
+		// whose default initialPayload targets NewDynamicHandler compatibility.
+		return
 	default:
 		if b.cfg.OnCustomClientMessage != nil {
 			b.cfg.OnCustomClientMessage(b, msg)

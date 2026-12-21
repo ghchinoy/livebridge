@@ -2380,3 +2380,429 @@ func TestGeminiLiveModelEnvFallback(t *testing.T) {
 		}
 	})
 }
+
+type countingBackendConnector struct {
+	backend     genai.Backend
+	session     Session
+	connectErr  error
+	mu          sync.Mutex
+	connectHits int
+}
+
+func (c *countingBackendConnector) Backend() genai.Backend {
+	return c.backend
+}
+
+func (c *countingBackendConnector) Connect(_ context.Context, _, _ string, _ *genai.LiveConnectConfig) (Session, error) {
+	c.mu.Lock()
+	c.connectHits++
+	c.mu.Unlock()
+	if c.connectErr != nil {
+		return nil, c.connectErr
+	}
+	return c.session, nil
+}
+
+func TestBuildConnectConfig_AvatarOnGeminiAPIAndInvalidVAD(t *testing.T) {
+	t.Run("rejects_avatar_mode_on_gemini_api_backend_pre_dial", func(t *testing.T) {
+		_, err := BuildConnectConfig(SessionSpec{
+			Mode:       ModeAvatar,
+			AvatarData: "Kira",
+			Backend:    genai.BackendGeminiAPI,
+		})
+		if err == nil {
+			t.Fatal("BuildConnectConfig(ModeAvatar, BackendGeminiAPI) = nil error, want error")
+		}
+		if !strings.Contains(err.Error(), "Vertex AI") || !strings.Contains(err.Error(), "audio mode") {
+			t.Errorf("error = %q, want actionable Vertex AI / audio mode guidance", err.Error())
+		}
+	})
+
+	t.Run("allows_avatar_mode_on_vertex_ai_backend", func(t *testing.T) {
+		cfg, err := BuildConnectConfig(SessionSpec{
+			Mode:       ModeAvatar,
+			AvatarData: "Kira",
+			Backend:    genai.BackendVertexAI,
+		})
+		if err != nil {
+			t.Fatalf("BuildConnectConfig(ModeAvatar, BackendVertexAI) unexpected error: %v", err)
+		}
+		if cfg.AvatarConfig == nil || cfg.AvatarConfig.AvatarName != "Kira" {
+			t.Errorf("AvatarConfig = %+v, want AvatarName=Kira", cfg.AvatarConfig)
+		}
+	})
+
+	t.Run("handlers_reject_avatar_on_gemini_api_with_1007_pre_dial", func(t *testing.T) {
+		for _, mode := range []string{"fixed", "dynamic"} {
+			t.Run(mode, func(t *testing.T) {
+				connSpy := &countingBackendConnector{
+					backend: genai.BackendGeminiAPI,
+					session: newFakeLiveSession(),
+				}
+				var h http.Handler
+				if mode == "fixed" {
+					h = NewFixedHandler(FixedHandlerConfig{
+						Connector: connSpy,
+						Spec:      SessionSpec{Mode: ModeAvatar, AvatarData: "Kira"},
+					})
+				} else {
+					h = NewDynamicHandler(DynamicHandlerConfig{
+						Connector: connSpy,
+						Defaults:  SessionSpec{Mode: ModeAvatar, AvatarData: "Kira"},
+					})
+				}
+				srv := httptest.NewServer(h)
+				defer srv.Close()
+
+				ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+				if err != nil {
+					t.Fatalf("websocket.Dial() failed: %v", err)
+				}
+				defer func() { _ = ws.Close() }()
+				if mode == "dynamic" {
+					_ = ws.WriteJSON(map[string]any{})
+				}
+
+				_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+				_, _, closeErr := ws.ReadMessage()
+				var ce *websocket.CloseError
+				if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseInvalidFramePayloadData || !strings.Contains(ce.Text, "Vertex AI") {
+					t.Errorf("closeErr = %v, want 1007 mentioning Vertex AI", closeErr)
+				}
+				connSpy.mu.Lock()
+				hits := connSpy.connectHits
+				connSpy.mu.Unlock()
+				if hits != 0 {
+					t.Errorf("Connector.Connect hits = %d, want 0", hits)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid_vad_sensitivity_omits_empty_structs", func(t *testing.T) {
+		cfg, err := BuildConnectConfig(SessionSpec{
+			Mode:                     ModeAudio,
+			StartOfSpeechSensitivity: "BOGUS_HIGH",
+			EndOfSpeechSensitivity:   "   ",
+		})
+		if err != nil {
+			t.Fatalf("BuildConnectConfig() unexpected error: %v", err)
+		}
+		if cfg.RealtimeInputConfig != nil {
+			t.Errorf("RealtimeInputConfig = %+v, want nil when all VAD fields are invalid", cfg.RealtimeInputConfig)
+		}
+
+		// Invalid sensitivity alongside a valid ActivityHandling must omit
+		// AutomaticActivityDetection instead of emitting an empty struct.
+		cfgWithHandling, err := BuildConnectConfig(SessionSpec{
+			Mode:                     ModeAudio,
+			StartOfSpeechSensitivity: "NOT_A_SENSITIVITY",
+			ActivityHandling:         " no_interruption ",
+		})
+		if err != nil {
+			t.Fatalf("BuildConnectConfig(valid ActivityHandling) unexpected error: %v", err)
+		}
+		if cfgWithHandling.RealtimeInputConfig == nil {
+			t.Fatal("RealtimeInputConfig = nil, want non-nil ActivityHandling")
+		}
+		if cfgWithHandling.RealtimeInputConfig.AutomaticActivityDetection != nil {
+			t.Errorf("AutomaticActivityDetection = %+v, want nil", cfgWithHandling.RealtimeInputConfig.AutomaticActivityDetection)
+		}
+		if cfgWithHandling.RealtimeInputConfig.ActivityHandling != genai.ActivityHandlingNoInterruption {
+			t.Errorf("ActivityHandling = %q, want %q", cfgWithHandling.RealtimeInputConfig.ActivityHandling, genai.ActivityHandlingNoInterruption)
+		}
+	})
+
+	t.Run("valid_vad_sensitivity_normalizes_whitespace_and_case", func(t *testing.T) {
+		cfg, err := BuildConnectConfig(SessionSpec{
+			Mode:                     ModeAudio,
+			StartOfSpeechSensitivity: " start_sensitivity_high ",
+			EndOfSpeechSensitivity:   "end_sensitivity_low",
+		})
+		if err != nil {
+			t.Fatalf("BuildConnectConfig() unexpected error: %v", err)
+		}
+		if cfg.RealtimeInputConfig == nil || cfg.RealtimeInputConfig.AutomaticActivityDetection == nil {
+			t.Fatalf("RealtimeInputConfig.AutomaticActivityDetection = nil, want populated VAD")
+		}
+		det := cfg.RealtimeInputConfig.AutomaticActivityDetection
+		if det.StartOfSpeechSensitivity != genai.StartSensitivityHigh || det.EndOfSpeechSensitivity != genai.EndSensitivityLow {
+			t.Errorf("AutomaticActivityDetection = %+v, want HIGH/LOW", det)
+		}
+	})
+}
+
+func TestNewDynamicHandler_DisallowedOverrideFeedback(t *testing.T) {
+	t.Run("surfaces_rejectedOverrides_on_session_info", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults: SessionSpec{
+				Mode:              ModeAudio,
+				SystemInstruction: "Locked persona.",
+			},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.WriteJSON(map[string]any{
+			"voiceName":         "Puck",
+			"systemInstruction": "Untrusted override",
+		})
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil {
+			t.Fatalf("ReadJSON(session_info) failed: %v", err)
+		}
+		if info["type"] != "session_info" {
+			t.Fatalf("first frame type = %v, want session_info", info["type"])
+		}
+		rawRejected, ok := info["rejectedOverrides"].([]any)
+		if !ok || len(rawRejected) != 2 {
+			t.Fatalf("session_info.rejectedOverrides = %#v, want 2 entries", info["rejectedOverrides"])
+		}
+		var fields []string
+		for _, item := range rawRejected {
+			if s, ok := item.(string); ok {
+				fields = append(fields, s)
+			}
+		}
+		if !slices.Contains(fields, "voiceName") || !slices.Contains(fields, "systemInstruction") {
+			t.Errorf("rejectedOverrides = %v, want voiceName and systemInstruction", fields)
+		}
+		close(fake.recvCh)
+	})
+
+	t.Run("emits_overrides_rejected_when_session_info_disabled", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector:          fc,
+			Defaults:           SessionSpec{Mode: ModeAudio},
+			DisableSessionInfo: true,
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.WriteJSON(map[string]any{"voiceName": "Puck"})
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var frame struct {
+			Type   string   `json:"type"`
+			Fields []string `json:"fields"`
+		}
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("ReadJSON(overrides_rejected) failed: %v", err)
+		}
+		if frame.Type != "overrides_rejected" || !slices.Equal(frame.Fields, []string{"voiceName"}) {
+			t.Errorf("frame = %+v, want type=overrides_rejected fields=[voiceName]", frame)
+		}
+		close(fake.recvCh)
+	})
+
+	t.Run("strict_reject_includes_field_names_in_1007_reason", func(t *testing.T) {
+		fc := &fakeConnector{session: newFakeLiveSession()}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults:  SessionSpec{Mode: ModeAudio},
+			ClientOverridePolicy: ClientOverridePolicy{
+				RejectDisallowed: true,
+			},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.WriteJSON(map[string]any{
+			"voiceName":         "Puck",
+			"systemInstruction": "CANARY_SECRET_PROMPT",
+		})
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, closeErr := conn.ReadMessage()
+		var ce *websocket.CloseError
+		if !errors.As(closeErr, &ce) || ce.Code != websocket.CloseInvalidFramePayloadData {
+			t.Fatalf("closeErr = %v, want 1007", closeErr)
+		}
+		if !strings.Contains(ce.Text, "voiceName") || !strings.Contains(ce.Text, "systemInstruction") {
+			t.Errorf("close reason = %q, want disallowed field names", ce.Text)
+		}
+		if strings.Contains(ce.Text, "CANARY_SECRET_PROMPT") {
+			t.Errorf("close reason must never include client prompt text: %q", ce.Text)
+		}
+	})
+}
+
+type fakeTimeoutError struct{}
+
+func (fakeTimeoutError) Error() string   { return "i/o timeout" }
+func (fakeTimeoutError) Timeout() bool   { return true }
+func (fakeTimeoutError) Temporary() bool { return true }
+
+func TestClassifyConnectError(t *testing.T) {
+	tests := []struct {
+		name         string
+		err          error
+		wantCode     int
+		wantContains string
+		wantAbsent   string
+	}{
+		{
+			name:         "wrapped_websocket_close_1007",
+			err:          fmt.Errorf("dial: %w", &websocket.CloseError{Code: websocket.CloseInvalidFramePayloadData, Text: "invalid voice"}),
+			wantCode:     websocket.CloseInvalidFramePayloadData,
+			wantContains: "invalid voice",
+		},
+		{
+			name:         "wrapped_websocket_close_1008",
+			err:          fmt.Errorf("dial: %w", &websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: "model restricted"}),
+			wantCode:     websocket.ClosePolicyViolation,
+			wantContains: "model restricted",
+		},
+		{
+			name:         "string_close_1008",
+			err:          errors.New("connecting to Live model: websocket: close 1008 (policy violation): API key expired"),
+			wantCode:     websocket.ClosePolicyViolation,
+			wantContains: "API key expired",
+		},
+		{
+			name:         "genai_api_error_400",
+			err:          fmt.Errorf("live connect: %w", genai.APIError{Code: http.StatusBadRequest, Message: "unsupported modality"}),
+			wantCode:     websocket.CloseInvalidFramePayloadData,
+			wantContains: "unsupported modality",
+		},
+		{
+			name:         "genai_api_error_401",
+			err:          genai.APIError{Code: http.StatusUnauthorized, Message: "bad key"},
+			wantCode:     websocket.ClosePolicyViolation,
+			wantContains: "authentication",
+		},
+		{
+			name:         "genai_api_error_403",
+			err:          genai.APIError{Code: http.StatusForbidden, Message: "forbidden"},
+			wantCode:     websocket.ClosePolicyViolation,
+			wantContains: "permission",
+		},
+		{
+			name:         "genai_api_error_404",
+			err:          genai.APIError{Code: http.StatusNotFound, Message: "models/foo is not found"},
+			wantCode:     websocket.CloseInvalidFramePayloadData,
+			wantContains: "not found",
+		},
+		{
+			name:         "genai_api_error_429",
+			err:          genai.APIError{Code: http.StatusTooManyRequests, Message: "quota"},
+			wantCode:     websocket.CloseTryAgainLater,
+			wantContains: "quota",
+		},
+		{
+			name:         "genai_api_error_503",
+			err:          genai.APIError{Code: http.StatusServiceUnavailable, Message: "unavailable"},
+			wantCode:     websocket.CloseTryAgainLater,
+			wantContains: "temporarily unavailable",
+		},
+		{
+			name:         "context_deadline_exceeded",
+			err:          fmt.Errorf("connecting: %w", context.DeadlineExceeded),
+			wantCode:     websocket.CloseTryAgainLater,
+			wantContains: "timed out",
+		},
+		{
+			name:         "net_timeout",
+			err:          fmt.Errorf("dial tcp: %w", fakeTimeoutError{}),
+			wantCode:     websocket.CloseTryAgainLater,
+			wantContains: "timed out",
+		},
+		{
+			name:         "missing_default_credentials",
+			err:          errors.New("google: could not find default credentials"),
+			wantCode:     websocket.ClosePolicyViolation,
+			wantContains: "authentication",
+		},
+		{
+			name:         "redacts_api_key_query_param",
+			err:          errors.New("websocket: close 1008 (policy violation): rejected https://generativelanguage.googleapis.com/ws?key=AIzaSuperSecretKey"),
+			wantCode:     websocket.ClosePolicyViolation,
+			wantContains: "rejected",
+			wantAbsent:   "AIzaSuperSecretKey",
+		},
+		{
+			name:         "unknown_error_falls_back_to_1011",
+			err:          errors.New("unexpected transport EOF"),
+			wantCode:     websocket.CloseInternalServerErr,
+			wantContains: "Failed to connect",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			code, reason := classifyConnectError(tc.err)
+			if code != tc.wantCode {
+				t.Errorf("classifyConnectError(%v) code = %d, want %d (reason=%q)", tc.err, code, tc.wantCode, reason)
+			}
+			if tc.wantContains != "" && !strings.Contains(strings.ToLower(reason), strings.ToLower(tc.wantContains)) {
+				t.Errorf("classifyConnectError(%v) reason = %q, want substring %q", tc.err, reason, tc.wantContains)
+			}
+			if tc.wantAbsent != "" && strings.Contains(reason, tc.wantAbsent) {
+				t.Errorf("classifyConnectError(%v) reason leaked secret %q: %q", tc.err, tc.wantAbsent, reason)
+			}
+		})
+	}
+}
+
+func TestNewFixedHandler_IgnoresEmptySetupFrame(t *testing.T) {
+	fake := newFakeLiveSession()
+	fc := &fakeConnector{session: fake}
+	customCalled := false
+	srv := httptest.NewServer(NewFixedHandler(FixedHandlerConfig{
+		Connector: fc,
+		Spec:      SessionSpec{Mode: ModeAudio, Model: DefaultModel, Location: DefaultLocation},
+		Bridge: BridgeConfig{
+			OnCustomClientMessage: func(_ *Bridge, _ ClientMessage) bool {
+				customCalled = true
+				return true
+			},
+		},
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial() failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Simulate LiveSession.connect() default "{}" setup frame against NewFixedHandler.
+	if err := conn.WriteMessage(websocket.TextMessage, []byte("{}")); err != nil {
+		t.Fatalf("WriteMessage({}) failed: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := conn.ReadJSON(&info); err != nil || info["type"] != "session_info" {
+		t.Fatalf("session_info = %+v (err=%v), want session_info", info, err)
+	}
+	if err := conn.WriteJSON(ClientMessage{Type: "ping"}); err != nil {
+		t.Fatalf("WriteJSON(ping) failed: %v", err)
+	}
+	var pong map[string]string
+	if err := conn.ReadJSON(&pong); err != nil || pong["type"] != "pong" {
+		t.Fatalf("pong = %+v (err=%v), want pong", pong, err)
+	}
+	if customCalled {
+		t.Errorf("OnCustomClientMessage was invoked for empty {} setup frame")
+	}
+	close(fake.recvCh)
+}

@@ -202,7 +202,10 @@ export class LiveSocketClient {
       if (this.ws !== ws) return;
       this.status = 'Connected';
       this.options?.onStateChange?.();
-      if (options.initialPayload !== undefined) {
+      if (
+        options.initialPayload !== undefined &&
+        options.initialPayload !== null
+      ) {
         ws.send(JSON.stringify(options.initialPayload));
       }
     };
@@ -418,7 +421,26 @@ export class LiveSocketClient {
       if (typeof msg.location === 'string' && msg.location) {
         this.sessionLocation = msg.location;
       }
+      if (Array.isArray(msg.rejectedOverrides)) {
+        const fields = msg.rejectedOverrides.filter(
+          (f): f is string => typeof f === 'string' && f.length > 0,
+        );
+        if (fields.length > 0) {
+          this.options?.onWarning?.(
+            `Ignored disallowed session overrides: ${fields.join(', ')}`,
+          );
+        }
+      }
       this.options?.onStateChange?.();
+    } else if (type === 'overrides_rejected' && Array.isArray(msg.fields)) {
+      const fields = msg.fields.filter(
+        (f): f is string => typeof f === 'string' && f.length > 0,
+      );
+      if (fields.length > 0) {
+        this.options?.onWarning?.(
+          `Ignored disallowed session overrides: ${fields.join(', ')}`,
+        );
+      }
     } else if (type === 'media_config' || type === 'audio_config') {
       this.options?.onMediaConfig?.(msg);
     } else if (type === 'audio' && typeof msg.data === 'string') {

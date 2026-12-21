@@ -329,7 +329,8 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 				"reject", cfg.ClientOverridePolicy.RejectDisallowed,
 			)
 			if cfg.ClientOverridePolicy.RejectDisallowed {
-				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, "Disallowed session override")
+				reason := sanitizeCloseReason("Disallowed session override: "+strings.Join(rejectedOverrides, ", "), "Disallowed session override")
+				ws.WriteCloseAndDrain(websocket.CloseInvalidFramePayloadData, reason)
 				return
 			}
 		}
@@ -415,6 +416,9 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 
 		toolRunner := buildDynamicToolRunner(cfg, hooks, r, spec)
 		bCfg := populateBridgeConfig(cfg.Bridge, spec, !cfg.DisableSessionInfo, toolRunner, logger)
+		if len(rejectedOverrides) > 0 {
+			bCfg.RejectedOverrides = rejectedOverrides
+		}
 		bCfg.AllowClientSystemInstructionUpdate = cfg.ClientOverridePolicy.AllowSystemInstruction
 		bCfg.AllowClientToolUpdate = cfg.AllowPageTools && (spec.EnableToolCalling == nil || *spec.EnableToolCalling)
 		bCfg.PageToolPolicy = cfg.PageToolPolicy
@@ -452,16 +456,129 @@ func classifyConnectError(err error) (int, string) {
 	if err == nil {
 		return websocket.CloseInternalServerErr, "Failed to connect"
 	}
-	msg := err.Error()
-	const marker1007 = "close 1007"
-	if idx := strings.Index(msg, marker1007); idx != -1 {
-		tail := msg[idx+len(marker1007):]
-		if _, after, ok := strings.Cut(tail, ":"); ok {
-			return websocket.CloseInvalidFramePayloadData, sanitizeCloseReason(after, "Invalid session config")
-		}
-		return websocket.CloseInvalidFramePayloadData, "Invalid session config"
+
+	var closeErr *websocket.CloseError
+	if errors.As(err, &closeErr) {
+		return classifyUpstreamCloseCode(closeErr.Code, closeErr.Text)
 	}
+
+	var apiErr genai.APIError
+	if errors.As(err, &apiErr) {
+		return classifyAPIError(apiErr.Code, apiErr.Message)
+	}
+	var apiErrPtr *genai.APIError
+	if errors.As(err, &apiErrPtr) && apiErrPtr != nil {
+		return classifyAPIError(apiErrPtr.Code, apiErrPtr.Message)
+	}
+
+	msg := err.Error()
+	for _, candidate := range []struct {
+		marker   string
+		code     int
+		fallback string
+	}{
+		{"close 1007", websocket.CloseInvalidFramePayloadData, "Invalid session config"},
+		{"close 1008", websocket.ClosePolicyViolation, "Session rejected by upstream policy"},
+		{"close 1003", websocket.CloseUnsupportedData, "Unsupported upstream data"},
+		{"close 1009", websocket.CloseMessageTooBig, "Setup payload too large"},
+		{"close 1013", websocket.CloseTryAgainLater, "Upstream Gemini Live temporarily unavailable"},
+		{"close 1011", websocket.CloseInternalServerErr, "Upstream Gemini Live error"},
+	} {
+		if idx := strings.Index(msg, candidate.marker); idx != -1 {
+			tail := msg[idx+len(candidate.marker):]
+			if _, after, ok := strings.Cut(tail, ":"); ok {
+				return candidate.code, sanitizeConnectReason(after, candidate.fallback)
+			}
+			return candidate.code, candidate.fallback
+		}
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) {
+		return websocket.CloseTryAgainLater, "Upstream Gemini Live dial timed out"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return websocket.CloseTryAgainLater, "Upstream Gemini Live dial timed out"
+	}
+
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "could not find default credentials") ||
+		strings.Contains(lower, "api key not valid") ||
+		strings.Contains(lower, "invalid api key") ||
+		strings.Contains(lower, "unauthenticated") ||
+		strings.Contains(lower, "401 unauthorized") ||
+		strings.Contains(lower, "status 401"):
+		return websocket.ClosePolicyViolation, "Upstream authentication failed"
+	case strings.Contains(lower, "permission denied") ||
+		strings.Contains(lower, "403 forbidden") ||
+		strings.Contains(lower, "status 403"):
+		return websocket.ClosePolicyViolation, "Upstream permission denied"
+	case strings.Contains(lower, "404 not found") ||
+		strings.Contains(lower, "status 404") ||
+		strings.Contains(lower, "model not found"):
+		return websocket.CloseInvalidFramePayloadData, "Requested Gemini Live model or location not found"
+	case strings.Contains(lower, "429") ||
+		strings.Contains(lower, "resource exhausted") ||
+		strings.Contains(lower, "quota exceeded") ||
+		strings.Contains(lower, "too many requests"):
+		return websocket.CloseTryAgainLater, "Upstream rate limit or quota exceeded"
+	case strings.Contains(lower, "503") ||
+		strings.Contains(lower, "service unavailable"):
+		return websocket.CloseTryAgainLater, "Upstream Gemini Live temporarily unavailable"
+	case errors.Is(err, websocket.ErrBadHandshake):
+		return websocket.CloseInternalServerErr, "Upstream WebSocket handshake failed"
+	}
+
 	return websocket.CloseInternalServerErr, "Failed to connect"
+}
+
+func classifyUpstreamCloseCode(code int, text string) (int, string) {
+	switch code {
+	case websocket.CloseInvalidFramePayloadData:
+		return websocket.CloseInvalidFramePayloadData, sanitizeConnectReason(text, "Invalid session config")
+	case websocket.ClosePolicyViolation:
+		return websocket.ClosePolicyViolation, sanitizeConnectReason(text, "Session rejected by upstream policy")
+	case websocket.CloseUnsupportedData:
+		return websocket.CloseUnsupportedData, sanitizeConnectReason(text, "Unsupported upstream data")
+	case websocket.CloseMessageTooBig:
+		return websocket.CloseMessageTooBig, sanitizeConnectReason(text, "Setup payload too large")
+	case websocket.CloseTryAgainLater:
+		return websocket.CloseTryAgainLater, sanitizeConnectReason(text, "Upstream Gemini Live temporarily unavailable")
+	default:
+		return websocket.CloseInternalServerErr, sanitizeConnectReason(text, "Upstream Gemini Live error")
+	}
+}
+
+func classifyAPIError(httpCode int, message string) (int, string) {
+	switch httpCode {
+	case http.StatusBadRequest:
+		return websocket.CloseInvalidFramePayloadData, sanitizeConnectReason(message, "Invalid session config")
+	case http.StatusUnauthorized:
+		return websocket.ClosePolicyViolation, "Upstream authentication failed"
+	case http.StatusForbidden:
+		return websocket.ClosePolicyViolation, "Upstream permission denied"
+	case http.StatusNotFound:
+		return websocket.CloseInvalidFramePayloadData, sanitizeConnectReason(message, "Requested Gemini Live model or location not found")
+	case http.StatusTooManyRequests:
+		return websocket.CloseTryAgainLater, "Upstream rate limit or quota exceeded"
+	case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return websocket.CloseTryAgainLater, "Upstream Gemini Live temporarily unavailable"
+	default:
+		return websocket.CloseInternalServerErr, "Failed to connect"
+	}
+}
+
+// sanitizeConnectReason strips newlines, query strings (preventing accidental
+// ?key=... leakage), and bounds the reason to RFC 6455's 123-byte payload cap.
+func sanitizeConnectReason(raw, fallback string) string {
+	if idx := strings.IndexAny(raw, "?&"); idx != -1 {
+		lower := strings.ToLower(raw[idx:])
+		if strings.Contains(lower, "key=") || strings.Contains(lower, "token=") {
+			raw = raw[:idx]
+		}
+	}
+	return sanitizeCloseReason(raw, fallback)
 }
 
 func sanitizeCloseReason(raw, fallback string) string {

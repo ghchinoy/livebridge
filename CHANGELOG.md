@@ -23,6 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Pre-Dial `1007` Trap Prevention & Explicit Setup Error Surfacing (`config.go`, `handler.go`, `switchboard.go`, `ts/live-socket.ts`, `ts/live-session.ts`):**
+  - Rejected `ModeAvatar` on `genai.BackendGeminiAPI` pre-dial in `BuildConnectConfig` with an actionable Vertex AI error (`1007`) instead of dialing upstream.
+  - Resolved VAD sensitivity strings before allocating `AutomaticActivityDetection` so invalid or whitespace-only sensitivity values never emit empty `AutomaticActivityDetection{}` / `RealtimeInputConfig{}` structs upstream.
+  - Surfaced disallowed `ClientOverridePolicy` overrides via `session_info.rejectedOverrides` (or `overrides_rejected` when `DisableSessionInfo: true`), included disallowed field names in strict `RejectDisallowed` `1007` close reasons, and wired `LiveSocketClient` to route them to `onWarning`.
+  - Upgraded `classifyConnectError` to map `*websocket.CloseError`, `genai.APIError` (`400`/`401`/`403`/`404`/`429`/`503`/`504`), dial timeouts, and auth/quota handshake errors onto accurate RFC 6455 close codes (`1007`/`1008`/`1009`/`1013`) with API-key query redaction instead of collapsing all failures into opaque `1011`.
+  - Defaulted `LiveSession.connect()` to send `{}` on WebSocket open (pass `initialPayload: null` to opt out) and ignored empty `{}` frames in `Bridge.handleClientMessage`, eliminating the 10-second `InitialConfigTimeout` hang when connecting to `NewDynamicHandler` without an explicit `initialPayload`.
 - **Accessible Live-Region Examples & Skill Recipes (`examples/05-duplex-webrtc/`, `examples/06-managed-agent/`, `.agents/skills/livebridge/SKILL.md`, PRs #31 & #32):**
   - Replaced `replaceChildren()` on `aria-live="polite"` panes with keyed `RollingCaptionRow` updates (`05-duplex-webrtc`) and `syncTranscriptLog` (`06-managed-agent`), replaced the `renderTranscript` doc stub in `docs/developers-guide.md`, and updated `SKILL.md`'s Cloud Run recipe to fail-closed `auth.NewTicketStoreFromEnv()` with canonical GitHub links.
   - Distinguished client request cancellations (`context.Canceled`) from server `ToolTimeout` expirations (`context.DeadlineExceeded`) in `interactions` `POST <base>/tools` so client disconnects are not reported as `TimedOut: true`.

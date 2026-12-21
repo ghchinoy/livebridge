@@ -32,11 +32,13 @@ Specification for the WebSocket wire protocol shared between **`github.com/ghchi
 | :--- | :--- | :--- |
 | `1000` | `"Session terminated"` | Clean user-requested end of session (`TerminateGate` farewell complete or backstop) |
 | `1000` | `"Session limit reached"` | Proactive `9m55s` session cap reached |
-| `1007` | `"Invalid session config"` | Malformed setup JSON, unknown avatar preset, or square/undersized custom avatar (closed pre-dial) |
-| `1007` | `"Disallowed session override"` | Client attempted to override a field disallowed by `ClientOverridePolicy` when `RejectDisallowed: true` (closed pre-dial) |
+| `1007` | `"Invalid session config"` | Malformed setup JSON, `ModeAvatar` on Gemini Developer API (`BackendGeminiAPI`), unknown avatar preset, square/undersized custom avatar, or upstream `400`/`404`/`1007` rejection |
+| `1007` | `"Disallowed session override: ..."` | Client attempted to override disallowed `SessionSpec` field(s) when `RejectDisallowed: true` (closed pre-dial) |
 | `1008` | `"Initial session config timeout"` | Upgraded `NewDynamicHandler` WebSocket did not send its initial `SessionSpec` JSON frame within `InitialConfigTimeout` (default `10s`) |
-| `1009` | *(message too big)* | Frame exceeded `SetReadLimit` (`16 MiB` setup / `8 MiB` runtime) |
-| `1011` | `"Failed to connect"` / `"Session disconnected"` | Upstream Gemini Live API dial or stream error |
+| `1008` | `"Upstream authentication failed"` / `"Upstream permission denied"` / *(upstream `1008` reason)* | Upstream Gemini Live rejected credentials, IAM permissions, or session policy during dial |
+| `1009` | *(message too big)* | Frame exceeded `SetReadLimit` (`16 MiB` setup / `8 MiB` runtime) or upstream `1009` |
+| `1013` | `"Upstream rate limit or quota exceeded"` / `"Upstream Gemini Live dial timed out"` / `"Upstream Gemini Live temporarily unavailable"` | Transient upstream `429`/`503`/`504`, dial timeout, or `1013` close (safe to retry with backoff) |
+| `1011` | `"Failed to connect"` / `"Session disconnected"` | Unclassified upstream Gemini Live dial or stream error |
 
 ---
 
@@ -114,7 +116,8 @@ Preceded once by `{"type": "media_config", ...}`, media streams down as raw bina
 
 | `type` | Fields | Description |
 | :--- | :--- | :--- |
-| `"session_info"` | `mode`, `model`, `location` | Emitted when `Bridge.Run()` starts (`EmitSessionInfo: true`) |
+| `"session_info"` | `mode`, `model`, `location`, optional `rejectedOverrides` (`string[]`) | Emitted when `Bridge.Run()` starts (`EmitSessionInfo: true`); includes `rejectedOverrides` when `ClientOverridePolicy` drops disallowed client overrides |
+| `"overrides_rejected"` | `fields` (`string[]`) | Emitted when `DisableSessionInfo: true` and `ClientOverridePolicy` drops disallowed client overrides |
 | `"media_config"` | `mimeType` (`"audio/pcm"` \| `"video/mp4"`), `sampleRate` or `codecs` | Emitted once before binary media; fMP4 `codecs` are sniffed via `SniffMP4` |
 | `"input_transcript"` | `text`, `finished` (`bool`) | User speech transcription (partials replace active user bubble) |
 | `"output_transcript"` | `text`, `finished` (`bool`) | Model speech transcription (partials concatenate onto active assistant bubble) |

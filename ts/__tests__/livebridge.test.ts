@@ -891,8 +891,9 @@ describe('LiveSession & @ghchinoy/livebridge/lit', () => {
         'Canvas updated to nominal.',
       );
 
-      // Verify standalone LiveSession gates mic audio until first server message,
-      // and sends graceful terminate control frame:
+      // Verify standalone LiveSession sends an empty "{}" initial setup frame
+      // (avoiding NewDynamicHandler's 10s InitialConfigTimeout), gates mic audio
+      // until first server message, and sends graceful terminate control frame:
       const standalone = new LiveSession({ mode: 'audio' });
       await standalone.connect({
         url: 'ws://localhost/ws',
@@ -900,20 +901,61 @@ describe('LiveSession & @ghchinoy/livebridge/lit', () => {
       });
       const ws2 = MockWebSocket.instances[1];
       ws2.open();
+      expect(ws2.sent).toEqual(['{}']);
       standalone.socket.sendAudioChunk('AAAA');
-      expect(ws2.sent.length).toBe(0);
+      expect(ws2.sent.length).toBe(1);
       ws2.emitJson({
         type: 'session_info',
         mode: 'audio',
         model: 'gemini-3.8-live',
       });
       standalone.socket.sendAudioChunk('AAAA');
-      expect(ws2.sent.length).toBe(1);
+      expect(ws2.sent.length).toBe(2);
+      expect(JSON.parse(ws2.sent[1])).toMatchObject({ type: 'audio' });
       standalone.terminate();
-      expect(JSON.parse(ws2.sent[1])).toEqual({
+      expect(JSON.parse(ws2.sent[2])).toEqual({
         type: 'control',
         action: 'terminate',
       });
+
+      // Verify initialPayload: null suppresses the initial setup frame when needed:
+      const noSetup = new LiveSession({ mode: 'audio' });
+      await noSetup.connect({
+        url: 'ws://localhost/ws',
+        initialPayload: null,
+        autoStartMic: false,
+      });
+      const ws3 = MockWebSocket.instances[2];
+      ws3.open();
+      expect(ws3.sent).toEqual([]);
+
+      // Verify rejectedOverrides on session_info and overrides_rejected trigger warnings:
+      const warnings: string[] = [];
+      const warned = new LiveSession({
+        mode: 'audio',
+        onWarning: (msg) => warnings.push(msg),
+      });
+      await warned.connect({
+        url: 'ws://localhost/ws',
+        autoStartMic: false,
+      });
+      const ws4 = MockWebSocket.instances[3];
+      ws4.open();
+      ws4.emitJson({
+        type: 'session_info',
+        mode: 'audio',
+        model: 'gemini-4-live',
+        rejectedOverrides: ['systemInstruction', 'voiceName'],
+      });
+      expect(warnings[0]).toContain('systemInstruction');
+      expect(warnings[0]).toContain('voiceName');
+      expect(warned.lastWarning).toBe(warnings[0]);
+
+      ws4.emitJson({
+        type: 'overrides_rejected',
+        fields: ['enableGoogleSearch'],
+      });
+      expect(warnings[1]).toContain('enableGoogleSearch');
 
       el.remove();
     } finally {

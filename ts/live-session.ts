@@ -124,7 +124,15 @@ export interface LiveSessionConnectOptions {
    * specified.
    */
   getTicket?: () => Promise<string>;
-  initialPayload?: Record<string, unknown>;
+  /**
+   * Optional initial `SessionSpec` JSON frame sent on WebSocket open (or merged
+   * into the WebRTC broker `POST` body). When omitted on WebSocket sessions,
+   * `LiveSession.connect()` sends `{}` so `NewDynamicHandler` endpoints accept
+   * server defaults immediately instead of hanging for `InitialConfigTimeout`
+   * (10s), while `NewFixedHandler` ignores the empty setup frame. Pass `null`
+   * to suppress the initial WebSocket frame completely for custom servers.
+   */
+  initialPayload?: Record<string, unknown> | null;
   /**
    * When true and a `toolHost` is attached, merges `tools: await toolHost.list()`
    * into `initialPayload` before opening the connection.
@@ -497,9 +505,11 @@ export class LiveSession extends EventTarget {
     }
 
     let initialPayload: Record<string, unknown> | undefined =
-      options.initialPayload || Object.keys(setupFields).length > 0
-        ? { ...(options.initialPayload ?? {}), ...setupFields }
-        : undefined;
+      options.initialPayload === null
+        ? Object.keys(setupFields).length > 0
+          ? { ...setupFields }
+          : undefined
+        : { ...(options.initialPayload ?? {}), ...setupFields };
     if (options.advertisePageTools && this.toolHost) {
       const tools = await this.toolHost.list();
       if (gen !== this.connectGeneration) {

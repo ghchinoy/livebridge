@@ -533,11 +533,13 @@ func IsDeepThinking(spec SessionSpec) bool {
 // enforcing Gemini Live modality, avatar, voice, thinking, session-resumption,
 // proactivity, VAD, and context-compression invariants.
 //
-// Invalid or missing avatar settings in ModeAvatar and invalid ThinkingConfig
+// Invalid or missing avatar settings in ModeAvatar (including ModeAvatar with
+// BackendGeminiAPI, which does not support avatars) and invalid ThinkingConfig
 // settings (mutually exclusive ThinkingBudget and ThinkingLevel, negative
 // ThinkingBudget, or unrecognized ThinkingLevel) return a hard error; other
 // malformed optional values (language code, voice, sampling ranges, VAD enums)
-// are logged and dropped so server defaults apply cleanly.
+// are logged and dropped so server defaults apply cleanly without emitting
+// empty upstream config structs.
 func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
 	mode := spec.Mode
 	if mode == "" {
@@ -547,6 +549,9 @@ func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
 	var avatarCfg *genai.AvatarConfig
 	modality := genai.ModalityAudio
 	if mode == ModeAvatar {
+		if spec.Backend == genai.BackendGeminiAPI {
+			return nil, errors.New("avatar mode requires Vertex AI (GOOGLE_CLOUD_PROJECT); Gemini Developer API keys only support audio mode")
+		}
 		var err error
 		avatarCfg, err = buildAvatarConfig(spec)
 		if err != nil {
@@ -838,9 +843,15 @@ func buildCompressionConfig(spec SessionSpec) *genai.ContextWindowCompressionCon
 }
 
 func buildRealtimeInputConfig(spec SessionSpec) *genai.RealtimeInputConfig {
+	startSens := resolveStartSensitivity(spec.StartOfSpeechSensitivity)
+	endSens := resolveEndSensitivity(spec.EndOfSpeechSensitivity)
+
 	var detection *genai.AutomaticActivityDetection
-	if spec.SilenceDurationMs > 0 || spec.PrefixPaddingMs > 0 || spec.StartOfSpeechSensitivity != "" || spec.EndOfSpeechSensitivity != "" {
-		detection = &genai.AutomaticActivityDetection{}
+	if spec.SilenceDurationMs > 0 || spec.PrefixPaddingMs > 0 || startSens != "" || endSens != "" {
+		detection = &genai.AutomaticActivityDetection{
+			StartOfSpeechSensitivity: startSens,
+			EndOfSpeechSensitivity:   endSens,
+		}
 		if spec.SilenceDurationMs > 0 {
 			silence := spec.SilenceDurationMs
 			detection.SilenceDurationMs = &silence
@@ -849,8 +860,6 @@ func buildRealtimeInputConfig(spec SessionSpec) *genai.RealtimeInputConfig {
 			prefix := spec.PrefixPaddingMs
 			detection.PrefixPaddingMs = &prefix
 		}
-		detection.StartOfSpeechSensitivity = resolveStartSensitivity(spec.StartOfSpeechSensitivity)
-		detection.EndOfSpeechSensitivity = resolveEndSensitivity(spec.EndOfSpeechSensitivity)
 	}
 
 	activityHandling := resolveActivityHandling(spec.ActivityHandling)
@@ -906,33 +915,36 @@ func resolveMediaResolution(raw string) genai.MediaResolution {
 }
 
 func resolveStartSensitivity(raw string) genai.StartSensitivity {
-	if raw == "" {
+	normalized := strings.ToUpper(strings.TrimSpace(raw))
+	if normalized == "" {
 		return ""
 	}
-	if ValidStartSensitivity[raw] {
-		return genai.StartSensitivity(raw)
+	if ValidStartSensitivity[normalized] {
+		return genai.StartSensitivity(normalized)
 	}
 	slog.Warn("ignoring unknown startOfSpeechSensitivity", "value", TruncateRunes(raw, MaxLoggedValueRunes))
 	return ""
 }
 
 func resolveEndSensitivity(raw string) genai.EndSensitivity {
-	if raw == "" {
+	normalized := strings.ToUpper(strings.TrimSpace(raw))
+	if normalized == "" {
 		return ""
 	}
-	if ValidEndSensitivity[raw] {
-		return genai.EndSensitivity(raw)
+	if ValidEndSensitivity[normalized] {
+		return genai.EndSensitivity(normalized)
 	}
 	slog.Warn("ignoring unknown endOfSpeechSensitivity", "value", TruncateRunes(raw, MaxLoggedValueRunes))
 	return ""
 }
 
 func resolveActivityHandling(raw string) genai.ActivityHandling {
-	if raw == "" {
+	normalized := strings.ToUpper(strings.TrimSpace(raw))
+	if normalized == "" {
 		return ""
 	}
-	if ValidActivityHandling[raw] {
-		return genai.ActivityHandling(raw)
+	if ValidActivityHandling[normalized] {
+		return genai.ActivityHandling(normalized)
 	}
 	slog.Warn("ignoring unknown activityHandling", "value", TruncateRunes(raw, MaxLoggedValueRunes))
 	return ""

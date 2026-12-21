@@ -532,7 +532,7 @@ var C = class {
 		this.cleanup(), this.options = e, this.status = "Connecting...", this.transcriptAssembler.reset(), this.isTerminating = !1, this.sessionMode = "", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.hasNotifiedDisconnect = !1, this.limitReached = !1, this.hadErrorEvent = !1, this.upstreamReady = e.gateRealtimeMediaOnReady === !1, this.options.onStateChange?.();
 		let t = e.url ?? this.resolveEndpointUrl(e.endpoint), n = new WebSocket(t);
 		n.binaryType = "arraybuffer", this.ws = n, n.onopen = () => {
-			this.ws === n && (this.status = "Connected", this.options?.onStateChange?.(), e.initialPayload !== void 0 && n.send(JSON.stringify(e.initialPayload)));
+			this.ws === n && (this.status = "Connected", this.options?.onStateChange?.(), e.initialPayload !== void 0 && e.initialPayload !== null && n.send(JSON.stringify(e.initialPayload)));
 		}, n.onmessage = (t) => {
 			if (this.ws === n) {
 				if (this.upstreamReady = !0, t.data instanceof ArrayBuffer) e.onBinaryFrame?.(t.data);
@@ -630,8 +630,16 @@ var C = class {
 	}
 	handleJsonMessage(e) {
 		let t = e.type;
-		if (t === "session_info") typeof e.mode == "string" && e.mode && (this.sessionMode = e.mode), typeof e.model == "string" && e.model && (this.sessionModel = e.model), typeof e.location == "string" && e.location && (this.sessionLocation = e.location), this.options?.onStateChange?.();
-		else if (t === "media_config" || t === "audio_config") this.options?.onMediaConfig?.(e);
+		if (t === "session_info") {
+			if (typeof e.mode == "string" && e.mode && (this.sessionMode = e.mode), typeof e.model == "string" && e.model && (this.sessionModel = e.model), typeof e.location == "string" && e.location && (this.sessionLocation = e.location), Array.isArray(e.rejectedOverrides)) {
+				let t = e.rejectedOverrides.filter((e) => typeof e == "string" && e.length > 0);
+				t.length > 0 && this.options?.onWarning?.(`Ignored disallowed session overrides: ${t.join(", ")}`);
+			}
+			this.options?.onStateChange?.();
+		} else if (t === "overrides_rejected" && Array.isArray(e.fields)) {
+			let t = e.fields.filter((e) => typeof e == "string" && e.length > 0);
+			t.length > 0 && this.options?.onWarning?.(`Ignored disallowed session overrides: ${t.join(", ")}`);
+		} else if (t === "media_config" || t === "audio_config") this.options?.onMediaConfig?.(e);
 		else if (t === "audio" && typeof e.data == "string") this.options?.onBinaryFrame?.(ie(e.data));
 		else if (t === "transcript" || t === "output_transcript") {
 			let n = e.finished === !0 || e.finished === "true" || t === "transcript", r = typeof e.text == "string" ? e.text : "";
@@ -1829,10 +1837,10 @@ var W = class {
 		o && (this.mic.stop({ emitAudioStreamEnd: !1 }), o.setMicMuted(e.autoStartMic === !1)), e.videoElement !== void 0 && this.attachVideoElement(e.videoElement), !o && this.mode === "audio" && this.pcmPlayer.init(24e3);
 		let s = {};
 		e.thinkingBudget !== void 0 && (s.thinkingBudget = e.thinkingBudget), e.thinkingLevel !== void 0 && (s.thinkingLevel = e.thinkingLevel), e.includeThoughts !== void 0 && (s.includeThoughts = e.includeThoughts), e.sessionResumption !== void 0 && (s.sessionResumption = e.sessionResumption), e.resumptionHandle !== void 0 && (s.resumptionHandle = e.resumptionHandle), e.resumptionTransparent !== void 0 && (s.resumptionTransparent = e.resumptionTransparent), e.turnCoverage !== void 0 && (s.turnCoverage = e.turnCoverage), e.mediaResolution !== void 0 && (s.mediaResolution = e.mediaResolution), e.duplex && (e.duplex.backchannel && (s.backchannel = e.duplex.backchannel), e.duplex.interruption && (s.interruption = e.duplex.interruption), e.duplex.silentSeedInput !== void 0 && (s.silentSeedInput = e.duplex.silentSeedInput), e.duplex.enableVisualHud !== void 0 && (s.enableVisualHud = e.duplex.enableVisualHud), e.duplex.greetFirst !== void 0 && (s.greetFirst = e.duplex.greetFirst), e.duplex.standbyIdleTimeoutSeconds !== void 0 && (s.standbyIdleTimeoutSeconds = e.duplex.standbyIdleTimeoutSeconds));
-		let c = e.initialPayload || Object.keys(s).length > 0 ? {
+		let c = e.initialPayload === null ? Object.keys(s).length > 0 ? { ...s } : void 0 : {
 			...e.initialPayload ?? {},
 			...s
-		} : void 0;
+		};
 		if (e.advertisePageTools && this.toolHost) {
 			let e = await this.toolHost.list();
 			if (t !== this.connectGeneration) return;

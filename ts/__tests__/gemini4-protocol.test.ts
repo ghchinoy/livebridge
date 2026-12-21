@@ -523,7 +523,8 @@ describe('Gemini 4 Live & WebMCP protocol extensions', () => {
       true,
     );
     expect(el.sock.updateContext({ tools: [] })).toBe(true);
-    expect(JSON.parse(ws2.sent[0])).toEqual({
+    expect(JSON.parse(ws2.sent[0])).toEqual({});
+    expect(JSON.parse(ws2.sent[1])).toEqual({
       type: 'context_update',
       systemInstruction: 'Lit update',
     });
