@@ -2166,3 +2166,217 @@ func TestSessionHooks_OnSessionEndChaining(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultModelFromEnv(t *testing.T) {
+	t.Run("unset_returns_default_model", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "")
+		if got := DefaultModelFromEnv(); got != DefaultModel {
+			t.Errorf("DefaultModelFromEnv() = %q, want %q", got, DefaultModel)
+		}
+	})
+
+	t.Run("whitespace_only_returns_default_model", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "   \t\n ")
+		if got := DefaultModelFromEnv(); got != DefaultModel {
+			t.Errorf("DefaultModelFromEnv() = %q, want %q", got, DefaultModel)
+		}
+	})
+
+	t.Run("trimmed_env_value_overrides_default_model", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "  gemini-4-live \n")
+		if got := DefaultModelFromEnv(); got != "gemini-4-live" {
+			t.Errorf("DefaultModelFromEnv() = %q, want %q", got, "gemini-4-live")
+		}
+	})
+}
+
+func TestGeminiLiveModelEnvFallback(t *testing.T) {
+	t.Run("merge_uses_env_when_base_model_empty", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "gemini-4-live")
+		got, rejected := MergeSessionSpecWithPolicy(
+			SessionSpec{Mode: ModeAudio},
+			SessionSpec{},
+			nil,
+			nil,
+			ClientOverridePolicy{},
+		)
+		if len(rejected) != 0 {
+			t.Errorf("rejected = %v, want empty", rejected)
+		}
+		if got.Model != "gemini-4-live" {
+			t.Errorf("MergeSessionSpecWithPolicy().Model = %q, want %q", got.Model, "gemini-4-live")
+		}
+	})
+
+	t.Run("merge_falls_back_to_default_when_env_unset", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "")
+		got, _ := MergeSessionSpecWithPolicy(
+			SessionSpec{Mode: ModeAudio},
+			SessionSpec{},
+			nil,
+			nil,
+			ClientOverridePolicy{},
+		)
+		if got.Model != DefaultModel {
+			t.Errorf("MergeSessionSpecWithPolicy().Model = %q, want %q", got.Model, DefaultModel)
+		}
+	})
+
+	t.Run("merge_preserves_explicit_base_model_over_env", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "gemini-4-live")
+		got, _ := MergeSessionSpecWithPolicy(
+			SessionSpec{Mode: ModeAudio, Model: DefaultModel},
+			SessionSpec{},
+			nil,
+			nil,
+			ClientOverridePolicy{},
+		)
+		if got.Model != DefaultModel {
+			t.Errorf("MergeSessionSpecWithPolicy(explicit Model).Model = %q, want %q", got.Model, DefaultModel)
+		}
+	})
+
+	t.Run("merge_preserves_allowed_models_check", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "gemini-4-live")
+		got, _ := MergeSessionSpecWithPolicy(
+			SessionSpec{Mode: ModeAudio},
+			SessionSpec{Model: "unapproved-model"},
+			[]string{DefaultModel, "gemini-4-live"},
+			nil,
+			ClientOverridePolicy{},
+		)
+		if got.Model != "gemini-4-live" {
+			t.Errorf("MergeSessionSpecWithPolicy(unapproved client model).Model = %q, want %q", got.Model, "gemini-4-live")
+		}
+	})
+
+	t.Run("fixed_handler_uses_env_when_spec_model_empty", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "gemini-4-live")
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewFixedHandler(FixedHandlerConfig{
+			Connector: fc,
+			Spec:      SessionSpec{Mode: ModeAudio},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["model"] != "gemini-4-live" {
+			t.Fatalf("session_info = %+v (err=%v), want model=%q", info, err, "gemini-4-live")
+		}
+		close(fake.recvCh)
+
+		fc.mu.Lock()
+		gotModel := fc.lastModel
+		fc.mu.Unlock()
+		if gotModel != "gemini-4-live" {
+			t.Errorf("NewFixedHandler dialed model = %q, want %q", gotModel, "gemini-4-live")
+		}
+	})
+
+	t.Run("fixed_handler_preserves_explicit_spec_model_over_env", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "gemini-4-live")
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewFixedHandler(FixedHandlerConfig{
+			Connector: fc,
+			Spec:      SessionSpec{Mode: ModeAudio, Model: DefaultModel},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["model"] != DefaultModel {
+			t.Fatalf("session_info = %+v (err=%v), want model=%q", info, err, DefaultModel)
+		}
+		close(fake.recvCh)
+
+		fc.mu.Lock()
+		gotModel := fc.lastModel
+		fc.mu.Unlock()
+		if gotModel != DefaultModel {
+			t.Errorf("NewFixedHandler(explicit Model) dialed model = %q, want %q", gotModel, DefaultModel)
+		}
+	})
+
+	t.Run("dynamic_handler_uses_env_when_defaults_model_empty", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "gemini-4-live")
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults:  SessionSpec{Mode: ModeAudio},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		if err := conn.WriteJSON(SessionSpec{}); err != nil {
+			t.Fatalf("WriteJSON(setup) failed: %v", err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["model"] != "gemini-4-live" {
+			t.Fatalf("session_info = %+v (err=%v), want model=%q", info, err, "gemini-4-live")
+		}
+		close(fake.recvCh)
+
+		fc.mu.Lock()
+		gotModel := fc.lastModel
+		fc.mu.Unlock()
+		if gotModel != "gemini-4-live" {
+			t.Errorf("NewDynamicHandler dialed model = %q, want %q", gotModel, "gemini-4-live")
+		}
+	})
+
+	t.Run("dynamic_handler_preserves_explicit_defaults_model_over_env", func(t *testing.T) {
+		t.Setenv("GEMINI_LIVE_MODEL", "gemini-4-live")
+		fake := newFakeLiveSession()
+		fc := &fakeConnector{session: fake}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults:  SessionSpec{Mode: ModeAudio, Model: DefaultModel},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		if err := conn.WriteJSON(SessionSpec{}); err != nil {
+			t.Fatalf("WriteJSON(setup) failed: %v", err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil || info["model"] != DefaultModel {
+			t.Fatalf("session_info = %+v (err=%v), want model=%q", info, err, DefaultModel)
+		}
+		close(fake.recvCh)
+
+		fc.mu.Lock()
+		gotModel := fc.lastModel
+		fc.mu.Unlock()
+		if gotModel != DefaultModel {
+			t.Errorf("NewDynamicHandler(explicit Model) dialed model = %q, want %q", gotModel, DefaultModel)
+		}
+	})
+}

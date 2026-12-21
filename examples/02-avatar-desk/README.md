@@ -8,6 +8,14 @@ Demonstrates **`livebridge.NewDynamicHandler`** paired with **`@ghchinoy/livebri
 
 ## Quickstart
 
+One-time setup from the repository root (installs workspace dependencies and builds `@ghchinoy/livebridge` into `./dist/`):
+
+```bash
+npm install && make bundle
+```
+
+Then run the backend and Vite frontend from `examples/02-avatar-desk`:
+
 ```bash
 # Terminal 1: Go backend (:8082)
 export GOOGLE_CLOUD_PROJECT="your-gcp-project"

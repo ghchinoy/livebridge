@@ -68,6 +68,17 @@ func main() {
   }
 
   mux := http.NewServeMux()
+  mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+    w.Header().Set("Content-Type", "text/html; charset=utf-8")
+    _, _ = w.Write([]byte(`<!doctype html>
+<button id="start">Start</button>
+<script type="module">
+  import { LiveSession } from '/livebridge.js';
+  const session = new LiveSession({ mode: 'audio' });
+  session.addEventListener('change', () => console.log(session.status, session.transcript));
+  document.getElementById('start').addEventListener('click', () => session.connect({ endpoint: '/ws/live' }));
+</script>`))
+  })
   mux.Handle("GET /livebridge.js", browser.Handler())
   mux.Handle("GET /ws/live", livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
     Connector: clients,
@@ -84,7 +95,7 @@ func main() {
 }
 ```
 
-Connect from plain HTML (via `/livebridge.js`) or TypeScript (`import { LiveSession } from '@ghchinoy/livebridge'`):
+Connect from plain HTML (via `/livebridge.js`) or TypeScript (`import { LiveSession } from '@ghchinoy/livebridge'`) inside a button click (user gesture) so `AudioContext` and microphone capture start cleanly:
 
 ```ts
 import { LiveSession } from '@ghchinoy/livebridge'; // or '/livebridge.js'
@@ -94,12 +105,14 @@ session.addEventListener('change', () => {
   console.log(session.status, session.transcript);
 });
 
-await session.connect({ endpoint: '/ws/live' });
+document.getElementById('start')?.addEventListener('click', () => {
+  void session.connect({ endpoint: '/ws/live' });
+});
 // Later, trigger a spoken farewell via TerminateGate before closing with 1000:
 // session.terminate();
 ```
 
-Run it locally:
+Run it locally and open `http://localhost:8080/`:
 
 ```bash
 export GOOGLE_CLOUD_PROJECT="your-gcp-project"   # or export GEMINI_API_KEY="..."
@@ -267,7 +280,7 @@ npm publish --access public
 - **`make test-ts` cannot find a browser binary:**
   Run `npx playwright install chromium` once, or point `CHROMIUM_PATH` at an installed browser (for example, `CHROMIUM_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" make test-ts`).
 - **Real API smoke verification:**
-  Run `GOOGLE_CLOUD_PROJECT="your-project-id" make test-live` to test both `ModeAudio` and `ModeAvatar` (`Kira`) end-to-end against `gemini-3.8-live`, or `GOOGLE_GENAI_USE_VERTEXAI=false GEMINI_LIVE_MODEL=gemini-4-live make test-live` to test `ModeAudio` against `gemini-4-live` over `v1beta`.
+  Run `GOOGLE_CLOUD_PROJECT="your-project-id" make test-live` to test both `ModeAudio` and `ModeAvatar` (`Kira`) end-to-end against `gemini-3.8-live`, or `GEMINI_API_KEY="your-api-key" GOOGLE_GENAI_USE_VERTEXAI=false GEMINI_LIVE_MODEL=gemini-4-live make test-live` to test `ModeAudio` against `gemini-4-live` over `v1beta`.
 
 ---
 

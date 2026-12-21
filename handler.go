@@ -144,7 +144,7 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 			spec.Mode = ModeAudio
 		}
 		if spec.Model == "" {
-			spec.Model = DefaultModel
+			spec.Model = DefaultModelFromEnv()
 		}
 		if spec.Location == "" {
 			spec.Location = DefaultLocation

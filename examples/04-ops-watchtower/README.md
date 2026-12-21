@@ -8,6 +8,14 @@ Showcases the full agentic surface of **`github.com/ghchinoy/livebridge`** and *
 
 ## Quickstart
 
+One-time setup from the repository root (installs workspace dependencies and builds `@ghchinoy/livebridge` into `./dist/`):
+
+```bash
+npm install && make bundle
+```
+
+Then run the backend and Vite frontend from `examples/04-ops-watchtower`:
+
 ```bash
 # Terminal 1: Go backend (:8084)
 export GOOGLE_CLOUD_PROJECT="your-gcp-project"
