@@ -25,10 +25,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 var allowedPageTools = map[string]bool{
@@ -42,6 +44,19 @@ type incidentRequest struct {
 	Logs    string `json:"logs"`
 }
 
+const defaultMaxSessions = 16
+
+type watchtowerOptions struct {
+	hostGuard  *auth.HostGuard
+	sessionCap *auth.SessionCap
+	tickets    *auth.TicketStore
+	issueAuth  auth.Authenticator
+}
+
+func listenAddr(port string) string {
+	return auth.LoopbackAddr(port)
+}
+
 func main() {
 	clients, err := livebridge.NewClientPoolFromEnv()
 	if err != nil {
@@ -51,14 +66,62 @@ func main() {
 	port := envOr("PORT", "8084")
 	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
 
-	addr := ":" + port
-	slog.Info("Ops Watchtower backend listening", "url", "http://localhost"+addr, "model", model)
-	log.Fatal(livebridge.NewHTTPServer(addr, newWatchtowerMux(clients, alerts, model)).ListenAndServe())
+	var opts watchtowerOptions
+	if envBool("ENABLE_TICKET_AUTH") || strings.TrimSpace(os.Getenv(auth.EnvTicketHMACSecret)) != "" {
+		tickets, err := auth.NewTicketStoreFromEnv()
+		if err != nil {
+			log.Fatal(err)
+		}
+		opts.tickets = tickets
+		if strings.TrimSpace(os.Getenv(auth.EnvIAPAudience)) != "" {
+			iapAuth, err := auth.NewIAPAuthenticatorFromEnv()
+			if err != nil {
+				log.Fatal(err)
+			}
+			opts.issueAuth = iapAuth
+		}
+	}
+
+	addr := listenAddr(port)
+	slog.Info("Ops Watchtower backend listening", "url", "http://"+addr, "model", model, "ticket_auth", opts.tickets != nil)
+	log.Fatal(livebridge.NewHTTPServer(addr, newWatchtowerHandler(clients, alerts, model, opts)).ListenAndServe())
 }
 
 func newWatchtowerMux(connector livebridge.Connector, alerts *livebridge.AlertBus, defaultModel string) http.Handler {
+	return newWatchtowerHandler(connector, alerts, defaultModel, watchtowerOptions{})
+}
+
+func newWatchtowerHandler(connector livebridge.Connector, alerts *livebridge.AlertBus, defaultModel string, opts watchtowerOptions) http.Handler {
 	origins := livebridge.NewOriginPolicyFromEnv()
+	hostGuard := opts.hostGuard
+	if hostGuard == nil {
+		hostGuard = auth.NewHostGuardFromEnv()
+	}
+	sessionCap := opts.sessionCap
+	if sessionCap == nil {
+		sessionCap = auth.NewSessionCap(defaultMaxSessions)
+	}
+
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/auth-config", origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ticketAuth": opts.tickets != nil,
+		})
+	}))
+
+	if opts.tickets != nil {
+		issueAuth := opts.issueAuth
+		if issueAuth == nil {
+			issueAuth = auth.AuthenticatorFunc(func(_ *http.Request) (auth.Identity, error) {
+				return auth.Identity{Subject: "local-operator", Provider: "local"}, nil
+			})
+		}
+		issueHandler := opts.tickets.IssueHandler(issueAuth)
+		mux.HandleFunc("POST /api/ticket", origins.WithCORS(issueHandler.ServeHTTP))
+	}
 
 	var seq atomic.Uint64
 	mux.HandleFunc("POST /api/incident", origins.WithCORS(func(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +150,7 @@ func newWatchtowerMux(connector livebridge.Connector, alerts *livebridge.AlertBu
 		_ = json.NewEncoder(w).Encode(map[string]any{"published": true, "id": alert.ID})
 	}))
 
-	mux.Handle("GET /ws/live", livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
+	var wsHandler http.Handler = livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
 		Connector:    connector,
 		OriginPolicy: origins,
 		Defaults: livebridge.SessionSpec{
@@ -122,12 +185,23 @@ func newWatchtowerMux(connector livebridge.Connector, alerts *livebridge.AlertBu
 			}
 			return prompt, card
 		},
-	}))
+	})
+	if opts.tickets != nil {
+		wsAuth := auth.Authenticator(opts.tickets)
+		if opts.issueAuth != nil {
+			wsAuth = auth.AnyAuthenticator(opts.issueAuth, opts.tickets)
+		}
+		wsHandler = auth.Middleware(wsAuth, sessionCap.Middleware(wsHandler))
+	} else {
+		wsHandler = sessionCap.Middleware(wsHandler)
+	}
+	// Scope SessionCap to the WebSocket route only so static assets and webhooks never consume session slots.
+	mux.Handle("GET /ws/live", wsHandler)
 
 	if _, err := os.Stat("frontend/dist"); err == nil {
 		mux.Handle("/", http.FileServer(http.Dir("frontend/dist")))
 	}
-	return livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux)
+	return hostGuard.Middleware(livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux))
 }
 
 func envOr(key, fallback string) string {
@@ -135,4 +209,13 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }

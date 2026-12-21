@@ -33,6 +33,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 func TestCodeAssistant_ConfinementToolsAndAvatarQuery(t *testing.T) {
@@ -814,5 +815,100 @@ func BenchmarkGenerateDiagramFunctionResponseMarshal(b *testing.B) {
 			}
 			b.ReportMetric(float64(lastLen), "payload_bytes")
 		})
+	}
+}
+
+func TestCodeAssistant_AuthLoopbackHostGuardAndScopedSessionCap(t *testing.T) {
+	if got := listenAddr("8083"); got != "127.0.0.1:8083" {
+		t.Fatalf("listenAddr(\"8083\") = %q, want %q", got, "127.0.0.1:8083")
+	}
+
+	root := t.TempDir()
+	diagrams := t.TempDir()
+	sess := &toolFakeSession{recvCh: make(chan *genai.LiveServerMessage, 4), done: make(chan struct{})}
+	fc := &toolFakeConnector{session: sess}
+
+	capLimit := auth.NewSessionCap(1)
+	handler, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, appOptions{
+		sessionCap: capLimit,
+	})
+	if err != nil {
+		t.Fatalf("newAppHandler failed: %v", err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// Foreign Host header must be rejected with 421 Misdirected Request.
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/", nil)
+	if err != nil {
+		t.Fatalf("http.NewRequest failed: %v", err)
+	}
+	req.Host = "evil.example.com"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET / with foreign host failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMisdirectedRequest {
+		t.Fatalf("foreign Host status = %d, want %d", resp.StatusCode, http.StatusMisdirectedRequest)
+	}
+
+	// Open 1 WebSocket session to saturate SessionCap(1).
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	conn1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("first websocket.Dial failed: %v", err)
+	}
+	defer func() { _ = conn1.Close() }()
+
+	_ = conn1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := conn1.ReadJSON(&info); err != nil {
+		t.Fatalf("read session_info: %v", err)
+	}
+
+	// Second concurrent WebSocket upgrade must be rejected with 503 Service Unavailable.
+	_, wsResp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err == nil {
+		t.Fatal("expected second concurrent WebSocket dial to fail under SessionCap(1)")
+	}
+	if wsResp == nil || wsResp.StatusCode != http.StatusServiceUnavailable {
+		status := 0
+		if wsResp != nil {
+			status = wsResp.StatusCode
+		}
+		t.Fatalf("second WS status = %d, want %d", status, http.StatusServiceUnavailable)
+	}
+
+	// Static routes must NOT consume SessionCap slots while WS is saturated.
+	for _, path := range []string{"/", "/livebridge.js"} {
+		r, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", path, err)
+		}
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Errorf("GET %s while WS cap saturated = %d, want 200", path, r.StatusCode)
+		}
+	}
+
+	// Optional LoopbackBootstrap requires bootstrap redemption before serving routes.
+	boot := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
+	bootHandler, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, appOptions{
+		bootstrap: boot,
+	})
+	if err != nil {
+		t.Fatalf("newAppHandler(bootstrap) failed: %v", err)
+	}
+	bootSrv := httptest.NewServer(bootHandler)
+	defer bootSrv.Close()
+
+	unauthResp, err := http.Get(bootSrv.URL + "/")
+	if err != nil {
+		t.Fatalf("GET / without bootstrap failed: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET / without bootstrap = %d, want 401", unauthResp.StatusCode)
 	}
 }

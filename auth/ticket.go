@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,10 @@ const (
 	// DefaultTicketQueryParam is the default query parameter checked for
 	// WebSocket upgrade tickets.
 	DefaultTicketQueryParam = "ticket"
+
+	// EnvTicketHMACSecret is the environment variable read by
+	// NewTicketStoreFromEnv.
+	EnvTicketHMACSecret = "TICKET_HMAC_SECRET"
 )
 
 // TicketConfig configures a TicketStore.
@@ -137,6 +142,21 @@ func NewTicketStore(cfg TicketConfig) *TicketStore {
 		pending:    make(map[string]*list.Element),
 		order:      list.New(),
 	}
+}
+
+// NewTicketStoreFromEnv constructs a TicketStore using the TICKET_HMAC_SECRET
+// environment variable. Unlike NewTicketStore, it fails closed with an error
+// when TICKET_HMAC_SECRET is unset or contains only whitespace so multi-instance
+// deployments (such as Cloud Run) fail fast instead of silently generating
+// ephemeral per-process keys.
+func NewTicketStoreFromEnv() (*TicketStore, error) {
+	secret := strings.TrimSpace(os.Getenv(EnvTicketHMACSecret))
+	if secret == "" {
+		return nil, fmt.Errorf("auth: %s is required", EnvTicketHMACSecret)
+	}
+	return NewTicketStore(TicketConfig{
+		Secret: []byte(secret),
+	}), nil
 }
 
 // Issue mints a single-use HMAC-SHA256 ticket bound to id and returns the

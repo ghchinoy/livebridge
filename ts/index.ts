@@ -15,6 +15,7 @@
 // Lockstep semantic version shared with Go livebridge.Version.
 export const VERSION = '0.7.0';
 
+export * from './auth.js';
 export * from './avatar-image.js';
 export * from './chime-synth.js';
 export * from './fmp4-player.js';

@@ -12,6 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {
+  appendTicketToUrl,
+  DEFAULT_TICKET_QUERY_PARAM,
+  fetchWebSocketTicket,
+} from './auth.js';
 import { ChimeSynth, type ChimePreset } from './chime-synth.js';
 import { Fmp4Player } from './fmp4-player.js';
 import {
@@ -101,6 +106,24 @@ export interface LiveSessionConnectOptions {
   endpoint?: string;
   /** Optional static or async custom headers for broker HTTP requests. */
   headers?: LiveRequestHeaders;
+  /**
+   * Optional HTTP endpoint (for example `'/api/ticket'`) posted to before each
+   * WebSocket connect/reconnect to acquire a single-use upgrade ticket.
+   */
+  ticketEndpoint?: string;
+  /**
+   * Query parameter name used when attaching a single-use ticket to the
+   * WebSocket URL (default `'ticket'`).
+   */
+  ticketQueryParam?: string;
+  /** Optional `fetch` options forwarded when posting to `ticketEndpoint`. */
+  ticketFetchInit?: RequestInit;
+  /**
+   * Optional custom async ticket provider invoked before each WebSocket
+   * connect/reconnect. Takes precedence over `ticketEndpoint` when both are
+   * specified.
+   */
+  getTicket?: () => Promise<string>;
   initialPayload?: Record<string, unknown>;
   /**
    * When true and a `toolHost` is attached, merges `tools: await toolHost.list()`
@@ -164,6 +187,8 @@ export class LiveSession extends EventTarget {
   private attachedVideoEl: HTMLVideoElement | null = null;
   private onFirstVideoChunkCb: (() => void) | undefined;
   private readonly inFlightPageTools = new Map<string, AbortController>();
+  private connectGeneration = 0;
+  private ticketAbortController: AbortController | null = null;
 
   constructor(init: LiveSessionInit = {}) {
     super();
@@ -361,6 +386,8 @@ export class LiveSession extends EventTarget {
   }
 
   async connect(options: LiveSessionConnectOptions = {}): Promise<void> {
+    const gen = ++this.connectGeneration;
+    this.abortTicketFetch();
     this.abortInFlightTools();
     if (options.mode) {
       this.mode = options.mode;
@@ -475,6 +502,9 @@ export class LiveSession extends EventTarget {
         : undefined;
     if (options.advertisePageTools && this.toolHost) {
       const tools = await this.toolHost.list();
+      if (gen !== this.connectGeneration) {
+        return;
+      }
       initialPayload = {
         ...(initialPayload ?? {}),
         tools,
@@ -487,9 +517,37 @@ export class LiveSession extends EventTarget {
         : this.mode === 'avatar'
           ? '/ws'
           : '/ws/live';
+
+    let resolvedUrl = options.url;
+    let resolvedEndpoint = options.endpoint ?? defaultEndpoint;
+
+    if (
+      this.activeTransport.kind === 'websocket' &&
+      (options.getTicket !== undefined || options.ticketEndpoint !== undefined)
+    ) {
+      const ticket = await this.acquireWebSocketTicket(options, gen);
+      if (ticket === null || gen !== this.connectGeneration) {
+        return;
+      }
+      const queryParam = options.ticketQueryParam ?? DEFAULT_TICKET_QUERY_PARAM;
+      if (resolvedUrl !== undefined) {
+        resolvedUrl = appendTicketToUrl(resolvedUrl, ticket, queryParam);
+      } else {
+        resolvedEndpoint = appendTicketToUrl(
+          resolvedEndpoint,
+          ticket,
+          queryParam,
+        );
+      }
+    }
+
+    if (gen !== this.connectGeneration) {
+      return;
+    }
+
     const connectOpts: LiveWebRTCConnectOptions = {
-      url: options.url,
-      endpoint: options.endpoint ?? defaultEndpoint,
+      url: resolvedUrl,
+      endpoint: resolvedEndpoint,
       headers: options.headers,
       initialPayload,
       terminateTimeoutMs: options.terminateTimeoutMs,
@@ -629,6 +687,10 @@ export class LiveSession extends EventTarget {
     };
     await this.activeTransport.connect(connectOpts);
 
+    if (gen !== this.connectGeneration) {
+      return;
+    }
+
     if (!webrtcTransport && options.autoStartMic !== false) {
       await this.startMic();
     }
@@ -713,11 +775,87 @@ export class LiveSession extends EventTarget {
   }
 
   terminate(): void {
+    this.connectGeneration++;
+    this.abortTicketFetch();
     this.activeTransport.terminate();
   }
 
   disconnect(): void {
+    this.connectGeneration++;
+    this.abortTicketFetch();
     this.activeTransport.disconnect();
+  }
+
+  private async acquireWebSocketTicket(
+    options: LiveSessionConnectOptions,
+    gen: number,
+  ): Promise<string | null> {
+    const ac = new AbortController();
+    this.ticketAbortController = ac;
+
+    const callerSignal = options.ticketFetchInit?.signal;
+    const onCallerAbort = (): void => {
+      ac.abort(callerSignal?.reason);
+    };
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        ac.abort(callerSignal.reason);
+      } else {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
+
+    try {
+      let rawTicket: string;
+      if (options.getTicket) {
+        rawTicket = await options.getTicket();
+      } else {
+        const res = await fetchWebSocketTicket(options.ticketEndpoint, {
+          ...options.ticketFetchInit,
+          signal: ac.signal,
+        });
+        rawTicket = res.ticket;
+      }
+
+      if (gen !== this.connectGeneration || ac.signal.aborted) {
+        return null;
+      }
+
+      const trimmed = typeof rawTicket === 'string' ? rawTicket.trim() : '';
+      if (!trimmed) {
+        throw new Error('WebSocket ticket provider returned an empty ticket.');
+      }
+      return trimmed;
+    } catch (err) {
+      if (gen !== this.connectGeneration || ac.signal.aborted) {
+        return null;
+      }
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to acquire WebSocket authentication ticket.';
+      this.lastWarning = message;
+      this.initOpts.onWarning?.(message);
+      this.dispatchEvent(
+        new CustomEvent<string>('warning', { detail: message }),
+      );
+      this.emitChange();
+      throw err;
+    } finally {
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+      if (this.ticketAbortController === ac) {
+        this.ticketAbortController = null;
+      }
+    }
+  }
+
+  private abortTicketFetch(): void {
+    if (this.ticketAbortController) {
+      this.ticketAbortController.abort();
+      this.ticketAbortController = null;
+    }
   }
 
   private async maybeExecutePageTool(

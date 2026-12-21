@@ -18,6 +18,7 @@ package main
 
 import (
 	_ "embed"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -26,8 +27,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 	"github.com/ghchinoy/livebridge/browser"
 )
 
@@ -41,6 +44,18 @@ var allowedModels = []string{
 	"gemini-3.5-flash-lite-live-preview",
 }
 
+const defaultMaxSessions = 16
+
+type appOptions struct {
+	hostGuard  *auth.HostGuard
+	sessionCap *auth.SessionCap
+	bootstrap  *auth.LoopbackBootstrap
+}
+
+func listenAddr(port string) string {
+	return auth.LoopbackAddr(port)
+}
+
 func main() {
 	clients, err := livebridge.NewClientPoolFromEnv()
 	if err != nil {
@@ -50,19 +65,30 @@ func main() {
 	diagramsDir := filepath.Join(os.TempDir(), "livebridge-code-assistant-diagrams")
 	port := envOr("PORT", "8083")
 	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
+	addr := listenAddr(port)
 
-	mux, err := newAppMux(clients, rootDir, diagramsDir, model)
+	var opts appOptions
+	if envBool("LOOPBACK_BOOTSTRAP") {
+		opts.bootstrap = auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
+		// Print the single-use URL directly to stderr; never log bootstrap tokens.
+		fmt.Fprintf(os.Stderr, "Open Code Assistant (one-time bootstrap URL): %s\n", opts.bootstrap.BootstrapURL("http://"+addr))
+	}
+
+	handler, err := newAppHandler(clients, rootDir, diagramsDir, model, opts)
 	if err != nil {
 		log.Fatal(err)
 	}
-	addr := ":" + port
-	slog.Info("Code Assistant listening", "url", "http://localhost"+addr, "root", rootDir)
-	log.Fatal(livebridge.NewHTTPServer(addr, mux).ListenAndServe())
+	slog.Info("Code Assistant listening", "url", "http://"+addr, "root", rootDir)
+	log.Fatal(livebridge.NewHTTPServer(addr, handler).ListenAndServe())
 }
 
 var validDiagramFilename = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.png$`)
 
-func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultModel string) (*http.ServeMux, error) {
+func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultModel string) (http.Handler, error) {
+	return newAppHandler(connector, rootDir, diagramsDir, defaultModel, appOptions{})
+}
+
+func newAppHandler(connector livebridge.Connector, rootDir, diagramsDir, defaultModel string, opts appOptions) (http.Handler, error) {
 	absDiagramsDir, err := filepath.Abs(diagramsDir)
 	if err != nil {
 		return nil, err
@@ -70,6 +96,15 @@ func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultMode
 	reg, err := buildCodebaseRegistry(rootDir, absDiagramsDir)
 	if err != nil {
 		return nil, err
+	}
+
+	hostGuard := opts.hostGuard
+	if hostGuard == nil {
+		hostGuard = auth.NewHostGuardFromEnv()
+	}
+	sessionCap := opts.sessionCap
+	if sessionCap == nil {
+		sessionCap = auth.NewSessionCap(defaultMaxSessions)
 	}
 
 	mux := http.NewServeMux()
@@ -80,7 +115,7 @@ func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultMode
 	mux.Handle("GET /livebridge.js", browser.Handler())
 	mux.Handle("GET /diagrams/{name}", newDiagramHandler(absDiagramsDir))
 
-	mux.Handle("GET /ws", livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+	wsHandler := livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
 		Connector: connector,
 		Registry:  reg,
 		Spec: livebridge.SessionSpec{
@@ -102,8 +137,15 @@ func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultMode
 			}
 			return base, nil
 		},
-	}))
-	return mux, nil
+	})
+	// Scope SessionCap to the WebSocket route only so static asset loads never consume session slots.
+	mux.Handle("GET /ws", sessionCap.Middleware(wsHandler))
+
+	var handler http.Handler = mux
+	if opts.bootstrap != nil {
+		handler = opts.bootstrap.Middleware(handler)
+	}
+	return hostGuard.Middleware(handler), nil
 }
 
 func newDiagramHandler(absDiagramsDir string) http.Handler {
@@ -146,4 +188,13 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }

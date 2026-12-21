@@ -179,12 +179,26 @@ export class OpsWatchtowerApp extends LitElement {
 
   private lastTiming = '';
   private lastAlert = '';
+  private ticketAuthEnabled = false;
 
   override connectedCallback(): void {
     super.connectedCallback();
     const ready = this.registerTools();
     this.toolHost.waitForToolsUntil(ready);
     void ready;
+    void this.loadAuthConfig();
+  }
+
+  private async loadAuthConfig(): Promise<void> {
+    try {
+      const res = await fetch('/api/auth-config');
+      if (!res.ok) return;
+      const cfg = (await res.json()) as { ticketAuth?: unknown };
+      this.ticketAuthEnabled = cfg.ticketAuth === true;
+      this.requestUpdate();
+    } catch {
+      // Backend auth-config probe is optional; default to direct WebSocket connect.
+    }
   }
 
   override disconnectedCallback(): void {
@@ -347,6 +361,7 @@ export class OpsWatchtowerApp extends LitElement {
   private async startSession(): Promise<void> {
     await this.live.connect({
       endpoint: '/ws/live',
+      ...(this.ticketAuthEnabled ? { ticketEndpoint: '/api/ticket' } : {}),
       advertisePageTools: true,
       onProactiveAlert: (alert) => {
         this.lastAlert = `${String(alert.source ?? 'ops')}: ${String(alert.summary ?? '')}`;
