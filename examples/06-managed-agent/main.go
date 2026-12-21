@@ -21,12 +21,11 @@ package main
 import (
 	"context"
 	_ "embed"
-	"fmt"
+	"encoding/json"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
-	"strings"
 
 	"github.com/ghchinoy/livebridge"
 	"github.com/ghchinoy/livebridge/auth"
@@ -46,17 +45,6 @@ const (
 - Keep spoken summaries concise and natural.`
 )
 
-type authConfig struct {
-	Authenticator   auth.Authenticator
-	WSAuthenticator auth.Authenticator
-	Bootstrap       *auth.LoopbackBootstrap
-	Tickets         *auth.TicketStore
-	HostGuard       *auth.HostGuard
-	RateLimiter     *auth.IPRateLimiter
-	SessionCap      *auth.SessionCap
-	Mode            string
-}
-
 func main() {
 	ctx := context.Background()
 	clients, err := livebridge.NewClientPoolFromEnv()
@@ -68,116 +56,46 @@ func main() {
 		log.Fatal(err)
 	}
 
-	port := envOr("PORT", "8086")
 	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
 	voice := envOr("GEMINI_VOICE", "Aoede")
 	agent := envOr("GEMINI_MANAGED_AGENT", managedagent.DefaultAgent)
 
-	addr := resolveBindAddr(port)
-	authCfg, err := newAuthConfigFromEnv()
+	guard, err := auth.NewServerGuardFromEnv(auth.ServerGuardConfig{
+		MaxConcurrentSessions:      defaultMaxConcurrentSessions,
+		RequireTicketSecretWithIAP: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	addr, err := guard.ResolveBindAddr(envOr("PORT", "8086"))
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	guard.PrintStartupNotice(os.Stderr, "Managed Agent Voice", addr)
 	slog.Info("Managed Agent Voice listening",
 		"addr", addr,
-		"auth", authCfg.Mode,
+		"auth", guard.Mode(),
 		"model", model,
 		"voice", voice,
 		"agent", agent,
 	)
-	if authCfg.Bootstrap != nil {
-		// Print the single-use startup URL directly to stderr for the local
-		// operator; never emit bootstrap tokens to shared structured logs.
-		_, _ = fmt.Fprintf(os.Stderr, "Open local UI: %s\n", authCfg.Bootstrap.BootstrapURL(localBaseURL(addr)))
-	}
 
-	srv := livebridge.NewHTTPServer(addr, newMux(clients, runner, model, voice, agent, authCfg))
+	srv := livebridge.NewHTTPServer(addr, newMux(clients, runner, model, voice, agent, guard))
 	log.Fatal(srv.ListenAndServe())
-}
-
-func resolveBindAddr(port string) string {
-	if addr := strings.TrimSpace(os.Getenv("LISTEN_ADDR")); addr != "" {
-		return addr
-	}
-	return auth.LoopbackAddr(port)
-}
-
-func localBaseURL(addr string) string {
-	if strings.HasPrefix(addr, ":") {
-		return "http://127.0.0.1" + addr
-	}
-	return "http://" + addr
-}
-
-func newAuthConfigFromEnv() (authConfig, error) {
-	hostGuard := auth.NewHostGuardFromEnv()
-	sessionCap := auth.NewSessionCap(defaultMaxConcurrentSessions)
-
-	if strings.TrimSpace(os.Getenv(auth.EnvIAPAudience)) != "" {
-		iapAuth, err := auth.NewIAPAuthenticatorFromEnv()
-		if err != nil {
-			return authConfig{}, err
-		}
-		tickets, err := auth.NewTicketStoreFromEnv()
-		if err != nil {
-			return authConfig{}, err
-		}
-		rateLimiter := auth.NewIPRateLimiter(auth.RateLimitConfig{
-			TrustProxyHeaders: true,
-			TrustedProxyHops:  1,
-		})
-		return authConfig{
-			Authenticator:   iapAuth,
-			WSAuthenticator: auth.AnyAuthenticator(iapAuth, tickets),
-			Tickets:         tickets,
-			HostGuard:       hostGuard,
-			RateLimiter:     rateLimiter,
-			SessionCap:      sessionCap,
-			Mode:            "iap",
-		}, nil
-	}
-
-	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
-	rateLimiter := auth.NewIPRateLimiter(auth.RateLimitConfig{})
-	return authConfig{
-		Authenticator:   bootstrap,
-		WSAuthenticator: bootstrap,
-		Bootstrap:       bootstrap,
-		HostGuard:       hostGuard,
-		RateLimiter:     rateLimiter,
-		SessionCap:      sessionCap,
-		Mode:            "loopback-bootstrap",
-	}, nil
 }
 
 func newMux(
 	connector livebridge.Connector,
 	runner managedagent.Runner,
 	model, voice, agent string,
-	cfg authConfig,
+	guard *auth.ServerGuard,
 ) http.Handler {
 	artifacts := managedagent.NewArtifactStore(managedagent.DefaultMaxArtifacts)
-
-	hostGuard := cfg.HostGuard
-	if hostGuard == nil {
-		hostGuard = auth.NewHostGuardFromEnv()
-	}
-	rateLimiter := cfg.RateLimiter
-	if rateLimiter == nil {
-		rateLimiter = auth.NewIPRateLimiter(auth.RateLimitConfig{})
-	}
-	sessionCap := cfg.SessionCap
-	if sessionCap == nil {
-		sessionCap = auth.NewSessionCap(defaultMaxConcurrentSessions)
-	}
-	authenticator := cfg.Authenticator
-	if authenticator == nil && cfg.Bootstrap != nil {
-		authenticator = cfg.Bootstrap
-	}
-	wsAuthenticator := cfg.WSAuthenticator
-	if wsAuthenticator == nil {
-		wsAuthenticator = authenticator
+	if guard == nil {
+		guard = auth.NewServerGuard(auth.ServerGuardConfig{
+			MaxConcurrentSessions: defaultMaxConcurrentSessions,
+		})
 	}
 
 	indexHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -186,20 +104,24 @@ func newMux(
 	})
 
 	mux := http.NewServeMux()
+	guard.MountAuthRoutes(mux)
 	mux.Handle("GET /{$}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Bootstrap != nil && r.URL.Query().Has(auth.DefaultBootstrapQueryParam) {
-			cfg.Bootstrap.Middleware(indexHandler).ServeHTTP(w, r)
+		if guard.Bootstrap() != nil && r.URL.Query().Has(auth.DefaultBootstrapQueryParam) {
+			guard.Bootstrap().Middleware(indexHandler).ServeHTTP(w, r)
 			return
 		}
 		indexHandler.ServeHTTP(w, r)
 	}))
 	mux.Handle("GET /livebridge.js", browser.Handler())
-	if cfg.Tickets != nil {
-		mux.Handle("POST /api/ticket",
-			rateLimiter.Middleware(auth.Middleware(authenticator, cfg.Tickets.IssueHandler(nil))),
-		)
-	}
-	mux.Handle("GET /api/artifacts/{id}", auth.Middleware(authenticator, artifacts.Handler()))
+	mux.HandleFunc("GET /api/auth-config", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ticketAuth": guard.Tickets() != nil,
+			"mode":       guard.Mode(),
+		})
+	})
+	mux.Handle("GET /api/artifacts/{id}", guard.ProtectHTTP(artifacts.Handler()))
 
 	wsHandler := livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
 		Connector: connector,
@@ -219,13 +141,9 @@ func newMux(
 			NonBlocking:   true,
 		}),
 	})
-	mux.Handle("GET /ws/live",
-		rateLimiter.Middleware(
-			auth.Middleware(wsAuthenticator, sessionCap.Middleware(wsHandler)),
-		),
-	)
+	mux.Handle("GET /ws/live", guard.ProtectWS(wsHandler))
 
-	return hostGuard.Middleware(mux)
+	return guard.GuardMux(mux)
 }
 
 func envOr(key, fallback string) string {

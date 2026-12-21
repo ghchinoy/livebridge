@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +37,40 @@ import (
 	"github.com/ghchinoy/livebridge"
 	"github.com/ghchinoy/livebridge/auth"
 )
+
+func redeemBootstrapClient(t *testing.T, srv *httptest.Server, guard *auth.ServerGuard) (*http.Client, http.Header) {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New failed: %v", err)
+	}
+	client := &http.Client{
+		Jar: jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(guard.BootstrapURL(srv.URL))
+	if err != nil {
+		t.Fatalf("bootstrap GET failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("bootstrap status = %d, want %d", resp.StatusCode, http.StatusSeeOther)
+	}
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("url.Parse failed: %v", err)
+	}
+	var pairs []string
+	for _, c := range jar.Cookies(u) {
+		pairs = append(pairs, c.Name+"="+c.Value)
+	}
+	if len(pairs) == 0 {
+		t.Fatal("expected bootstrap cookie")
+	}
+	return client, http.Header{"Cookie": {strings.Join(pairs, "; ")}}
+}
 
 func TestCodeAssistant_ConfinementToolsAndAvatarQuery(t *testing.T) {
 	root := t.TempDir()
@@ -107,15 +143,17 @@ func TestCodeAssistant_ConfinementToolsAndAvatarQuery(t *testing.T) {
 
 	sess := &toolFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
 	fc := &toolFakeConnector{session: sess}
-	mux, err := newAppMux(fc, root, diagrams, livebridge.DefaultModel)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{MaxConcurrentSessions: defaultMaxSessions})
+	mux, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, guard)
 	if err != nil {
-		t.Fatalf("newAppMux(%q) failed: %v", root, err)
+		t.Fatalf("newAppHandler(%q) failed: %v", root, err)
 	}
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
+	_, wsHeaders := redeemBootstrapClient(t, srv, guard)
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?avatar=Kira"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err != nil {
 		t.Fatalf("websocket.Dial(%q) failed: %v", wsURL, err)
 	}
@@ -500,15 +538,17 @@ func TestCodeAssistant_GenerateDiagramRouteAndPayload(t *testing.T) {
 
 	sess := &toolFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
 	fc := &toolFakeConnector{session: sess}
-	mux, err := newAppMux(fc, root, diagrams, livebridge.DefaultModel)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{MaxConcurrentSessions: defaultMaxSessions})
+	mux, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, guard)
 	if err != nil {
-		t.Fatalf("newAppMux failed: %v", err)
+		t.Fatalf("newAppHandler failed: %v", err)
 	}
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
+	client, wsHeaders := redeemBootstrapClient(t, srv, guard)
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err != nil {
 		t.Fatalf("websocket.Dial(%q) failed: %v", wsURL, err)
 	}
@@ -572,7 +612,7 @@ func TestCodeAssistant_GenerateDiagramRouteAndPayload(t *testing.T) {
 			t.Errorf("upstream FunctionResponse JSON size = %d bytes, want < 4096 bytes", len(marshaled))
 		}
 
-		httpResp, err := http.Get(srv.URL + imageURL)
+		httpResp, err := client.Get(srv.URL + imageURL)
 		if err != nil {
 			t.Fatalf("GET %s failed: %v", imageURL, err)
 		}
@@ -631,18 +671,15 @@ func TestCodeAssistant_DiagramRouteConfinement(t *testing.T) {
 
 	sess := &toolFakeSession{recvCh: make(chan *genai.LiveServerMessage, 1), done: make(chan struct{})}
 	fc := &toolFakeConnector{session: sess}
-	mux, err := newAppMux(fc, root, diagrams, livebridge.DefaultModel)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{MaxConcurrentSessions: defaultMaxSessions})
+	mux, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, guard)
 	if err != nil {
-		t.Fatalf("newAppMux failed: %v", err)
+		t.Fatalf("newAppHandler failed: %v", err)
 	}
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client, _ := redeemBootstrapClient(t, srv, guard)
 
 	// Valid PNG succeeds.
 	resp, err := client.Get(srv.URL + "/diagrams/ok.png")
@@ -819,19 +856,18 @@ func BenchmarkGenerateDiagramFunctionResponseMarshal(b *testing.B) {
 }
 
 func TestCodeAssistant_AuthLoopbackHostGuardAndScopedSessionCap(t *testing.T) {
-	if got := listenAddr("8083"); got != "127.0.0.1:8083" {
-		t.Fatalf("listenAddr(\"8083\") = %q, want %q", got, "127.0.0.1:8083")
-	}
-
+	t.Setenv(auth.EnvBindAddr, "")
 	root := t.TempDir()
 	diagrams := t.TempDir()
 	sess := &toolFakeSession{recvCh: make(chan *genai.LiveServerMessage, 4), done: make(chan struct{})}
 	fc := &toolFakeConnector{session: sess}
 
-	capLimit := auth.NewSessionCap(1)
-	handler, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, appOptions{
-		sessionCap: capLimit,
-	})
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{MaxConcurrentSessions: 1})
+	if got, err := guard.ResolveBindAddr("8083"); err != nil || got != "127.0.0.1:8083" {
+		t.Fatalf("ResolveBindAddr(\"8083\") = (%q, %v), want (127.0.0.1:8083, nil)", got, err)
+	}
+
+	handler, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, guard)
 	if err != nil {
 		t.Fatalf("newAppHandler failed: %v", err)
 	}
@@ -853,9 +889,30 @@ func TestCodeAssistant_AuthLoopbackHostGuardAndScopedSessionCap(t *testing.T) {
 		t.Fatalf("foreign Host status = %d, want %d", resp.StatusCode, http.StatusMisdirectedRequest)
 	}
 
-	// Open 1 WebSocket session to saturate SessionCap(1).
+	// Default LoopbackBootstrap rejects unauthenticated HTTP and WS requests with 401 without consuming SessionCap.
+	for _, path := range []string{"/", "/livebridge.js"} {
+		unauthResp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("unauthenticated GET %s failed: %v", path, err)
+		}
+		_ = unauthResp.Body.Close()
+		if unauthResp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated GET %s = %d, want 401", path, unauthResp.StatusCode)
+		}
+	}
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
-	conn1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	_, unauthWS, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err == nil || unauthWS == nil || unauthWS.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if unauthWS != nil {
+			status = unauthWS.StatusCode
+		}
+		t.Fatalf("unauthenticated WS status = %d (err=%v), want 401", status, err)
+	}
+
+	// Redeem single-use bootstrap cookie, then open 1 WebSocket session to saturate SessionCap(1).
+	client, wsHeaders := redeemBootstrapClient(t, srv, guard)
+	conn1, _, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err != nil {
 		t.Fatalf("first websocket.Dial failed: %v", err)
 	}
@@ -867,8 +924,8 @@ func TestCodeAssistant_AuthLoopbackHostGuardAndScopedSessionCap(t *testing.T) {
 		t.Fatalf("read session_info: %v", err)
 	}
 
-	// Second concurrent WebSocket upgrade must be rejected with 503 Service Unavailable.
-	_, wsResp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	// Second concurrent authenticated WebSocket upgrade must be rejected with 503 Service Unavailable.
+	_, wsResp, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err == nil {
 		t.Fatal("expected second concurrent WebSocket dial to fail under SessionCap(1)")
 	}
@@ -880,9 +937,9 @@ func TestCodeAssistant_AuthLoopbackHostGuardAndScopedSessionCap(t *testing.T) {
 		t.Fatalf("second WS status = %d, want %d", status, http.StatusServiceUnavailable)
 	}
 
-	// Static routes must NOT consume SessionCap slots while WS is saturated.
+	// Authenticated static routes must NOT consume SessionCap slots while WS is saturated.
 	for _, path := range []string{"/", "/livebridge.js"} {
-		r, err := http.Get(srv.URL + path)
+		r, err := client.Get(srv.URL + path)
 		if err != nil {
 			t.Fatalf("GET %s failed: %v", path, err)
 		}
@@ -890,25 +947,5 @@ func TestCodeAssistant_AuthLoopbackHostGuardAndScopedSessionCap(t *testing.T) {
 		if r.StatusCode != http.StatusOK {
 			t.Errorf("GET %s while WS cap saturated = %d, want 200", path, r.StatusCode)
 		}
-	}
-
-	// Optional LoopbackBootstrap requires bootstrap redemption before serving routes.
-	boot := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
-	bootHandler, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, appOptions{
-		bootstrap: boot,
-	})
-	if err != nil {
-		t.Fatalf("newAppHandler(bootstrap) failed: %v", err)
-	}
-	bootSrv := httptest.NewServer(bootHandler)
-	defer bootSrv.Close()
-
-	unauthResp, err := http.Get(bootSrv.URL + "/")
-	if err != nil {
-		t.Fatalf("GET / without bootstrap failed: %v", err)
-	}
-	_ = unauthResp.Body.Close()
-	if unauthResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("GET / without bootstrap = %d, want 401", unauthResp.StatusCode)
 	}
 }

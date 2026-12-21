@@ -303,4 +303,42 @@ describe('LiveSession & LiveSessionController ticket lifecycle', () => {
       el.remove();
     }
   });
+
+  it('LiveSessionController exposes lastWarning and requests host update on 401 ticket failure', async () => {
+    vi.stubGlobal('WebSocket', TicketMockWebSocket);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('Unauthorized', { status: 401 })),
+    );
+
+    class TicketWarnHost extends LitElement {
+      readonly ctrl = new LiveSessionController(this, { mode: 'audio' });
+      override render() {
+        return html`<div class="warn">${this.ctrl.lastWarning}</div>`;
+      }
+    }
+    const tag = 'ticket-warn-host';
+    if (!customElements.get(tag)) {
+      customElements.define(tag, TicketWarnHost);
+    }
+    const el = document.createElement(tag) as TicketWarnHost;
+    document.body.appendChild(el);
+    try {
+      await expect(
+        el.ctrl.connect({
+          endpoint: '/ws/live',
+          ticketEndpoint: '/api/ticket',
+          autoStartMic: false,
+        }),
+      ).rejects.toBeInstanceOf(WebSocketTicketError);
+
+      await el.updateComplete;
+      expect(el.ctrl.lastWarning).toContain('401');
+      expect(el.shadowRoot?.querySelector('.warn')?.textContent).toContain(
+        '401',
+      );
+    } finally {
+      el.remove();
+    }
+  });
 });

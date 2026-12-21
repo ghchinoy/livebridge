@@ -153,6 +153,14 @@ export class OpsWatchtowerApp extends LitElement {
       font-size: 0.8rem;
       color: #94a3b8;
     }
+    .warning {
+      font-size: 0.84rem;
+      color: #fde68a;
+      background: #451a03;
+      border: 1px solid #b45309;
+      border-radius: 10px;
+      padding: 0.55rem 0.75rem;
+    }
     input {
       flex: 1;
       padding: 0.5rem 0.75rem;
@@ -359,21 +367,31 @@ export class OpsWatchtowerApp extends LitElement {
   }
 
   private async startSession(): Promise<void> {
-    await this.live.connect({
-      endpoint: '/ws/live',
-      ...(this.ticketAuthEnabled ? { ticketEndpoint: '/api/ticket' } : {}),
-      advertisePageTools: true,
-      onProactiveAlert: (alert) => {
-        this.lastAlert = `${String(alert.source ?? 'ops')}: ${String(alert.summary ?? '')}`;
-        this.requestUpdate();
-      },
-      onCustomMessage: (msg) => {
-        if (msg.type === 'tool_timing') {
-          this.lastTiming = `${String(msg.name)}: ${String(msg.execMs)}ms page / ${String(msg.roundTripMs)}ms RTT`;
+    this.live.session.lastWarning = '';
+    this.requestUpdate();
+    try {
+      await this.live.connect({
+        endpoint: '/ws/live',
+        ...(this.ticketAuthEnabled ? { ticketEndpoint: '/api/ticket' } : {}),
+        advertisePageTools: true,
+        onProactiveAlert: (alert) => {
+          this.lastAlert = `${String(alert.source ?? 'ops')}: ${String(alert.summary ?? '')}`;
           this.requestUpdate();
-        }
-      },
-    });
+        },
+        onCustomMessage: (msg) => {
+          if (msg.type === 'tool_timing') {
+            this.lastTiming = `${String(msg.name)}: ${String(msg.execMs)}ms page / ${String(msg.roundTripMs)}ms RTT`;
+            this.requestUpdate();
+          }
+        },
+      });
+    } catch (err) {
+      if (!this.live.lastWarning) {
+        this.live.session.lastWarning =
+          err instanceof Error ? err.message : String(err);
+      }
+      this.requestUpdate();
+    }
   }
 
   private async simulateIncident(): Promise<void> {
@@ -434,6 +452,11 @@ export class OpsWatchtowerApp extends LitElement {
             <strong>04 · Ops Watchtower</strong>
             <span class="meta">${this.live.status}</span>
           </div>
+          ${this.live.lastWarning
+            ? html`<div class="warning" role="alert">
+                ${this.live.lastWarning}
+              </div>`
+            : null}
           <div class="row">
             <button
               class="primary"

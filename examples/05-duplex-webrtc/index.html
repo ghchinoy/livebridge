@@ -273,6 +273,10 @@
             Silent Seed Input (optional)
             <textarea id="seed" placeholder="Optional silent context injected at session start (disables greetFirst)..."></textarea>
           </label>
+          <label>
+            Bearer Auth Token (optional; required when AUTH_TOKEN is set)
+            <input id="auth-token" type="password" autocomplete="off" placeholder="Optional AUTH_TOKEN for /api/live/duplex..." />
+          </label>
         </div>
 
         <div class="row">
@@ -366,7 +370,11 @@
         },
       ]);
       toolHost.waitForToolsUntil(toolsReady);
-      window.addEventListener('beforeunload', () => toolHost.unregisterAll());
+      window.addEventListener('beforeunload', () => {
+        toolHost.unregisterAll();
+        const tokenInput = el('auth-token');
+        if (tokenInput) tokenInput.value = '';
+      });
 
       const session = new LiveSession({ mode: 'audio', toolHost });
 
@@ -527,35 +535,46 @@
         const thinking = el('thinking').value;
         const systemInstruction = el('instruction').value.trim();
         const silentSeedInput = el('seed').value.trim();
+        const authToken = el('auth-token').value.trim();
         const googleSearch = el('gsearch').checked;
 
         session.lastWarning = '';
         renderWarning('');
 
-        await session.connect({
-          transport: 'webrtc',
-          endpoint: '/api/live/duplex',
-          advertisePageTools: true,
-          initialPayload: {
-            liveModel: model,
-            voiceName: voice,
-            languageCode: 'en-US',
-            ...(thinking ? { thinkingLevel: thinking } : {}),
-            ...(systemInstruction ? { systemInstruction } : {}),
-            enableGoogleSearch: googleSearch,
-          },
-          duplex: {
-            backchannel,
-            interruption,
-            ...(silentSeedInput ? { silentSeedInput } : {}),
-            enableVisualHud: true,
-            ...(model !== 'gemini-live-duplex-1'
-              ? { greetFirst: !silentSeedInput }
+        try {
+          await session.connect({
+            transport: 'webrtc',
+            endpoint: '/api/live/duplex',
+            ...(authToken
+              ? { headers: { Authorization: `Bearer ${authToken}` } }
               : {}),
-          },
-          onUsage: (usage) => renderUsage(usage),
-        });
-        hudChannel = session.createHudChannel();
+            advertisePageTools: true,
+            initialPayload: {
+              liveModel: model,
+              voiceName: voice,
+              languageCode: 'en-US',
+              ...(thinking ? { thinkingLevel: thinking } : {}),
+              ...(systemInstruction ? { systemInstruction } : {}),
+              enableGoogleSearch: googleSearch,
+            },
+            duplex: {
+              backchannel,
+              interruption,
+              ...(silentSeedInput ? { silentSeedInput } : {}),
+              enableVisualHud: true,
+              ...(model !== 'gemini-live-duplex-1'
+                ? { greetFirst: !silentSeedInput }
+                : {}),
+            },
+            onUsage: (usage) => renderUsage(usage),
+          });
+          hudChannel = session.createHudChannel();
+        } catch (err) {
+          renderWarning(
+            session.lastWarning ||
+              (err instanceof Error ? err.message : String(err)),
+          );
+        }
       };
 
       el('mic').onclick = () => session.toggleMic();

@@ -89,6 +89,15 @@
       .turn.sandbox .turn-speaker { color: #a7f3d0; }
       #artifacts { display: flex; gap: 0.75rem; flex-wrap: wrap; }
       #artifacts img { max-width: 240px; border-radius: 10px; border: 1px solid var(--border); }
+      .warning {
+        font-size: 0.85rem;
+        color: #fde68a;
+        background: #451a03;
+        border: 1px solid #b45309;
+        border-radius: 10px;
+        padding: 0.55rem 0.8rem;
+      }
+      .warning[hidden] { display: none; }
       form { display: flex; gap: 0.5rem; }
       input {
         flex: 1;
@@ -111,6 +120,7 @@
         <button id="mic" disabled>Mute Mic</button>
         <button id="end" class="danger" disabled>End Session</button>
       </div>
+      <div id="warning" class="warning" role="alert" hidden></div>
       <div id="transcript" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation transcript" tabindex="0"></div>
       <div id="artifacts" aria-label="Sandbox artifacts"></div>
       <form id="text-form">
@@ -125,6 +135,28 @@
       const el = (id) => document.getElementById(id);
       const session = new LiveSession({ mode: 'audio' });
       const sandboxSteps = [];
+      let ticketAuthEnabled = false;
+
+      const renderWarning = (message) => {
+        const banner = el('warning');
+        if (!banner) return;
+        const text = (message ?? session.lastWarning ?? '').trim();
+        banner.textContent = text;
+        banner.hidden = !text;
+      };
+
+      const loadAuthConfig = async () => {
+        try {
+          if (typeof fetch !== 'function') return;
+          const res = await fetch('/api/auth-config');
+          if (!res.ok) return;
+          const cfg = await res.json();
+          ticketAuthEnabled = cfg?.ticketAuth === true;
+        } catch {
+          // Optional endpoint probe; default to cookie / direct WebSocket connect.
+        }
+      };
+      void loadAuthConfig();
 
       const renderTranscript = () => {
         const pane = el('transcript');
@@ -178,6 +210,10 @@
         }
       };
 
+      session.addEventListener('warning', (e) => {
+        renderWarning(e.detail || session.lastWarning);
+      });
+
       session.addEventListener('change', () => {
         const active = session.isConnected && !session.isTerminating;
         const connecting = session.status === 'Connecting...';
@@ -190,13 +226,27 @@
         el('end').disabled = !active;
         el('send').disabled = !active;
         renderTranscript();
+        renderWarning(session.lastWarning);
       });
 
       el('start').addEventListener('click', () => {
         sandboxSteps.length = 0;
         el('artifacts').replaceChildren();
+        session.lastWarning = '';
+        renderWarning('');
         renderTranscript();
-        session.connect({ endpoint: '/ws/live', onCustomMessage });
+        void session
+          .connect({
+            endpoint: '/ws/live',
+            ...(ticketAuthEnabled ? { ticketEndpoint: '/api/ticket' } : {}),
+            onCustomMessage,
+          })
+          .catch((err) => {
+            renderWarning(
+              session.lastWarning ||
+                (err instanceof Error ? err.message : String(err)),
+            );
+          });
       });
       el('mic').addEventListener('click', () => session.toggleMic());
       el('end').addEventListener('click', () => session.terminate());

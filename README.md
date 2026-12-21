@@ -171,7 +171,7 @@ Compared against the minimal, runnable raw `genai.Live.Connect` voice baseline i
 | :--- | :--- | ---: | ---: | :--- |
 | [`benchmarks/raw-minimal-voice`](benchmarks/raw-minimal-voice/) | 2 files | 753 | 698 | Raw `genai.Live.Connect` + `gorilla/websocket` + inline Web Audio (`main.go`, `index.html`). |
 | [`examples/01-minimal-voice`](examples/01-minimal-voice/) | 2 files | 235 | 218 | Same 24 kHz voice assistant on `livebridge` + `livebridge/browser` (`main.go`, `index.html`). |
-| [`examples/03-code-assistant`](examples/03-code-assistant/) | 3 files | 741 | 682 | Sandboxed workspace tools (`os.OpenRoot`), Graphviz diagrams, Google Search, and optional avatar mode (`main.go`, `tools.go`, `index.html`). |
+| [`examples/03-code-assistant`](examples/03-code-assistant/) | 3 files | 711 | 659 | Sandboxed workspace tools (`os.OpenRoot`), Graphviz diagrams, Google Search, `auth.ServerGuard`, and optional avatar mode (`main.go`, `tools.go`, `index.html`). |
 
 ---
 

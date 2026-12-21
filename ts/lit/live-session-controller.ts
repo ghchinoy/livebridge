@@ -46,6 +46,10 @@ export class LiveSessionController implements ReactiveController {
         init.onStateChange?.();
         this.host.requestUpdate();
       },
+      onWarning: (message) => {
+        init.onWarning?.(message);
+        this.host.requestUpdate();
+      },
     });
     host.addController(this);
   }
@@ -116,6 +120,10 @@ export class LiveSessionController implements ReactiveController {
 
   get micRms(): number {
     return this.session.micRms;
+  }
+
+  get lastWarning(): string {
+    return this.session.lastWarning;
   }
 
   hostConnected(): void {}

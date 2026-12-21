@@ -69,11 +69,9 @@ func TestManagedAgentVoiceServer_RoutesAndToolDelegation(t *testing.T) {
 		done:      make(chan struct{}),
 	}
 	conn := &stubConnector{s: sess}
-	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
-	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
-		Authenticator: bootstrap,
-		Bootstrap:     bootstrap,
-	}))
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{MaxConcurrentSessions: defaultMaxConcurrentSessions})
+	bootstrap := guard.Bootstrap()
+	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, guard))
 	defer srv.Close()
 
 	for _, path := range []string{"/", "/livebridge.js"} {
@@ -173,11 +171,9 @@ func TestManagedAgentVoiceServer_UnauthenticatedRejected(t *testing.T) {
 		toolResps: make(chan *genai.FunctionResponse, 4),
 		done:      make(chan struct{}),
 	}}
-	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
-	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
-		Authenticator: bootstrap,
-		Bootstrap:     bootstrap,
-	}))
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{MaxConcurrentSessions: defaultMaxConcurrentSessions})
+	bootstrap := guard.Bootstrap()
+	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, guard))
 	defer srv.Close()
 
 	// Unauthenticated WebSocket upgrade must fail with 401 Unauthorized.
@@ -236,10 +232,9 @@ func TestManagedAgentVoiceServer_HostGuardRateLimitAndSessionCap(t *testing.T) {
 	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
 
 	t.Run("HostGuard rejects DNS-rebinding Host", func(t *testing.T) {
-		handler := newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
-			Authenticator: bootstrap,
-			Bootstrap:     bootstrap,
-		})
+		handler := newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent,
+			auth.NewServerGuard(auth.ServerGuardConfig{Bootstrap: bootstrap}),
+		)
 		req := httptest.NewRequest(http.MethodGet, "http://evil.example/ws/live", nil)
 		req.Host = "evil.example"
 		rr := httptest.NewRecorder()
@@ -251,11 +246,12 @@ func TestManagedAgentVoiceServer_HostGuardRateLimitAndSessionCap(t *testing.T) {
 
 	t.Run("SessionCap bounds concurrent WebSocket sessions", func(t *testing.T) {
 		bs := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
-		srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
-			Authenticator: bs,
-			Bootstrap:     bs,
-			SessionCap:    auth.NewSessionCap(1),
-		}))
+		srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent,
+			auth.NewServerGuard(auth.ServerGuardConfig{
+				Bootstrap:             bs,
+				MaxConcurrentSessions: 1,
+			}),
+		))
 		defer srv.Close()
 
 		cookie := redeemBootstrapCookie(t, srv.URL, bs)
@@ -289,14 +285,15 @@ func TestManagedAgentVoiceServer_HostGuardRateLimitAndSessionCap(t *testing.T) {
 
 	t.Run("IPRateLimiter throttles /ws/live bursts", func(t *testing.T) {
 		bs := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
-		handler := newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
-			Authenticator: bs,
-			Bootstrap:     bs,
-			RateLimiter: auth.NewIPRateLimiter(auth.RateLimitConfig{
-				RequestsPerMinute: 1,
-				Burst:             1,
+		handler := newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent,
+			auth.NewServerGuard(auth.ServerGuardConfig{
+				Bootstrap: bs,
+				RateLimiter: auth.NewIPRateLimiter(auth.RateLimitConfig{
+					RequestsPerMinute: 1,
+					Burst:             1,
+				}),
 			}),
-		})
+		)
 
 		// First unauthenticated request consumes the single burst token and fails auth (401).
 		req1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8086/ws/live", nil)
@@ -334,12 +331,25 @@ func TestManagedAgentVoiceServer_IAPTicketMode(t *testing.T) {
 	})
 	tickets := auth.NewTicketStore(auth.TicketConfig{})
 
-	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent, authConfig{
-		Authenticator:   stubIAP,
-		WSAuthenticator: auth.AnyAuthenticator(stubIAP, tickets),
-		Tickets:         tickets,
-	}))
+	srv := httptest.NewServer(newMux(conn, stubRunner{}, livebridge.DefaultModel, "Aoede", managedagent.DefaultAgent,
+		auth.NewServerGuard(auth.ServerGuardConfig{
+			Authenticator: stubIAP,
+			Tickets:       tickets,
+		}),
+	))
 	defer srv.Close()
+
+	// /api/auth-config advertises ticketAuth: true in IAP+ticket mode.
+	cfgResp, err := http.Get(srv.URL + "/api/auth-config")
+	if err != nil {
+		t.Fatalf("GET /api/auth-config failed: %v", err)
+	}
+	var cfgBody map[string]any
+	_ = json.NewDecoder(cfgResp.Body).Decode(&cfgBody)
+	_ = cfgResp.Body.Close()
+	if cfgResp.StatusCode != http.StatusOK || cfgBody["ticketAuth"] != true {
+		t.Fatalf("GET /api/auth-config = %d %+v, want 200 ticketAuth=true", cfgResp.StatusCode, cfgBody)
+	}
 
 	// Unauthenticated POST /api/ticket fails with 401.
 	unauthResp, err := http.Post(srv.URL+"/api/ticket", "application/json", nil)
@@ -400,14 +410,24 @@ func TestManagedAgentVoiceServer_IAPTicketMode(t *testing.T) {
 }
 
 func TestResolveBindAddr(t *testing.T) {
-	t.Setenv("LISTEN_ADDR", "")
-	if got := resolveBindAddr("8086"); got != "127.0.0.1:8086" {
-		t.Errorf("resolveBindAddr(\"8086\") = %q, want %q", got, "127.0.0.1:8086")
+	loopbackGuard := auth.NewServerGuard(auth.ServerGuardConfig{})
+	t.Setenv(auth.EnvBindAddr, "")
+	if got, err := loopbackGuard.ResolveBindAddr("8086"); err != nil || got != "127.0.0.1:8086" {
+		t.Errorf("ResolveBindAddr(\"8086\") = (%q, %v), want (127.0.0.1:8086, nil)", got, err)
 	}
 
-	t.Setenv("LISTEN_ADDR", ":9090")
-	if got := resolveBindAddr("8086"); got != ":9090" {
-		t.Errorf("resolveBindAddr with LISTEN_ADDR=:9090 = %q, want %q", got, ":9090")
+	t.Setenv(auth.EnvBindAddr, ":9090")
+	if _, err := loopbackGuard.ResolveBindAddr("8086"); err == nil {
+		t.Error("ResolveBindAddr(:9090) in loopback mode succeeded, want fail-closed error")
+	}
+
+	prodGuard := auth.NewServerGuard(auth.ServerGuardConfig{
+		Authenticator: auth.AuthenticatorFunc(func(*http.Request) (auth.Identity, error) {
+			return auth.Identity{Subject: "user"}, nil
+		}),
+	})
+	if got, err := prodGuard.ResolveBindAddr("8086"); err != nil || got != ":9090" {
+		t.Errorf("ResolveBindAddr(:9090) in prod mode = (%q, %v), want (:9090, nil)", got, err)
 	}
 }
 

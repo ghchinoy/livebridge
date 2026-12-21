@@ -18,7 +18,6 @@ package main
 
 import (
 	_ "embed"
-	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -27,7 +26,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/ghchinoy/livebridge"
 	"github.com/ghchinoy/livebridge/auth"
@@ -37,23 +35,14 @@ import (
 //go:embed index.html
 var indexHTML []byte
 
-const persona = `You are an expert Software Development Assistant and codebase explorer. You have access to workspace tools (list_directory, read_file, generate_diagram) and Google Search. Answer concisely in natural spoken prose; summarize code rather than reading raw syntax aloud.`
+const (
+	defaultMaxSessions = 16
+	persona            = `You are an expert Software Development Assistant and codebase explorer. You have access to workspace tools (list_directory, read_file, generate_diagram) and Google Search. Answer concisely in natural spoken prose; summarize code rather than reading raw syntax aloud.`
+)
 
 var allowedModels = []string{
 	livebridge.DefaultModel,
 	"gemini-3.5-flash-lite-live-preview",
-}
-
-const defaultMaxSessions = 16
-
-type appOptions struct {
-	hostGuard  *auth.HostGuard
-	sessionCap *auth.SessionCap
-	bootstrap  *auth.LoopbackBootstrap
-}
-
-func listenAddr(port string) string {
-	return auth.LoopbackAddr(port)
 }
 
 func main() {
@@ -61,34 +50,32 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	rootDir := envOr("WORKSPACE_ROOT", ".")
-	diagramsDir := filepath.Join(os.TempDir(), "livebridge-code-assistant-diagrams")
-	port := envOr("PORT", "8083")
-	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
-	addr := listenAddr(port)
-
-	var opts appOptions
-	if envBool("LOOPBACK_BOOTSTRAP") {
-		opts.bootstrap = auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
-		// Print the single-use URL directly to stderr; never log bootstrap tokens.
-		fmt.Fprintf(os.Stderr, "Open Code Assistant (one-time bootstrap URL): %s\n", opts.bootstrap.BootstrapURL("http://"+addr))
-	}
-
-	handler, err := newAppHandler(clients, rootDir, diagramsDir, model, opts)
+	guard, err := auth.NewServerGuardFromEnv(auth.ServerGuardConfig{
+		MaxConcurrentSessions: defaultMaxSessions,
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	slog.Info("Code Assistant listening", "url", "http://"+addr, "root", rootDir)
+	rootDir := envOr("WORKSPACE_ROOT", ".")
+	diagramsDir := filepath.Join(os.TempDir(), "livebridge-code-assistant-diagrams")
+	model := envOr("GEMINI_LIVE_MODEL", livebridge.DefaultModel)
+	addr, err := guard.ResolveBindAddr(envOr("PORT", "8083"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	handler, err := newAppHandler(clients, rootDir, diagramsDir, model, guard)
+	if err != nil {
+		log.Fatal(err)
+	}
+	guard.PrintStartupNotice(os.Stderr, "Code Assistant", addr)
+	slog.Info("Code Assistant listening", "url", auth.LocalBaseURL(addr), "auth", guard.Mode(), "root", rootDir)
 	log.Fatal(livebridge.NewHTTPServer(addr, handler).ListenAndServe())
 }
 
 var validDiagramFilename = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.png$`)
 
-func newAppMux(connector livebridge.Connector, rootDir, diagramsDir, defaultModel string) (http.Handler, error) {
-	return newAppHandler(connector, rootDir, diagramsDir, defaultModel, appOptions{})
-}
-
-func newAppHandler(connector livebridge.Connector, rootDir, diagramsDir, defaultModel string, opts appOptions) (http.Handler, error) {
+func newAppHandler(connector livebridge.Connector, rootDir, diagramsDir, defaultModel string, guard *auth.ServerGuard) (http.Handler, error) {
 	absDiagramsDir, err := filepath.Abs(diagramsDir)
 	if err != nil {
 		return nil, err
@@ -97,23 +84,20 @@ func newAppHandler(connector livebridge.Connector, rootDir, diagramsDir, default
 	if err != nil {
 		return nil, err
 	}
-
-	hostGuard := opts.hostGuard
-	if hostGuard == nil {
-		hostGuard = auth.NewHostGuardFromEnv()
-	}
-	sessionCap := opts.sessionCap
-	if sessionCap == nil {
-		sessionCap = auth.NewSessionCap(defaultMaxSessions)
+	if guard == nil {
+		guard = auth.NewServerGuard(auth.ServerGuardConfig{
+			MaxConcurrentSessions: defaultMaxSessions,
+		})
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+	guard.MountAuthRoutes(mux)
+	mux.Handle("GET /{$}", guard.ProtectHTTP(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
-	})
-	mux.Handle("GET /livebridge.js", browser.Handler())
-	mux.Handle("GET /diagrams/{name}", newDiagramHandler(absDiagramsDir))
+	})))
+	mux.Handle("GET /livebridge.js", guard.ProtectHTTP(browser.Handler()))
+	mux.Handle("GET /diagrams/{name}", guard.ProtectHTTP(newDiagramHandler(absDiagramsDir)))
 
 	wsHandler := livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
 		Connector: connector,
@@ -138,14 +122,9 @@ func newAppHandler(connector livebridge.Connector, rootDir, diagramsDir, default
 			return base, nil
 		},
 	})
-	// Scope SessionCap to the WebSocket route only so static asset loads never consume session slots.
-	mux.Handle("GET /ws", sessionCap.Middleware(wsHandler))
+	mux.Handle("GET /ws", guard.ProtectWS(wsHandler))
 
-	var handler http.Handler = mux
-	if opts.bootstrap != nil {
-		handler = opts.bootstrap.Middleware(handler)
-	}
-	return hostGuard.Middleware(handler), nil
+	return guard.GuardMux(mux), nil
 }
 
 func newDiagramHandler(absDiagramsDir string) http.Handler {
@@ -188,13 +167,4 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
-}
-
-func envBool(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
 }
