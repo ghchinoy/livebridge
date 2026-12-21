@@ -14,7 +14,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { server } from 'vitest/browser';
-import { LiveSession, getSpeakerLabel } from '../index.js';
+import { LiveSession, syncTranscriptLog, getSpeakerLabel } from '../index.js';
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -81,23 +81,29 @@ async function mountManagedAgentPage(): Promise<void> {
   expect(scriptEl).not.toBeNull();
   const scriptSrc = scriptEl!.textContent ?? '';
   expect(scriptSrc).toContain(
-    "import { LiveSession, getSpeakerLabel } from '/livebridge.js';",
+    "import { LiveSession, syncTranscriptLog, getSpeakerLabel } from '/livebridge.js';",
   );
 
   // Remove the inline module script before mounting DOM, then execute it
-  // against the real LiveSession and getSpeakerLabel exports from this repo.
+  // against the real LiveSession, syncTranscriptLog, and getSpeakerLabel exports from this repo.
   scriptEl!.remove();
   document.body.innerHTML = parsed.body.innerHTML;
 
   const runnableSrc = scriptSrc.replace(
-    /^\s*import\s+\{\s*LiveSession\s*,\s*getSpeakerLabel\s*\}\s+from\s+['"]\/livebridge\.js['"];?\s*$/m,
+    /^\s*import\s+\{\s*LiveSession\s*,\s*syncTranscriptLog\s*,\s*getSpeakerLabel\s*\}\s+from\s+['"]\/livebridge\.js['"];?\s*$/m,
     '',
   );
-  const run = new Function('LiveSession', 'getSpeakerLabel', runnableSrc) as (
+  const run = new Function(
+    'LiveSession',
+    'syncTranscriptLog',
+    'getSpeakerLabel',
+    runnableSrc,
+  ) as (
     ctor: typeof LiveSession,
+    syncFn: typeof syncTranscriptLog,
     labelFn: typeof getSpeakerLabel,
   ) => void;
-  run(LiveSession, getSpeakerLabel);
+  run(LiveSession, syncTranscriptLog, getSpeakerLabel);
 }
 
 class FakeAudioContext {
