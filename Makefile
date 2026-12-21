@@ -15,13 +15,13 @@
 # livebridge: Paired Go (github.com/ghchinoy/livebridge) & TypeScript
 # (@ghchinoy/livebridge) libraries + standalone examples for Gemini Live.
 
-.PHONY: help build bundle check-bundle check-deploy check-docs-loc check-license check-skill check-version diagrams lint license license-check \
-	test test-go test-ts test-examples test-benchmarks test-live vulncheck
+.PHONY: help bench build bundle check-bundle check-deploy check-docs-loc check-license check-skill check-version diagrams lint license license-check \
+	metrics metrics-diff test test-go test-ts test-examples test-benchmarks test-live vulncheck
 
 LUMINOUS_THEME ?= ../graphviz-style/theme/luminous.gvpr
 DOT_SOURCES := $(wildcard docs/assets/*.dot)
 
-PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/... ./interactions/... ./tools/skillcheck/... ./tools/docsloc/...
+PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/... ./interactions/... ./tools/skillcheck/... ./tools/docsloc/... ./tools/metrics/...
 BENCHMARKS_GO := benchmarks/raw-minimal-voice benchmarks/raw-duplex-webrtc
 EXAMPLES_GO := examples/01-minimal-voice examples/02-avatar-desk \
 	examples/03-code-assistant examples/04-ops-watchtower \
@@ -31,7 +31,7 @@ EXAMPLES_FE := examples/02-avatar-desk/frontend examples/04-ops-watchtower/front
 LICENSE_IGNORES := -ignore '**/node_modules/**' -ignore '**/dist/**' \
 	-ignore '.beads/**' -ignore '.dolt/**' -ignore '**/*.json' \
 	-ignore '**/*.yaml' -ignore '**/*.yml' -ignore '**/*.md' \
-	-ignore '**/*.webp' -ignore '**/*.dot' \
+	-ignore '**/*.webp' -ignore '**/*.dot' -ignore '**/*.txt' \
 	-ignore 'go.work*' -ignore 'LICENSE'
 
 help:
@@ -55,6 +55,9 @@ help:
 	@echo "  make test-ts       - Vitest headless Chromium tests"
 	@echo "  make test-examples - Go race tests + Vite builds across examples/*"
 	@echo "  make test-live     - Live API smoke test (ModeAudio + ModeAvatar; uses quota)"
+	@echo "  make metrics       - Run 4-pillar empirical scorecard (LOC, guardrails, Go perf, Chromium)"
+	@echo "  make metrics-diff  - Re-run metrics and print before/after deltas (BASELINE=path/to.json)"
+	@echo "  make bench         - Run 6-sample Go microbenchmarks for benchstat comparison"
 	@echo "  make vulncheck     - Run govulncheck call-graph vulnerability scan"
 
 bundle:
@@ -136,6 +139,16 @@ test-benchmarks:
 test-live:
 	@GEMINI_LIVE_SMOKE=1 GOOGLE_CLOUD_PROJECT="$${GOOGLE_CLOUD_PROJECT:-$$(gcloud config get project 2>/dev/null)}" \
 		go test -run 'TestLiveSmoke' -v -count=1 .
+
+metrics:
+	@go run ./tools/metrics $(if $(SAVE),-save=$(SAVE),) $(if $(BASELINE),-compare=$(BASELINE),)
+
+metrics-diff:
+	@test -n "$(BASELINE)" || { echo "Usage: make metrics-diff BASELINE=benchmarks/scorecards/<name>.json"; exit 1; }
+	@go run ./tools/metrics -compare=$(BASELINE) $(if $(SAVE),-save=$(SAVE),)
+
+bench:
+	@go run ./tools/metrics -bench-count=6 -bench-time=300ms -skip-browser $(if $(SAVE),-save=$(SAVE),)
 
 vulncheck:
 	@GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@latest $(PACKAGES_GO)

@@ -9,6 +9,7 @@
 .serena/
 .stitch.json
 stitch.json
+benchmarks/scorecards/latest.*
 .DS_Store
 .env
 .env.*
