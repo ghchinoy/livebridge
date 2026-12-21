@@ -198,6 +198,7 @@ export class LiveSession extends EventTarget {
   private attachedVideoEl: HTMLVideoElement | null = null;
   private onFirstVideoChunkCb: (() => void) | undefined;
   private readonly inFlightPageTools = new Map<string, AbortController>();
+  private readonly hudChannels = new Set<VisualHudChannel>();
   private connectGeneration = 0;
   private ticketAbortController: AbortController | null = null;
 
@@ -363,7 +364,9 @@ export class LiveSession extends EventTarget {
 
   createHudChannel(options?: VisualHudOptions): VisualHudChannel | null {
     if (this.activeTransport instanceof LiveWebRTCTransport) {
-      return this.activeTransport.createHudChannel(options);
+      const channel = this.activeTransport.createHudChannel(options);
+      this.hudChannels.add(channel);
+      return channel;
     }
     return null;
   }
@@ -682,6 +685,7 @@ export class LiveSession extends EventTarget {
       onBeforeTerminate: () => {
         this.mic.stop({ emitAudioStreamEnd: false });
         this.vision.stopAll();
+        this.stopHudChannels();
         this.abortInFlightTools();
       },
       onWarning: (warning) => {
@@ -700,6 +704,7 @@ export class LiveSession extends EventTarget {
         this.mic.stop({ emitAudioStreamEnd: false });
         this.micRms = 0;
         this.vision.stopAll();
+        this.stopHudChannels();
         this.abortInFlightTools();
         this.pcmPlayer.destroy();
         this.fmp4Player.destroy();
@@ -800,12 +805,14 @@ export class LiveSession extends EventTarget {
   terminate(): void {
     this.connectGeneration++;
     this.abortTicketFetch();
+    this.stopHudChannels();
     this.activeTransport.terminate();
   }
 
   disconnect(): void {
     this.connectGeneration++;
     this.abortTicketFetch();
+    this.stopHudChannels();
     this.activeTransport.disconnect();
   }
 
@@ -921,6 +928,13 @@ export class LiveSession extends EventTarget {
         ? { willContinue: out.willContinue }
         : {}),
     });
+  }
+
+  private stopHudChannels(): void {
+    for (const ch of this.hudChannels) {
+      ch.stop();
+    }
+    this.hudChannels.clear();
   }
 
   private abortInFlightTools(): void {

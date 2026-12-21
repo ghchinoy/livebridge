@@ -52,6 +52,16 @@ var targets = []targetSpec{
 		Dir:   "examples/03-code-assistant",
 		Files: []string{"main.go", "tools.go", "index.html"},
 	},
+	{
+		Name:  "benchmarks/raw-duplex-webrtc",
+		Dir:   "benchmarks/raw-duplex-webrtc",
+		Files: []string{"main.go", "index.html"},
+	},
+	{
+		Name:  "examples/05-duplex-webrtc",
+		Dir:   "examples/05-duplex-webrtc",
+		Files: []string{"main.go", "index.html"},
+	},
 }
 
 type fileCounts struct {
@@ -182,6 +192,10 @@ func printReport(out io.Writer, ordered []targetCounts, measured map[string]targ
 	min := measured["examples/01-minimal-voice"]
 	_, _ = fmt.Fprintf(out, "  Minimal voice reduction: %d -> %d total lines (%d%% fewer lines)\n",
 		raw.Total, min.Total, reductionPct(raw.Total, min.Total))
+	rawDuplex := measured["benchmarks/raw-duplex-webrtc"]
+	exDuplex := measured["examples/05-duplex-webrtc"]
+	_, _ = fmt.Fprintf(out, "  Duplex WebRTC reduction: %d -> %d total lines (%d%% fewer lines)\n",
+		rawDuplex.Total, exDuplex.Total, reductionPct(rawDuplex.Total, exDuplex.Total))
 }
 
 func checkForbiddenStrings(repoRoot string, relPaths []string) []string {
@@ -267,22 +281,30 @@ func verifyRootREADME(repoRoot string, measured map[string]targetCounts) []strin
 	min := measured["examples/01-minimal-voice"]
 	wantPct := reductionPct(raw.Total, min.Total)
 
-	m := readmeReductionRe.FindStringSubmatch(text)
-	if m == nil {
-		errs = append(errs, fmt.Sprintf("%s: missing verified reduction summary (`from **<raw> lines** to **<min> lines** (**<pct>%% fewer lines**)`)", rel))
+	matches := readmeReductionRe.FindAllStringSubmatch(text, -1)
+	if len(matches) < 2 {
+		errs = append(errs, fmt.Sprintf("%s: expected 2 verified reduction summaries (minimal voice + duplex WebRTC) matching `from **<raw> lines** to **<lb> lines** (**<pct>%% fewer lines**)`", rel))
 	} else {
-		docRaw, _ := strconv.Atoi(m[1])
-		docMin, _ := strconv.Atoi(m[2])
-		docPct, _ := strconv.Atoi(m[3])
-		if docRaw != raw.Total {
-			errs = append(errs, fmt.Sprintf("%s: reduction summary raw lines mismatch: documented %d, actual %d", rel, docRaw, raw.Total))
+		checkPair := func(label string, m []string, rawTotal, lbTotal int) {
+			docRaw, _ := strconv.Atoi(m[1])
+			docLB, _ := strconv.Atoi(m[2])
+			docPct, _ := strconv.Atoi(m[3])
+			pct := reductionPct(rawTotal, lbTotal)
+			if docRaw != rawTotal {
+				errs = append(errs, fmt.Sprintf("%s: %s reduction summary raw lines mismatch: documented %d, actual %d", rel, label, docRaw, rawTotal))
+			}
+			if docLB != lbTotal {
+				errs = append(errs, fmt.Sprintf("%s: %s reduction summary livebridge lines mismatch: documented %d, actual %d", rel, label, docLB, lbTotal))
+			}
+			if docPct != pct {
+				errs = append(errs, fmt.Sprintf("%s: %s reduction summary percentage mismatch: documented %d%%, actual %d%%", rel, label, docPct, pct))
+			}
 		}
-		if docMin != min.Total {
-			errs = append(errs, fmt.Sprintf("%s: reduction summary minimal-voice lines mismatch: documented %d, actual %d", rel, docMin, min.Total))
-		}
-		if docPct != wantPct {
-			errs = append(errs, fmt.Sprintf("%s: reduction summary percentage mismatch: documented %d%%, actual %d%%", rel, docPct, wantPct))
-		}
+		_ = wantPct
+		checkPair("minimal-voice", matches[0], raw.Total, min.Total)
+		rawDuplex := measured["benchmarks/raw-duplex-webrtc"]
+		exDuplex := measured["examples/05-duplex-webrtc"]
+		checkPair("duplex-webrtc", matches[1], rawDuplex.Total, exDuplex.Total)
 	}
 
 	return errs

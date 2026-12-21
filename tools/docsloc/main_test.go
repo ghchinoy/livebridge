@@ -46,9 +46,13 @@ func TestRun_DetectsDriftAndForbiddenClaims(t *testing.T) {
 	writeFixture(t, root, "examples/03-code-assistant/main.go", "a\nb\n")
 	writeFixture(t, root, "examples/03-code-assistant/tools.go", "a\n\nb\n")
 	writeFixture(t, root, "examples/03-code-assistant/index.html", "a\n")
+	writeFixture(t, root, "benchmarks/raw-duplex-webrtc/main.go", "a\nb\nc\nd\n")
+	writeFixture(t, root, "benchmarks/raw-duplex-webrtc/index.html", "a\nb\nc\nd\n")
+	writeFixture(t, root, "examples/05-duplex-webrtc/main.go", "a\nb\n")
+	writeFixture(t, root, "examples/05-duplex-webrtc/index.html", "a\nb\n")
 
 	validRootREADME := `# Demo
-Using livebridge reduces minimal voice application code from **6 lines** to **3 lines** (**50% fewer lines**).
+Using livebridge reduces minimal voice application code from **6 lines** to **3 lines** (**50% fewer lines**), and reduces full-duplex WebRTC code from **8 lines** to **4 lines** (**50% fewer lines**).
 Run ` + "`make check-docs-loc`" + `.
 
 | App | Files | Total Lines | Non-Empty Lines |
@@ -56,6 +60,8 @@ Run ` + "`make check-docs-loc`" + `.
 | [` + "`benchmarks/raw-minimal-voice`" + `](benchmarks/raw-minimal-voice/) | 2 files | 6 | 5 |
 | [` + "`examples/01-minimal-voice`" + `](examples/01-minimal-voice/) | 2 files | 3 | 3 |
 | [` + "`examples/03-code-assistant`" + `](examples/03-code-assistant/) | 3 files | 6 | 5 |
+| [` + "`benchmarks/raw-duplex-webrtc`" + `](benchmarks/raw-duplex-webrtc/) | 2 files | 8 | 8 |
+| [` + "`examples/05-duplex-webrtc`" + `](examples/05-duplex-webrtc/) | 2 files | 4 | 4 |
 `
 	validCodeAssistREADME := `# 03 · Code Assistant
 Run ` + "`make check-docs-loc`" + `.

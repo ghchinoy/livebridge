@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { RollingCaptionRow } from './rolling-captions.js';
 import type { TranscriptItem } from './transcript-assembler.js';
 
 export type TranscriptSpeaker = TranscriptItem['type'];
@@ -285,5 +286,111 @@ export function syncTranscriptLog(
   if (mutated && options.autoScroll !== false) {
     const scroller = options.scrollContainer ?? container;
     scroller.scrollTop = scroller.scrollHeight;
+  }
+}
+
+export interface SyncRollingCaptionsOptions {
+  /** Optional custom speaker labels overriding `You` and `Assistant`. */
+  labels?: SpeakerLabels;
+  /** Accessible label for the caption log (`aria-label`). Defaults to `"Live captions"`. */
+  ariaLabel?: string;
+  /** Whether to ensure `tabindex="0"` on the container. Defaults to `true`. */
+  focusable?: boolean;
+  /** CSS class for each caption row element. Defaults to `"cap-row"`. */
+  rowClassName?: string;
+  /** CSS class for the speaker badge inside each row. Defaults to `"who"`. */
+  speakerClassName?: string;
+  /** CSS class for the italicized interim suffix span. Defaults to `"interim"`. */
+  interimClassName?: string;
+}
+
+interface RenderedCaptionRow {
+  element: HTMLElement;
+  textEl: HTMLElement;
+  interimEl: HTMLElement | null;
+}
+
+const captionContainerStates = new WeakMap<
+  HTMLElement,
+  Map<number, RenderedCaptionRow>
+>();
+
+/**
+ * Incrementally synchronizes `RollingCaptionAssembler.rows` into a DOM
+ * container configured as an accessible `role="log"` live region.
+ *
+ * Rows are keyed by `row.id` so active sibling DOM nodes are updated in place
+ * without `replaceChildren()` churn, evicted rows are removed cleanly, and
+ * live interim text appears inside an inline `<span class="interim">` node.
+ */
+export function syncRollingCaptions(
+  container: HTMLElement,
+  rows: readonly RollingCaptionRow[],
+  options: SyncRollingCaptionsOptions = {},
+): void {
+  configureLogAttributes(container, {
+    ariaLabel: options.ariaLabel ?? 'Live captions',
+    focusable: options.focusable,
+  });
+
+  let rendered = captionContainerStates.get(container);
+  if (!rendered) {
+    rendered = new Map();
+    captionContainerStates.set(container, rendered);
+  }
+
+  const rowClass = options.rowClassName ?? 'cap-row';
+  const speakerClass = options.speakerClassName ?? 'who';
+  const interimClass = options.interimClassName ?? 'interim';
+  const doc = container.ownerDocument;
+
+  const activeIds = new Set(rows.map((r) => r.id));
+  for (const [id, entry] of rendered) {
+    if (!activeIds.has(id)) {
+      entry.element.remove();
+      rendered.delete(id);
+    }
+  }
+
+  for (const row of rows) {
+    let entry = rendered.get(row.id);
+    if (!entry) {
+      const element = doc.createElement('div');
+      element.className = `${rowClass} ${row.source}`;
+      element.dataset.rowId = String(row.id);
+
+      const who = doc.createElement('span');
+      who.className = speakerClass;
+      who.textContent = getSpeakerLabel(
+        row.source === 'user' ? 'user' : 'assistant',
+        options.labels,
+      );
+
+      const textEl = doc.createElement('span');
+      textEl.textContent = row.text;
+
+      element.append(who, textEl);
+      container.appendChild(element);
+      entry = { element, textEl, interimEl: null };
+      rendered.set(row.id, entry);
+    } else if (entry.textEl.textContent !== row.text) {
+      entry.textEl.textContent = row.text;
+    }
+
+    if (row.interim) {
+      const interimText = (row.text ? ' ' : '') + row.interim;
+      if (!entry.interimEl) {
+        const interimEl = doc.createElement('span');
+        interimEl.className = interimClass;
+        interimEl.textContent = interimText;
+        entry.element.appendChild(interimEl);
+        entry.interimEl = interimEl;
+      } else if (entry.interimEl.textContent !== interimText) {
+        entry.interimEl.textContent = interimText;
+      }
+    } else if (entry.interimEl) {
+      entry.interimEl.remove();
+      entry.interimEl = null;
+    }
   }
 }

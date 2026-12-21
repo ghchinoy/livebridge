@@ -19,6 +19,7 @@ import {
   LiveSession,
   LiveSocketClient,
   LiveSocketTransport,
+  LiveWebRTCTransport,
   RollingCaptionAssembler,
   TranscriptAssembler,
   decodeDataChannelPayload,
@@ -660,5 +661,24 @@ describe('DUPLEX_PRESETS & streaming transcript hyphen normalization', () => {
     expect(captions.rows[0].text).toBe('forty-four, twenty-one - done');
     expect(captions.history[0].text).toBe('forty-four, twenty-one - done');
     expect(transcript.entries[0].text).toBe('forty-four, twenty-one - done');
+  });
+
+  it('LiveSession automatically stops created VisualHudChannels on terminate() and disconnect()', () => {
+    const webrtc = new LiveWebRTCTransport();
+    const session = new LiveSession({ transport: webrtc });
+    const hud = session.createHudChannel({ intervalMs: 50 });
+    expect(hud).not.toBeNull();
+    hud!.start({ text: 'LIVE' });
+    expect(hud!.isActive).toBe(true);
+
+    session.terminate();
+    expect(hud!.isActive).toBe(false);
+
+    const hud2 = session.createHudChannel({ intervalMs: 50 });
+    hud2!.start({ text: 'LIVE 2' });
+    expect(hud2!.isActive).toBe(true);
+
+    session.disconnect();
+    expect(hud2!.isActive).toBe(false);
   });
 });

@@ -1,0 +1,753 @@
+<!doctype html>
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Raw Duplex WebRTC Baseline</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1120;
+        --panel: #131c31;
+        --surface: #0f172a;
+        --border: #26344d;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --user: #60a5fa;
+        --model: #34d399;
+        --warn: #fbbf24;
+        --danger: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        min-height: 100vh;
+        padding: 1.5rem;
+        display: flex;
+        justify-content: center;
+      }
+      main {
+        width: min(960px, 100%);
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 1rem 1.2rem;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        flex-wrap: wrap;
+      }
+      h1 { font-size: 1.15rem; margin: 0; }
+      h2 { font-size: 0.9rem; margin: 0 0 0.6rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+      .badge {
+        font-size: 0.78rem;
+        color: var(--muted);
+        font-family: ui-monospace, monospace;
+        background: var(--surface);
+        padding: 0.28rem 0.6rem;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+      }
+      .warning-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        background: rgba(251, 191, 36, 0.12);
+        border: 1px solid rgba(251, 191, 36, 0.45);
+        color: #fef3c7;
+        border-radius: 12px;
+        padding: 0.7rem 1rem;
+        font-size: 0.88rem;
+      }
+      .warning-banner[hidden] { display: none; }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 0.75rem;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+      select, input, textarea {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.48rem 0.65rem;
+        font: inherit;
+        font-size: 0.88rem;
+      }
+      textarea { resize: vertical; min-height: 54px; }
+      .row { display: flex; gap: 0.55rem; flex-wrap: wrap; align-items: center; }
+      button {
+        padding: 0.52rem 0.95rem;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 0.85rem;
+      }
+      button.primary { background: var(--accent); color: #082f49; border-color: transparent; }
+      button.danger { background: var(--danger); color: #450a0a; border-color: transparent; }
+      button.warn { border-color: var(--warn); color: var(--warn); }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .meter { flex: 1; height: 8px; background: var(--surface); border-radius: 999px; overflow: hidden; min-width: 110px; }
+      .meter > div { height: 100%; width: 0%; background: var(--accent); transition: width 60ms linear; }
+      .columns { display: grid; grid-template-columns: 1.5fr 1fr; gap: 1rem; }
+      @media (max-width: 760px) { .columns { grid-template-columns: 1fr; } }
+      .captions {
+        min-height: 150px;
+        background: var(--surface);
+        border-radius: 10px;
+        padding: 0.85rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+        gap: 0.5rem;
+      }
+      .cap-row { font-size: 0.95rem; line-height: 1.45; }
+      .cap-row .who { font-weight: 700; font-size: 0.76rem; text-transform: uppercase; margin-right: 0.45rem; font-family: ui-monospace, monospace; }
+      .cap-row.user .who { color: var(--user); }
+      .cap-row.model .who { color: var(--model); }
+      .cap-row .interim { color: var(--muted); font-style: italic; }
+      .notes { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.45rem; max-height: 180px; overflow-y: auto; }
+      .notes li { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.45rem 0.65rem; font-size: 0.85rem; }
+      .usage { display: flex; gap: 1rem; flex-wrap: wrap; font-family: ui-monospace, monospace; font-size: 0.8rem; color: var(--muted); }
+      .usage strong { color: var(--text); }
+      #preview { width: 100%; max-height: 160px; border-radius: 8px; background: #000; display: none; object-fit: contain; margin-top: 0.5rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header class="card">
+        <h1>Raw Duplex WebRTC Baseline (Direct Interactions API)</h1>
+        <span id="status" class="badge">Idle</span>
+      </header>
+
+      <div id="warning" class="warning-banner" role="alert" hidden>
+        <span id="warning-text"></span>
+        <button id="warning-dismiss" type="button">Dismiss</button>
+      </div>
+
+      <section class="card" style="display:flex;flex-direction:column;gap:0.75rem;">
+        <div class="grid">
+          <label>Model
+            <select id="model">
+              <option value="gemini-live-duplex-1">gemini-live-duplex-1</option>
+              <option value="gemini-live-1">gemini-live-1</option>
+            </select>
+          </label>
+          <label>Voice
+            <select id="voice">
+              <option value="Puck">Puck</option>
+              <option value="Kore">Kore</option>
+              <option value="Charon">Charon</option>
+              <option value="Aoede">Aoede</option>
+              <option value="Fenrir">Fenrir</option>
+            </select>
+          </label>
+          <label>Backchannel
+            <select id="bc"><option value="LOW">LOW</option><option value="HIGH">HIGH</option></select>
+          </label>
+          <label>Interruption
+            <select id="int"><option value="LOW">LOW</option><option value="HIGH">HIGH</option></select>
+          </label>
+          <label>Thinking
+            <select id="thinking"><option value="">Default</option><option value="LOW">LOW</option><option value="MEDIUM">MEDIUM</option><option value="HIGH">HIGH</option></select>
+          </label>
+        </div>
+
+        <div class="grid">
+          <label>System Instruction
+            <textarea id="instruction" placeholder="Optional override (requires ALLOW_SYSTEM_INSTRUCTION=true)..."></textarea>
+          </label>
+          <label>Silent Seed Input
+            <textarea id="seed" placeholder="Optional silent seed context..."></textarea>
+          </label>
+          <label>Bearer Auth Token
+            <input id="auth-token" type="password" autocomplete="off" placeholder="Optional AUTH_TOKEN..." />
+          </label>
+        </div>
+
+        <div class="row">
+          <label style="flex-direction:row;align-items:center;gap:0.4rem;">
+            <input type="checkbox" id="gsearch" checked /> Google Search
+          </label>
+          <button id="start" class="primary">Start Duplex</button>
+          <button id="mic" disabled>Mute Mic</button>
+          <button id="speaker" disabled>Mute Audio</button>
+          <button id="cam" disabled>Camera 1 FPS</button>
+          <button id="screen" disabled>Screen 1 FPS</button>
+          <button id="end" class="danger" disabled>End Session</button>
+          <div class="meter"><div id="rms"></div></div>
+        </div>
+
+        <div class="row">
+          <span style="font-size:0.8rem;color:var(--muted);">Visual HUD Cue Burst:</span>
+          <button id="hud-slow" class="hud-btn" disabled>SLOW DOWN</button>
+          <button id="hud-deep" class="hud-btn" disabled>GO DEEPER</button>
+          <button id="hud-alert" class="hud-btn warn" disabled>RED ALERT</button>
+        </div>
+      </section>
+
+      <div class="columns">
+        <section class="card">
+          <h2>Rolling Captions</h2>
+          <div id="captions" class="captions" role="log" aria-live="polite" aria-relevant="additions text" tabindex="0"></div>
+          <video id="preview" playsinline muted></video>
+        </section>
+        <section class="card">
+          <h2>Scratchpad (<code>add_note</code>)</h2>
+          <ul id="notes" class="notes"></ul>
+        </section>
+      </div>
+
+      <section class="card">
+        <h2>Cumulative Multi-Leg Usage</h2>
+        <div id="usage" class="usage">
+          <span>Legs: <strong>0</strong></span>
+          <span>Audio: <strong>0.0s</strong></span>
+          <span>Audio+Video: <strong>0.0s</strong></span>
+          <span>Tokens: <strong>0 / 0 / 0</strong></span>
+          <span>Google Searches: <strong>0</strong></span>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      const el = (id) => document.getElementById(id);
+      const utf8 = new TextDecoder('utf-8');
+      const notes = [];
+      const captionNodes = new Map();
+      const openStreams = new Map();
+      const lastBySpeaker = new Map();
+      const captionRows = [];
+      let nextRowId = 1;
+
+      let pc = null;
+      let eventsDc = null;
+      let micStream = null;
+      let micAudioCtx = null;
+      let rmsRaf = 0;
+      let remoteAudioEl = null;
+      let visionStream = null;
+      let visionTimer = null;
+      let visionKind = null;
+      let videoSender = null;
+      let hudBurstTimer = null;
+      let interactionId = '';
+      let sessionToken = '';
+      let serverTools = new Set();
+      let isConnected = false;
+      let isMicMuted = false;
+      let isAudioMuted = false;
+
+      const cumulative = { legs: 0, audioSeconds: 0, audioVideoSeconds: 0, inputTokens: 0, outputTokens: 0, thoughtTokens: 0, googleSearches: 0 };
+      let legUsage = { audioSeconds: 0, audioVideoSeconds: 0, inputTokens: 0, outputTokens: 0, thoughtTokens: 0, googleSearches: 0 };
+
+      function showWarning(msg) {
+        el('warning-text').textContent = msg;
+        el('warning').hidden = !msg;
+      }
+
+      function setStatus(text) {
+        el('status').textContent = text;
+        el('start').disabled = isConnected;
+        el('mic').disabled = !isConnected;
+        el('mic').textContent = isMicMuted ? 'Unmute Mic' : 'Mute Mic';
+        el('speaker').disabled = !isConnected;
+        el('speaker').textContent = isAudioMuted ? 'Unmute Audio' : 'Mute Audio';
+        el('cam').disabled = !isConnected;
+        el('cam').textContent = visionKind === 'camera' ? 'Stop Camera' : 'Camera 1 FPS';
+        el('screen').disabled = !isConnected;
+        el('screen').textContent = visionKind === 'screen' ? 'Stop Screen' : 'Screen 1 FPS';
+        el('end').disabled = !isConnected;
+        for (const btn of document.querySelectorAll('.hud-btn')) {
+          btn.disabled = !isConnected;
+        }
+        el('preview').style.display = visionStream ? 'block' : 'none';
+      }
+
+      // Normalize :webrtc SDP answers for strict RFC 8839 parsers:
+      // strip non-standard ssltcp candidates, synthesize missing foundations, canonicalize CRLF.
+      function normalizeAnswerSdp(sdp) {
+        const lines = sdp.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+        const out = [];
+        for (let i = 0; i < lines.length; i++) {
+          let line = lines[i];
+          if (i === lines.length - 1 && line === '') continue;
+          if (line.startsWith('a=candidate:')) {
+            const after = line.slice('a=candidate:'.length);
+            const trimmed = after.trim();
+            const parts = trimmed.split(/\s+/);
+            const tMissing = parts[1]?.toLowerCase();
+            const tPresent = parts[2]?.toLowerCase();
+            if (tMissing === 'ssltcp' || tPresent === 'ssltcp') continue;
+            if (after.startsWith(' ') && (tMissing === 'udp' || tMissing === 'tcp')) {
+              line = `a=candidate:f${i} ${trimmed}`;
+            }
+          }
+          out.push(line);
+        }
+        return out.length > 0 ? out.join('\r\n') + '\r\n' : '';
+      }
+
+      async function waitForIceGathering(peer, timeoutMs = 4000) {
+        if (peer.iceGatheringState === 'complete') return;
+        await new Promise((resolve) => {
+          const timer = setTimeout(done, timeoutMs);
+          function done() {
+            clearTimeout(timer);
+            peer.removeEventListener('icegatheringstatechange', onChange);
+            resolve();
+          }
+          function onChange() {
+            if (peer.iceGatheringState === 'complete') done();
+          }
+          peer.addEventListener('icegatheringstatechange', onChange);
+        });
+      }
+
+      async function decodeDcPayload(data) {
+        if (typeof data === 'string') return data;
+        if (data instanceof ArrayBuffer) return utf8.decode(data);
+        if (ArrayBuffer.isView(data)) return utf8.decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+        if (typeof Blob !== 'undefined' && data instanceof Blob) return await data.text();
+        return String(data);
+      }
+
+      function renderUsage() {
+        const a = cumulative.audioSeconds + legUsage.audioSeconds;
+        const av = cumulative.audioVideoSeconds + legUsage.audioVideoSeconds;
+        const inp = cumulative.inputTokens + legUsage.inputTokens;
+        const out = cumulative.outputTokens + legUsage.outputTokens;
+        const th = cumulative.thoughtTokens + legUsage.thoughtTokens;
+        const gs = cumulative.googleSearches + legUsage.googleSearches;
+        el('usage').innerHTML = [
+          `<span>Legs: <strong>${cumulative.legs}</strong></span>`,
+          `<span>Audio: <strong>${a.toFixed(1)}s</strong></span>`,
+          `<span>Audio+Video: <strong>${av.toFixed(1)}s</strong></span>`,
+          `<span>Tokens: <strong>${inp} / ${out} / ${th}</strong></span>`,
+          `<span>Google Searches: <strong>${gs}</strong></span>`,
+        ].join('');
+      }
+
+      function renderCaptions() {
+        const pane = el('captions');
+        const activeIds = new Set(captionRows.map((r) => r.id));
+        for (const [id, entry] of captionNodes) {
+          if (!activeIds.has(id)) {
+            entry.element.remove();
+            captionNodes.delete(id);
+          }
+        }
+        for (const row of captionRows) {
+          let entry = captionNodes.get(row.id);
+          if (!entry) {
+            const div = document.createElement('div');
+            div.className = `cap-row ${row.source}`;
+            const who = document.createElement('span');
+            who.className = 'who';
+            who.textContent = row.source === 'user' ? 'You' : 'Gemini';
+            const text = document.createElement('span');
+            text.textContent = row.text;
+            div.append(who, text);
+            pane.appendChild(div);
+            entry = { element: div, textEl: text, interimEl: null };
+            captionNodes.set(row.id, entry);
+          } else if (entry.textEl.textContent !== row.text) {
+            entry.textEl.textContent = row.text;
+          }
+          if (row.interim) {
+            const txt = (row.text ? ' ' : '') + row.interim;
+            if (!entry.interimEl) {
+              const span = document.createElement('span');
+              span.className = 'interim';
+              span.textContent = txt;
+              entry.element.appendChild(span);
+              entry.interimEl = span;
+            } else if (entry.interimEl.textContent !== txt) {
+              entry.interimEl.textContent = txt;
+            }
+          } else if (entry.interimEl) {
+            entry.interimEl.remove();
+            entry.interimEl = null;
+          }
+        }
+      }
+
+      function handleTranscriptEvent(ev) {
+        const id = ev.transcript_id;
+        if (!id) return;
+        const src = ev.source === 'user' ? 'user' : 'model';
+        if (ev.event_type === 'output.transcript.start') {
+          openStreams.set(id, { source: src });
+        } else if (ev.event_type === 'output.transcript.delta' && ev.text) {
+          const stream = openStreams.get(id) ?? { source: src };
+          openStreams.set(id, stream);
+          const now = Date.now();
+          const prev = lastBySpeaker.get(stream.source);
+          let row = prev ? captionRows.find((r) => r.id === prev.rowId) : null;
+          if (ev.transcription_type === 'interim') {
+            if (!row) {
+              row = { id: nextRowId++, source: stream.source, text: '', interim: ev.text };
+              captionRows.push(row);
+              while (captionRows.length > 3) captionRows.shift();
+              lastBySpeaker.set(stream.source, { rowId: row.id, ts: now });
+            } else {
+              row.interim = ev.text;
+            }
+          } else {
+            const words = row ? row.text.trim().split(/\s+/).filter(Boolean).length : 0;
+            if (row && prev && now - prev.ts < 900 && words < 13) {
+              row.text = (row.text + (row.text && !/^\s/.test(ev.text) ? ' ' : '') + ev.text).trim();
+              row.interim = '';
+              lastBySpeaker.set(stream.source, { rowId: row.id, ts: now });
+            } else {
+              row = { id: nextRowId++, source: stream.source, text: ev.text.trimStart(), interim: '' };
+              captionRows.push(row);
+              while (captionRows.length > 3) captionRows.shift();
+              lastBySpeaker.set(stream.source, { rowId: row.id, ts: now });
+            }
+          }
+          renderCaptions();
+        } else if (ev.event_type === 'output.transcript.stop') {
+          openStreams.delete(id);
+        }
+      }
+
+      function sendEvent(payload) {
+        if (!eventsDc || eventsDc.readyState !== 'open') return false;
+        eventsDc.send(JSON.stringify(payload));
+        return true;
+      }
+
+      function requestHeaders() {
+        const h = { 'Content-Type': 'application/json' };
+        const authToken = el('auth-token').value.trim();
+        if (authToken) h.Authorization = `Bearer ${authToken}`;
+        if (sessionToken) h['X-Duplex-Session'] = sessionToken;
+        return h;
+      }
+
+      async function handleFunctionCall(ev) {
+        const callId = ev.call_id || ev.id || '';
+        const name = ev.name || '';
+        const args = ev.arguments || ev.args || {};
+        let result = {};
+        if (serverTools.has(name)) {
+          const resp = await fetch('/api/live/duplex/tools', {
+            method: 'POST',
+            headers: requestHeaders(),
+            body: JSON.stringify({ interactionId, callId, name, args }),
+          });
+          const data = await resp.json();
+          result = data.result ?? { error: data.error || 'tool failed' };
+        } else if (name === 'add_note') {
+          const text = String(args.text ?? '').trim();
+          if (text) {
+            notes.unshift(text);
+            el('notes').replaceChildren(...notes.map((n) => { const li = document.createElement('li'); li.textContent = n; return li; }));
+          }
+          result = { saved: Boolean(text), count: notes.length };
+        } else {
+          result = { error: `Unknown tool: ${name}` };
+        }
+        sendEvent({ event_type: 'function_result', call_id: callId, name, result });
+      }
+
+      async function handleServerEvents(raw) {
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch { return; }
+        const list = Array.isArray(parsed.events) ? parsed.events : [parsed];
+        for (const ev of list) {
+          if (!ev || typeof ev !== 'object') continue;
+          if (String(ev.event_type || '').startsWith('output.transcript.')) {
+            handleTranscriptEvent(ev);
+          } else if (ev.event_type === 'function_call') {
+            void handleFunctionCall(ev);
+          } else if (ev.event_type === 'usage') {
+            legUsage = {
+              audioSeconds: Number(ev.total_audio_seconds ?? legUsage.audioSeconds),
+              audioVideoSeconds: Number(ev.total_audio_video_seconds ?? legUsage.audioVideoSeconds),
+              inputTokens: Number(ev.input_tokens ?? legUsage.inputTokens),
+              outputTokens: Number(ev.output_tokens ?? legUsage.outputTokens),
+              thoughtTokens: Number(ev.thought_tokens ?? legUsage.thoughtTokens),
+              googleSearches: Number(ev.google_searches ?? legUsage.googleSearches),
+            };
+            renderUsage();
+          } else if (ev.event_type === 'interaction.requires_reconnection') {
+            void warmReconnect();
+          }
+        }
+      }
+
+      async function createPeerAndOffer() {
+        const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+        for (const track of micStream.getAudioTracks()) {
+          peer.addTrack(track, micStream);
+        }
+        const videoTransceiver = peer.addTransceiver('video', { direction: 'sendonly' });
+        videoSender = videoTransceiver.sender;
+        peer.ontrack = (ev) => {
+          if (ev.track.kind !== 'audio') return;
+          if (!remoteAudioEl) {
+            remoteAudioEl = document.createElement('audio');
+            remoteAudioEl.autoplay = true;
+          }
+          remoteAudioEl.muted = isAudioMuted;
+          remoteAudioEl.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
+          void remoteAudioEl.play().catch(() => {});
+        };
+        const outDc = peer.createDataChannel('events', { ordered: true });
+        peer.ondatachannel = (ev) => {
+          if (ev.channel.label !== 'events') return;
+          ev.channel.onmessage = async (msg) => {
+            await handleServerEvents(await decodeDcPayload(msg.data));
+          };
+        };
+        const offer = await peer.createOffer({ offerToReceiveAudio: true });
+        await peer.setLocalDescription(offer);
+        await waitForIceGathering(peer);
+        return { peer, outDc, offerSdp: peer.localDescription?.sdp ?? offer.sdp };
+      }
+
+      async function warmReconnect() {
+        if (!isConnected || !sessionToken) return;
+        cumulative.audioSeconds += legUsage.audioSeconds;
+        cumulative.audioVideoSeconds += legUsage.audioVideoSeconds;
+        cumulative.inputTokens += legUsage.inputTokens;
+        cumulative.outputTokens += legUsage.outputTokens;
+        cumulative.thoughtTokens += legUsage.thoughtTokens;
+        cumulative.googleSearches += legUsage.googleSearches;
+        legUsage = { audioSeconds: 0, audioVideoSeconds: 0, inputTokens: 0, outputTokens: 0, thoughtTokens: 0, googleSearches: 0 };
+
+        const { peer, outDc, offerSdp } = await createPeerAndOffer();
+        const resp = await fetch('/api/live/duplex/reconnect', {
+          method: 'POST',
+          headers: requestHeaders(),
+          body: JSON.stringify({ interactionId, offerSdp }),
+        });
+        if (!resp.ok) {
+          peer.close();
+          showWarning('Warm WebRTC reconnect failed.');
+          return;
+        }
+        const data = await resp.json();
+        await peer.setRemoteDescription({ type: 'answer', sdp: normalizeAnswerSdp(data.answerSdp) });
+        pc?.close();
+        pc = peer;
+        eventsDc = outDc;
+        cumulative.legs++;
+        renderUsage();
+      }
+
+      function startRmsMeter(stream) {
+        micAudioCtx = new AudioContext();
+        const src = micAudioCtx.createMediaStreamSource(stream);
+        const analyser = micAudioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        src.connect(analyser);
+        const buf = new Float32Array(analyser.fftSize);
+        const tick = () => {
+          if (!micAudioCtx) return;
+          analyser.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+          const rms = Math.sqrt(sum / buf.length);
+          el('rms').style.width = `${Math.min(100, Math.round(rms * 260))}%`;
+          rmsRaf = requestAnimationFrame(tick);
+        };
+        rmsRaf = requestAnimationFrame(tick);
+      }
+
+      async function stopVision() {
+        if (visionTimer) { clearInterval(visionTimer); visionTimer = null; }
+        if (videoSender) { await videoSender.replaceTrack(null).catch(() => {}); }
+        if (visionStream) {
+          for (const t of visionStream.getTracks()) t.stop();
+          visionStream = null;
+        }
+        visionKind = null;
+        el('preview').srcObject = null;
+        setStatus(isConnected ? 'Connected' : 'Idle');
+      }
+
+      async function toggleVision(kind) {
+        if (visionKind === kind) { await stopVision(); return; }
+        await stopVision();
+        visionStream = kind === 'camera'
+          ? await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 360 } })
+          : await navigator.mediaDevices.getDisplayMedia({ video: true });
+        visionKind = kind;
+        const preview = el('preview');
+        preview.srcObject = visionStream;
+        await preview.play().catch(() => {});
+        const canvas = document.createElement('canvas');
+        const maxFrameBytes = Math.floor((pc?.sctp?.maxMessageSize ?? 65536) * 0.72);
+        visionTimer = setInterval(() => {
+          if (!preview.videoWidth || !preview.videoHeight) return;
+          canvas.width = Math.min(640, preview.videoWidth);
+          canvas.height = Math.round((canvas.width * preview.videoHeight) / preview.videoWidth);
+          canvas.getContext('2d')?.drawImage(preview, 0, 0, canvas.width, canvas.height);
+          const url = canvas.toDataURL('image/jpeg', 0.7);
+          const b64 = url.slice(url.indexOf(',') + 1);
+          if (Math.floor((b64.length * 3) / 4) <= maxFrameBytes) {
+            sendEvent({ event_type: 'input.video.append', stream_id: 'media', mime_type: 'image/jpeg', data: b64 });
+          }
+        }, 1000);
+        setStatus('Connected');
+      }
+
+      function sendHudBurst(title, text, detail, urgent) {
+        if (hudBurstTimer) { clearInterval(hudBurstTimer); hudBurstTimer = null; }
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 360;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = urgent ? '#b3001b' : '#0b1220';
+        ctx.fillRect(0, 0, 640, 360);
+        ctx.strokeStyle = urgent ? '#ffd7dc' : '#4cc9f0';
+        ctx.lineWidth = 16;
+        ctx.strokeRect(8, 8, 624, 344);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 28px sans-serif';
+        ctx.fillText(title, 40, 60);
+        ctx.font = 'bold 44px sans-serif';
+        ctx.fillText(text, 40, 140);
+        ctx.font = '26px sans-serif';
+        ctx.fillText(detail, 40, 300);
+        const url = canvas.toDataURL('image/jpeg', 0.72);
+        const b64 = url.slice(url.indexOf(',') + 1);
+        let sent = 0;
+        const push = () => {
+          sendEvent({ event_type: 'input.video.append', stream_id: 'hud', mime_type: 'image/jpeg', data: b64 });
+          if (++sent >= 3 && hudBurstTimer) { clearInterval(hudBurstTimer); hudBurstTimer = null; }
+        };
+        push();
+        hudBurstTimer = setInterval(push, 1000);
+      }
+
+      async function disconnect() {
+        if (hudBurstTimer) { clearInterval(hudBurstTimer); hudBurstTimer = null; }
+        await stopVision();
+        if (rmsRaf) { cancelAnimationFrame(rmsRaf); rmsRaf = 0; }
+        if (micAudioCtx) { void micAudioCtx.close(); micAudioCtx = null; }
+        el('rms').style.width = '0%';
+        sendEvent({ event_type: 'interaction.complete' });
+        if (sessionToken) {
+          void fetch('/api/live/duplex', { method: 'DELETE', headers: requestHeaders() }).catch(() => {});
+        }
+        pc?.close();
+        pc = null;
+        eventsDc = null;
+        videoSender = null;
+        if (micStream) { for (const t of micStream.getTracks()) t.stop(); micStream = null; }
+        if (remoteAudioEl) { remoteAudioEl.srcObject = null; }
+        isConnected = false;
+        sessionToken = '';
+        interactionId = '';
+        setStatus('Disconnected');
+      }
+
+      el('warning-dismiss').onclick = () => showWarning('');
+      el('start').onclick = async () => {
+        showWarning('');
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          isMicMuted = false;
+          startRmsMeter(micStream);
+          const { peer, outDc, offerSdp } = await createPeerAndOffer();
+          const resp = await fetch('/api/live/duplex', {
+            method: 'POST',
+            headers: requestHeaders(),
+            body: JSON.stringify({
+              offerSdp,
+              liveModel: el('model').value,
+              voiceName: el('voice').value,
+              backchannel: el('bc').value,
+              interruption: el('int').value,
+              thinkingLevel: el('thinking').value,
+              systemInstruction: el('instruction').value.trim(),
+              silentSeedInput: el('seed').value.trim(),
+              enableGoogleSearch: el('gsearch').checked,
+              enableVisualHud: true,
+              tools: [{
+                name: 'add_note',
+                description: 'Saves a concise note to the browser scratchpad list.',
+                inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+              }],
+            }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+          interactionId = data.interactionId;
+          sessionToken = data.sessionToken;
+          serverTools = new Set(data.serverTools || []);
+          await peer.setRemoteDescription({ type: 'answer', sdp: normalizeAnswerSdp(data.answerSdp) });
+          pc = peer;
+          eventsDc = outDc;
+          isConnected = true;
+          cumulative.legs++;
+          renderUsage();
+          setStatus(`Connected · ${data.model}`);
+        } catch (err) {
+          showWarning(err instanceof Error ? err.message : String(err));
+          await disconnect();
+        }
+      };
+
+      el('mic').onclick = () => {
+        if (!micStream) return;
+        isMicMuted = !isMicMuted;
+        for (const t of micStream.getAudioTracks()) t.enabled = !isMicMuted;
+        setStatus('Connected');
+      };
+      el('speaker').onclick = () => {
+        isAudioMuted = !isAudioMuted;
+        if (remoteAudioEl) remoteAudioEl.muted = isAudioMuted;
+        setStatus('Connected');
+      };
+      el('cam').onclick = () => void toggleVision('camera');
+      el('screen').onclick = () => void toggleVision('screen');
+      el('end').onclick = () => void disconnect();
+      el('hud-slow').onclick = () => sendHudBurst('CUE', 'SLOW DOWN', 'Pause briefly after each point', false);
+      el('hud-deep').onclick = () => sendHudBurst('CUE', 'GO DEEPER', 'Give a concrete technical example', false);
+      el('hud-alert').onclick = () => sendHudBurst('ALERT', 'RED ALERT', 'Check error budget immediately', true);
+    </script>
+  </body>
+</html>

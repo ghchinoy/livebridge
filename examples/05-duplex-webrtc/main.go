@@ -54,11 +54,8 @@ type serverConfig struct {
 }
 
 func main() {
-	apiKey := os.Getenv("GEMINI_API_KEY")
-	if apiKey == "" {
-		apiKey = os.Getenv("GOOGLE_API_KEY")
-	}
-	if apiKey == "" {
+	client, err := interactions.NewClientFromEnv()
+	if err != nil {
 		log.Fatal("GEMINI_API_KEY (or GOOGLE_API_KEY) is required for Live Interactions WebRTC (v1beta)")
 	}
 
@@ -72,7 +69,6 @@ func main() {
 	voice := envOr("GEMINI_VOICE", "Puck")
 	allowSystemInstruction := parseBoolEnv("ALLOW_SYSTEM_INSTRUCTION")
 
-	client := &interactions.Client{APIKey: apiKey}
 	slog.Info("Duplex WebRTC listening",
 		"url", "http://"+addr,
 		"model", model,

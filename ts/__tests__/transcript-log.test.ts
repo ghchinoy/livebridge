@@ -16,7 +16,9 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SPEAKER_LABELS,
   getSpeakerLabel,
+  syncRollingCaptions,
   syncTranscriptLog,
+  type RollingCaptionRow,
   type TranscriptItem,
 } from '../index.js';
 
@@ -203,5 +205,54 @@ describe('syncTranscriptLog', () => {
     );
     expect(container.children[0]).toBe(article);
     expect(article.querySelector('p')?.textContent).toBe('Hola, como estas?');
+  });
+
+  it('syncRollingCaptions updates keyed caption rows and interim spans in place without replaceChildren churn', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const rows1: RollingCaptionRow[] = [
+      { id: 1, source: 'user', text: 'Check', interim: 'status' },
+      { id: 2, source: 'model', text: 'All systems nominal.', interim: '' },
+    ];
+    syncRollingCaptions(container, rows1, {
+      labels: { user: 'You', assistant: 'Gemini' },
+    });
+
+    expect(container.getAttribute('role')).toBe('log');
+    expect(container.getAttribute('aria-live')).toBe('polite');
+    expect(container.getAttribute('aria-relevant')).toBe('additions text');
+    expect(container.children).toHaveLength(2);
+
+    const firstRowEl = container.children[0] as HTMLElement;
+    const secondRowEl = container.children[1] as HTMLElement;
+    expect(firstRowEl.querySelector('.who')?.textContent).toBe('You');
+    expect(firstRowEl.querySelector('.interim')?.textContent).toBe(' status');
+
+    const rows2: RollingCaptionRow[] = [
+      { id: 1, source: 'user', text: 'Check status', interim: '' },
+      { id: 2, source: 'model', text: 'All systems nominal.', interim: '' },
+      { id: 3, source: 'user', text: '', interim: 'Thanks' },
+    ];
+    syncRollingCaptions(container, rows2, {
+      labels: { user: 'You', assistant: 'Gemini' },
+    });
+
+    expect(container.children).toHaveLength(3);
+    expect(container.children[0]).toBe(firstRowEl);
+    expect(container.children[1]).toBe(secondRowEl);
+    expect(firstRowEl.querySelector('.interim')).toBeNull();
+    expect(firstRowEl.textContent).toContain('Check status');
+    expect(container.children[2].querySelector('.interim')?.textContent).toBe(
+      'Thanks',
+    );
+
+    syncRollingCaptions(container, rows2.slice(1), {
+      labels: { user: 'You', assistant: 'Gemini' },
+    });
+    expect(container.children).toHaveLength(2);
+    expect(container.children[0]).toBe(secondRowEl);
+
+    container.remove();
   });
 });

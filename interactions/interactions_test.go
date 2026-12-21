@@ -1269,3 +1269,37 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	defer s.mu.Unlock()
 	return s.w.Write(p)
 }
+
+func TestNewClientFromEnv(t *testing.T) {
+	t.Run("missing_keys_returns_error", func(t *testing.T) {
+		t.Setenv("GEMINI_API_KEY", "")
+		t.Setenv("GOOGLE_API_KEY", "")
+		if _, err := NewClientFromEnv(); !errors.Is(err, ErrMissingAPIKey) {
+			t.Errorf("NewClientFromEnv() err = %v, want ErrMissingAPIKey", err)
+		}
+	})
+
+	t.Run("prefers_gemini_api_key_and_trims", func(t *testing.T) {
+		t.Setenv("GEMINI_API_KEY", "  gem-key  ")
+		t.Setenv("GOOGLE_API_KEY", "goog-key")
+		c, err := NewClientFromEnv()
+		if err != nil {
+			t.Fatalf("NewClientFromEnv() err = %v", err)
+		}
+		if c.APIKey != "gem-key" {
+			t.Errorf("APIKey = %q, want %q", c.APIKey, "gem-key")
+		}
+	})
+
+	t.Run("falls_back_to_google_api_key", func(t *testing.T) {
+		t.Setenv("GEMINI_API_KEY", "   ")
+		t.Setenv("GOOGLE_API_KEY", "goog-key")
+		c, err := NewClientFromEnv()
+		if err != nil {
+			t.Fatalf("NewClientFromEnv() err = %v", err)
+		}
+		if c.APIKey != "goog-key" {
+			t.Errorf("APIKey = %q, want %q", c.APIKey, "goog-key")
+		}
+	})
+}

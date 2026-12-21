@@ -511,7 +511,7 @@ var x = class {
 	}
 };
 // ts/live-socket.ts
-function S(e, t, n) {
+function ie(e, t, n) {
 	let r = t?.trim() || "";
 	return n.limitReachedAlreadySurfaced || r === "Session limit reached" ? n.limitReachedAlreadySurfaced ? null : {
 		kind: "limit",
@@ -527,7 +527,7 @@ function S(e, t, n) {
 		message: r ? `Session closed: ${r}` : "Connection to Gemini Live failed or was lost."
 	} : null;
 }
-function ie(e) {
+function S(e) {
 	let t = atob(e), n = new Uint8Array(t.length);
 	for (let e = 0; e < t.length; e++) n[e] = t.charCodeAt(e);
 	return n.buffer;
@@ -562,7 +562,7 @@ var C = class {
 		}, n.onclose = (e) => {
 			if (this.ws !== n) return;
 			this.status = "Disconnected";
-			let t = S(e.code, e.reason, {
+			let t = ie(e.code, e.reason, {
 				limitReachedAlreadySurfaced: this.limitReached,
 				isTerminating: this.isTerminating,
 				hadErrorEvent: this.hadErrorEvent
@@ -654,7 +654,7 @@ var C = class {
 			let t = e.fields.filter((e) => typeof e == "string" && e.length > 0);
 			t.length > 0 && this.options?.onWarning?.(`Ignored disallowed session overrides: ${t.join(", ")}`);
 		} else if (t === "media_config" || t === "audio_config") this.options?.onMediaConfig?.(e);
-		else if (t === "audio" && typeof e.data == "string") this.options?.onBinaryFrame?.(ie(e.data));
+		else if (t === "audio" && typeof e.data == "string") this.options?.onBinaryFrame?.(S(e.data));
 		else if (t === "transcript" || t === "output_transcript") {
 			let n = e.finished === !0 || e.finished === "true" || t === "transcript", r = typeof e.text == "string" ? e.text : "";
 			this.transcriptAssembler.appendTurn("assistant", r, n, !0), this.options?.onStateChange?.();
@@ -1741,7 +1741,7 @@ var W = class {
 	}
 }, at = class extends EventTarget {
 	constructor(e = {}) {
-		super(), this.micRms = 0, this.lastWarning = "", this.attachedVideoEl = null, this.inFlightPageTools = /* @__PURE__ */ new Map(), this.connectGeneration = 0, this.ticketAbortController = null, this.initOpts = e, this.mode = e.mode ?? "audio", e.transport ? (this.activeTransport = e.transport, e.transport instanceof w ? (this.socket = e.transport.client, this.socketTransport = e.transport) : (this.socket = new C(), this.socketTransport = new w(this.socket))) : (this.socket = new C(), this.socketTransport = new w(this.socket), this.activeTransport = this.socketTransport), this.chime = new f(e.chimePreset ?? "soft"), this.toolHost = e.toolHost ?? null, this.mic = new W({
+		super(), this.micRms = 0, this.lastWarning = "", this.attachedVideoEl = null, this.inFlightPageTools = /* @__PURE__ */ new Map(), this.hudChannels = /* @__PURE__ */ new Set(), this.connectGeneration = 0, this.ticketAbortController = null, this.initOpts = e, this.mode = e.mode ?? "audio", e.transport ? (this.activeTransport = e.transport, e.transport instanceof w ? (this.socket = e.transport.client, this.socketTransport = e.transport) : (this.socket = new C(), this.socketTransport = new w(this.socket))) : (this.socket = new C(), this.socketTransport = new w(this.socket), this.activeTransport = this.socketTransport), this.chime = new f(e.chimePreset ?? "soft"), this.toolHost = e.toolHost ?? null, this.mic = new W({
 			onStateChange: () => {
 				this.mic.isRecording || (this.micRms = 0), this.emitChange();
 			},
@@ -1828,7 +1828,11 @@ var W = class {
 		this.attachedVideoEl = e, e ? this.fmp4Player.attach(e) : this.fmp4Player.destroy();
 	}
 	createHudChannel(e) {
-		return this.activeTransport instanceof R ? this.activeTransport.createHudChannel(e) : null;
+		if (this.activeTransport instanceof R) {
+			let t = this.activeTransport.createHudChannel(e);
+			return this.hudChannels.add(t), t;
+		}
+		return null;
 	}
 	async setVideoTrack(e) {
 		this.activeTransport instanceof R && (await this.activeTransport.setVideoTrack(e), this.emitChange());
@@ -1936,7 +1940,7 @@ var W = class {
 			},
 			onCustomMessage: e.onCustomMessage,
 			onBeforeTerminate: () => {
-				this.mic.stop({ emitAudioStreamEnd: !1 }), this.vision.stopAll(), this.abortInFlightTools();
+				this.mic.stop({ emitAudioStreamEnd: !1 }), this.vision.stopAll(), this.stopHudChannels(), this.abortInFlightTools();
 			},
 			onWarning: (e) => {
 				this.emitWarning(e);
@@ -1945,7 +1949,7 @@ var W = class {
 				(this.activeTransport.sessionMode === "avatar" || this.activeTransport.sessionMode === "audio") && (this.mode = this.activeTransport.sessionMode), this.emitChange();
 			},
 			onDisconnected: () => {
-				this.mic.stop({ emitAudioStreamEnd: !1 }), this.micRms = 0, this.vision.stopAll(), this.abortInFlightTools(), this.pcmPlayer.destroy(), this.fmp4Player.destroy(), e.onDisconnected?.(), this.dispatchEvent(new Event("disconnect")), this.emitChange();
+				this.mic.stop({ emitAudioStreamEnd: !1 }), this.micRms = 0, this.vision.stopAll(), this.stopHudChannels(), this.abortInFlightTools(), this.pcmPlayer.destroy(), this.fmp4Player.destroy(), e.onDisconnected?.(), this.dispatchEvent(new Event("disconnect")), this.emitChange();
 			}
 		};
 		await this.activeTransport.connect(f), t === this.connectGeneration && !o && e.autoStartMic !== !1 && await this.startMic();
@@ -1987,10 +1991,10 @@ var W = class {
 		return this.activeTransport.sendAudioStreamEnd();
 	}
 	terminate() {
-		this.connectGeneration++, this.abortTicketFetch(), this.activeTransport.terminate();
+		this.connectGeneration++, this.abortTicketFetch(), this.stopHudChannels(), this.activeTransport.terminate();
 	}
 	disconnect() {
-		this.connectGeneration++, this.abortTicketFetch(), this.activeTransport.disconnect();
+		this.connectGeneration++, this.abortTicketFetch(), this.stopHudChannels(), this.activeTransport.disconnect();
 	}
 	async acquireWebSocketTicket(e, t) {
 		let r = new AbortController();
@@ -2032,6 +2036,10 @@ var W = class {
 			...o.scheduling === void 0 ? {} : { scheduling: o.scheduling },
 			...o.willContinue === void 0 ? {} : { willContinue: o.willContinue }
 		});
+	}
+	stopHudChannels() {
+		for (let e of this.hudChannels) e.stop();
+		this.hudChannels.clear();
 	}
 	abortInFlightTools() {
 		for (let e of this.inFlightPageTools.values()) e.abort();
@@ -2175,6 +2183,41 @@ function un(e, t, n = {}) {
 		t.scrollTop = t.scrollHeight;
 	}
 }
+var dn = /* @__PURE__ */ new WeakMap();
+function er(e, t, n = {}) {
+	sn(e, {
+		ariaLabel: n.ariaLabel ?? "Live captions",
+		focusable: n.focusable
+	});
+	let r = dn.get(e);
+	r || (r = /* @__PURE__ */ new Map(), dn.set(e, r));
+	let i = n.rowClassName ?? "cap-row", a = n.speakerClassName ?? "who", o = n.interimClassName ?? "interim", s = e.ownerDocument, c = new Set(t.map((e) => e.id));
+	for (let [e, t] of r) c.has(e) || (t.element.remove(), r.delete(e));
+	for (let c of t) {
+		let t = r.get(c.id);
+		if (t) t.textEl.textContent !== c.text && (t.textEl.textContent = c.text);
+		else {
+			let o = s.createElement("div");
+			o.className = `${i} ${c.source}`, o.dataset.rowId = String(c.id);
+			let l = s.createElement("span");
+			l.className = a, l.textContent = q(c.source === "user" ? "user" : "assistant", n.labels);
+			let u = s.createElement("span");
+			u.textContent = c.text, o.append(l, u), e.appendChild(o), t = {
+				element: o,
+				textEl: u,
+				interimEl: null
+			}, r.set(c.id, t);
+		}
+		if (c.interim) {
+			let e = (c.text ? " " : "") + c.interim;
+			if (t.interimEl) t.interimEl.textContent !== e && (t.interimEl.textContent = e);
+			else {
+				let n = s.createElement("span");
+				n.className = o, n.textContent = e, t.element.appendChild(n), t.interimEl = n;
+			}
+		} else t.interimEl && (t.interimEl.remove(), t.interimEl = null);
+	}
+}
 // ts/webmcp-host.ts
 function J(e = typeof document < "u" ? document : void 0, t = typeof window < "u" ? window : void 0) {
 	let n = t ? t.toolManager : void 0, r = n && typeof n.registerTool == "function" ? n : void 0, i = e ? e.modelContext : void 0, a = i && typeof i.getTools == "function" ? i : void 0;
@@ -2195,14 +2238,14 @@ function J(e = typeof document < "u" ? document : void 0, t = typeof window < "u
 		host: null
 	};
 }
-function dn(e = typeof document < "u" ? document : void 0, t = typeof window < "u" ? window : void 0) {
+function tr(e = typeof document < "u" ? document : void 0, t = typeof window < "u" ? window : void 0) {
 	return J(e, t).modelContext;
 }
 var Y = class extends Error {
 	constructor(e) {
 		super(e), this.name = "WebmcpToolError";
 	}
-}, er = class extends Event {
+}, nr = class extends Event {
 	constructor(e, t, n, r, i, a) {
 		super("call"), this.caller = e, this.name = t, this.args = n, this.result = r, this.ms = i, this.imageDataUrl = a;
 	}
@@ -2214,7 +2257,7 @@ var Y = class extends Error {
 function Z(e) {
 	return JSON.stringify(e, (e, t) => t && typeof t == "object" && !Array.isArray(t) ? Object.fromEntries(Object.entries(t).sort(([e], [t]) => e < t ? -1 : +(e > t))) : t);
 }
-function tr(e) {
+function rr(e) {
 	let t = {
 		...e.readOnly ? { readOnlyHint: !0 } : {},
 		...e.consequential ? { consequentialHint: !0 } : {},
@@ -2232,8 +2275,8 @@ function Q(e) {
 	}
 	return t && typeof t == "object" && !Array.isArray(t) ? t : null;
 }
-var nr = /parse input arguments|not of type 'object'/i;
-function rr(e, t) {
+var ir = /parse input arguments|not of type 'object'/i;
+function ar(e, t) {
 	return e.source === void 0 ? e.window === void 0 || e.window === t : e.source === t;
 }
 function $(e) {
@@ -2252,10 +2295,10 @@ function $(e) {
 		annotations: t.annotations
 	};
 }
-function ir(e) {
+function or(e) {
 	return typeof e == "object" && !!e && typeof e.registerTool != "function" && typeof e.getTools != "function" && ("toolManager" in e || "modelContext" in e || "surface" in e);
 }
-function ar(e, t) {
+function sr(e, t) {
 	if (t) return t;
 	if (typeof window < "u") {
 		let t = window.toolManager;
@@ -2267,7 +2310,7 @@ function ar(e, t) {
 	}
 	return typeof e.executeTool == "function" ? "document.modelContext" : "window.toolManager";
 }
-var or = class extends EventTarget {
+var cr = class extends EventTarget {
 	constructor(e = (e) => ({ signal: e }), t, n) {
 		super(), this.running = /* @__PURE__ */ new Set(), this.externalCalls = 0, this.defs = /* @__PURE__ */ new Map(), this.registrations = /* @__PURE__ */ new Map(), this.pendingOwn = /* @__PURE__ */ new Map(), this.activeOwn = /* @__PURE__ */ new Map(), this.inFlight = /* @__PURE__ */ new Map(), this.lastOutputMetaByTool = /* @__PURE__ */ new Map(), this.makeContext = e;
 		let r, i = null, a = null;
@@ -2275,10 +2318,10 @@ var or = class extends EventTarget {
 			let e = J();
 			r = n ?? e.surface, i = e.toolManager ?? e.modelContext, a = e.modelContext;
 		} else if (t === null) r = n ?? "fallback";
-		else if (ir(t)) {
+		else if (or(t)) {
 			let e = t.toolManager && typeof t.toolManager.registerTool == "function" ? t.toolManager : null, o = t.modelContext && typeof t.modelContext.getTools == "function" ? t.modelContext : null;
 			e ? (r = n ?? t.surface ?? "window.toolManager", i = e, a = o ?? (typeof e.getTools == "function" ? e : null)) : o ? (r = n ?? t.surface ?? "document.modelContext", i = typeof o.registerTool == "function" ? o : null, a = o) : r = n ?? t.surface ?? "fallback";
-		} else r = ar(t, n), i = typeof t.registerTool == "function" ? t : null, a = typeof t.getTools == "function" ? t : null;
+		} else r = sr(t, n), i = typeof t.registerTool == "function" ? t : null, a = typeof t.getTools == "function" ? t : null;
 		this.registrar = i, this.reader = a, this.mode = i || a ? "webmcp" : "fallback";
 		let o = a ? r === "window.toolManager" || typeof a.executeTool != "function" ? "Tool.execute()" : "executeTool()" : null;
 		this.diagnostics = {
@@ -2324,7 +2367,7 @@ var or = class extends EventTarget {
 			if (this.registrations.has(n.name)) continue;
 			let e = new AbortController();
 			if (this.defs.set(n.name, n), this.registrations.set(n.name, e), this.registrar?.registerTool) try {
-				let r = tr(n), i = async (e, t) => {
+				let r = rr(n), i = async (e, t) => {
 					let r = await this.run(n, e == null ? {} : Q(e) ?? e, t?.signal ?? new AbortController().signal, this.pendingOwn.get(n.name)?.shift()?.caller ?? "external");
 					return (r.imageDataUrl !== void 0 || r.scheduling !== void 0 || r.willContinue !== void 0) && this.lastOutputMetaByTool.set(n.name, {
 						...r.imageDataUrl === void 0 ? {} : { imageDataUrl: r.imageDataUrl },
@@ -2381,7 +2424,7 @@ var or = class extends EventTarget {
 	}
 	async list() {
 		if (this.reader) {
-			let e = typeof window < "u" ? window : void 0, t = (await this.reader.getTools()).filter((t) => rr(t, e));
+			let e = typeof window < "u" ? window : void 0, t = (await this.reader.getTools()).filter((t) => ar(t, e));
 			if (t.length) {
 				let e = t.map((e) => $(e).inputSchema).find((e) => e != null) ?? $(t[0]).inputSchema;
 				this.diagnostics.schemaType = e === null ? "null" : typeof e;
@@ -2424,7 +2467,7 @@ var or = class extends EventTarget {
 		let i = { caller: r };
 		try {
 			if (this.reader) {
-				let r = typeof window < "u" ? window : void 0, a = (await this.reader.getTools()).find((t) => t.name === e && rr(t, r));
+				let r = typeof window < "u" ? window : void 0, a = (await this.reader.getTools()).find((t) => t.name === e && ar(t, r));
 				if (!a) return { result: { error: `Tool ${e} is not available right now.` } };
 				let o = $(a), s = o.inputSchema === void 0 || o.inputSchema === null || o.inputSchema === "" ? void 0 : Q(o.inputSchema) ?? void 0;
 				if (!this.isOurs(a, s)) return { result: { error: `Tool ${e} on this page was not registered by this app; refusing to run it.` } };
@@ -2435,7 +2478,7 @@ var or = class extends EventTarget {
 				l.push(i), this.activeOwn.set(e, l);
 				let u = await this.executeViaNative(a, t, n), d = this.lastOutputMetaByTool.get(e);
 				return this.lastOutputMetaByTool.delete(e), {
-					result: sr(u),
+					result: lr(u),
 					...d
 				};
 			}
@@ -2473,7 +2516,7 @@ var or = class extends EventTarget {
 			return i.argsForm = o, e;
 		} catch (e) {
 			let t = e?.message || String(e);
-			if (i.argsForm !== null || n.aborted || !nr.test(t)) throw e;
+			if (i.argsForm !== null || n.aborted || !ir.test(t)) throw e;
 			i.firstError = `${o}: ${t}`;
 			let r = o === "string" ? "object" : "string", a = await c(r);
 			return i.argsForm = r, a;
@@ -2502,7 +2545,7 @@ var or = class extends EventTarget {
 		} finally {
 			this.running.delete(e.name), this.dispatchEvent(new Event("running"));
 		}
-		return this.dispatchEvent(new er(r, e.name, t, a, Math.round(performance.now() - i), o)), {
+		return this.dispatchEvent(new nr(r, e.name, t, a, Math.round(performance.now() - i), o)), {
 			result: a,
 			imageDataUrl: o,
 			...s === void 0 ? {} : { scheduling: s },
@@ -2510,7 +2553,7 @@ var or = class extends EventTarget {
 		};
 	}
 };
-function sr(e) {
+function lr(e) {
 	if (e == null || e === "") return {};
 	if (typeof e == "object") return Array.isArray(e) ? { result: e } : e;
 	if (typeof e != "string") return { result: e };
@@ -2522,5 +2565,5 @@ function sr(e) {
 	}
 }
 // ts/index.ts
-var cr = "0.9.0";
-export { a as AVATAR_LANDSCAPE, i as AVATAR_PORTRAIT, u as CHIME_PRESETS, f as ChimeSynth, se as DEFAULT_HUD_MAX_BYTES, rn as DEFAULT_SPEAKER_LABELS, e as DEFAULT_TICKET_QUERY_PARAM, j as DUPLEX_MODEL, nn as DUPLEX_PRESETS, y as Fmp4Player, oe as HUD_STREAM_ID, at as LiveSession, C as LiveSocketClient, w as LiveSocketTransport, R as LiveWebRTCTransport, ct as PREBUILT_VOICES, st as PRESET_AVATARS, lt as PRESET_AVATAR_VOICES, W as PcmMic, G as PcmPlayer, E as RollingCaptionAssembler, x as TranscriptAssembler, cr as VERSION, K as VisionCapture, ue as VisualHudChannel, t as WebSocketTicketError, er as WebmcpCallEvent, X as WebmcpLifecycleEvent, Y as WebmcpToolError, or as WebmcpToolHost, tr as annotationsFor, r as appendTicketToUrl, Q as asObject, D as base64ByteLength, ie as base64ToArrayBuffer, Z as canonicalJSON, U as computeInt16Rms, z as createPcmCaptureContext, k as decodeDataChannelPayload, en as defaultVoiceForAvatar, S as describeCloseEvent, J as detectWebmcpSurface, n as fetchWebSocketTicket, q as getSpeakerLabel, V as int16ArrayToLittleEndianBytes, dt as isPrebuiltVoice, ut as isPresetAvatar, b as joinTranscriptDelta, dn as nativeModelContext, d as normalizeChimePreset, O as normalizeWebRTCAnswerSdp, re as parseToolCallItem, o as pickAvatarTarget, s as prepareAvatarImage, tn as presetAvatarImageUrl, c as resizeAndCropImage, l as resizeToMaxDimension, un as syncTranscriptLog, H as uint8ArrayToBase64, A as unpackInteractionsEvents };
+var ur = "0.9.0";
+export { a as AVATAR_LANDSCAPE, i as AVATAR_PORTRAIT, u as CHIME_PRESETS, f as ChimeSynth, se as DEFAULT_HUD_MAX_BYTES, rn as DEFAULT_SPEAKER_LABELS, e as DEFAULT_TICKET_QUERY_PARAM, j as DUPLEX_MODEL, nn as DUPLEX_PRESETS, y as Fmp4Player, oe as HUD_STREAM_ID, at as LiveSession, C as LiveSocketClient, w as LiveSocketTransport, R as LiveWebRTCTransport, ct as PREBUILT_VOICES, st as PRESET_AVATARS, lt as PRESET_AVATAR_VOICES, W as PcmMic, G as PcmPlayer, E as RollingCaptionAssembler, x as TranscriptAssembler, ur as VERSION, K as VisionCapture, ue as VisualHudChannel, t as WebSocketTicketError, nr as WebmcpCallEvent, X as WebmcpLifecycleEvent, Y as WebmcpToolError, cr as WebmcpToolHost, rr as annotationsFor, r as appendTicketToUrl, Q as asObject, D as base64ByteLength, S as base64ToArrayBuffer, Z as canonicalJSON, U as computeInt16Rms, z as createPcmCaptureContext, k as decodeDataChannelPayload, en as defaultVoiceForAvatar, ie as describeCloseEvent, J as detectWebmcpSurface, n as fetchWebSocketTicket, q as getSpeakerLabel, V as int16ArrayToLittleEndianBytes, dt as isPrebuiltVoice, ut as isPresetAvatar, b as joinTranscriptDelta, tr as nativeModelContext, d as normalizeChimePreset, O as normalizeWebRTCAnswerSdp, re as parseToolCallItem, o as pickAvatarTarget, s as prepareAvatarImage, tn as presetAvatarImageUrl, c as resizeAndCropImage, l as resizeToMaxDimension, er as syncRollingCaptions, un as syncTranscriptLog, H as uint8ArrayToBase64, A as unpackInteractionsEvents };

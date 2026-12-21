@@ -22,7 +22,7 @@ LUMINOUS_THEME ?= ../graphviz-style/theme/luminous.gvpr
 DOT_SOURCES := $(wildcard docs/assets/*.dot)
 
 PACKAGES_GO := . ./browser/... ./auth/... ./managedagent/... ./interactions/... ./tools/skillcheck/... ./tools/docsloc/...
-BENCHMARKS_GO := benchmarks/raw-minimal-voice
+BENCHMARKS_GO := benchmarks/raw-minimal-voice benchmarks/raw-duplex-webrtc
 EXAMPLES_GO := examples/01-minimal-voice examples/02-avatar-desk \
 	examples/03-code-assistant examples/04-ops-watchtower \
 	examples/05-duplex-webrtc examples/06-managed-agent

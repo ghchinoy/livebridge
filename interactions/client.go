@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -67,6 +68,19 @@ type Client struct {
 	// Logger receives debug-level request summaries (method, path, status).
 	// Defaults to slog.Default().
 	Logger *slog.Logger
+}
+
+// NewClientFromEnv constructs a Client using GEMINI_API_KEY (falling back to
+// GOOGLE_API_KEY). Returns ErrMissingAPIKey when neither variable is set.
+func NewClientFromEnv() (*Client, error) {
+	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(os.Getenv("GOOGLE_API_KEY"))
+	}
+	if apiKey == "" {
+		return nil, ErrMissingAPIKey
+	}
+	return &Client{APIKey: apiKey}, nil
 }
 
 // Interaction is the subset of the create response used by livebridge.
