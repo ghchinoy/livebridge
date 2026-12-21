@@ -14,7 +14,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { server } from 'vitest/browser';
-import { LiveSession } from '../index.js';
+import { LiveSession, getSpeakerLabel } from '../index.js';
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -80,21 +80,24 @@ async function mountManagedAgentPage(): Promise<void> {
   const scriptEl = parsed.querySelector('script[type="module"]');
   expect(scriptEl).not.toBeNull();
   const scriptSrc = scriptEl!.textContent ?? '';
-  expect(scriptSrc).toContain("import { LiveSession } from '/livebridge.js';");
+  expect(scriptSrc).toContain(
+    "import { LiveSession, getSpeakerLabel } from '/livebridge.js';",
+  );
 
   // Remove the inline module script before mounting DOM, then execute it
-  // against the real LiveSession export from this repository.
+  // against the real LiveSession and getSpeakerLabel exports from this repo.
   scriptEl!.remove();
   document.body.innerHTML = parsed.body.innerHTML;
 
   const runnableSrc = scriptSrc.replace(
-    /^\s*import\s+\{\s*LiveSession\s*\}\s+from\s+['"]\/livebridge\.js['"];?\s*$/m,
+    /^\s*import\s+\{\s*LiveSession\s*,\s*getSpeakerLabel\s*\}\s+from\s+['"]\/livebridge\.js['"];?\s*$/m,
     '',
   );
-  const run = new Function('LiveSession', runnableSrc) as (
+  const run = new Function('LiveSession', 'getSpeakerLabel', runnableSrc) as (
     ctor: typeof LiveSession,
+    labelFn: typeof getSpeakerLabel,
   ) => void;
-  run(LiveSession);
+  run(LiveSession, getSpeakerLabel);
 }
 
 class FakeAudioContext {
@@ -293,16 +296,22 @@ describe('examples/06-managed-agent/index.html', () => {
     expect(
       turns.map((node) => ({
         cls: node.className,
-        text: node.textContent,
+        speaker: node.querySelector('.turn-speaker')?.textContent,
+        text: node.querySelector('.turn-text')?.textContent,
       })),
     ).toEqual([
-      { cls: 'turn user', text: 'Plot a sine wave' },
+      { cls: 'turn user', speaker: 'You', text: 'Plot a sine wave' },
       {
         cls: 'turn sandbox',
+        speaker: 'Tool',
         text: '[queued] Dispatching task to antigravity-preview-09-2026',
       },
-      { cls: 'turn sandbox', text: '[running] Running Python' },
-      { cls: 'turn assistant', text: 'Here is your sine wave chart.' },
+      { cls: 'turn sandbox', speaker: 'Tool', text: '[running] Running Python' },
+      {
+        cls: 'turn assistant',
+        speaker: 'Assistant',
+        text: 'Here is your sine wave chart.',
+      },
     ]);
 
     const imgs = Array.from(artifacts.querySelectorAll('img'));

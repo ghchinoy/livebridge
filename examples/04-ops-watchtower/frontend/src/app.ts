@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { WebmcpToolError, WebmcpToolHost } from '@ghchinoy/livebridge';
+import {
+  WebmcpToolError,
+  WebmcpToolHost,
+  getSpeakerLabel,
+} from '@ghchinoy/livebridge';
 import { LiveSessionController } from '@ghchinoy/livebridge/lit';
 import { LitElement, css, html } from 'lit';
 
@@ -104,6 +108,10 @@ export class OpsWatchtowerApp extends LitElement {
       flex-direction: column;
       gap: 0.55rem;
     }
+    .transcript:focus-visible {
+      outline: 2px solid #38bdf8;
+      outline-offset: 2px;
+    }
     .turn {
       padding: 0.55rem 0.8rem;
       border-radius: 10px;
@@ -120,10 +128,26 @@ export class OpsWatchtowerApp extends LitElement {
     }
     .turn.tool {
       align-self: stretch;
+      max-width: 100%;
       background: #0f172a;
       border: 1px solid #334155;
       font-family: ui-monospace, monospace;
       font-size: 0.78rem;
+    }
+    .turn-speaker {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 0.2rem;
+      color: #94a3b8;
+      font-family: ui-sans-serif, system-ui, sans-serif;
+    }
+    .turn.user .turn-speaker {
+      color: #dbeafe;
+    }
+    .turn.tool .turn-speaker {
+      color: #fbbf24;
     }
     .meta {
       font-size: 0.8rem;
@@ -413,10 +437,21 @@ export class OpsWatchtowerApp extends LitElement {
               End Session
             </button>
           </div>
-          <div class="transcript" aria-live="polite">
+          <div
+            class="transcript"
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions text"
+            aria-label="Conversation transcript"
+            tabindex="0"
+          >
             ${this.live.transcript.map(
-              (item) =>
-                html`<div class="turn ${item.type}">${item.text}</div>`,
+              (item) => html`
+                <div class="turn ${item.type}">
+                  <div class="turn-speaker">${getSpeakerLabel(item.type)}</div>
+                  <div class="turn-text">${item.text}</div>
+                </div>
+              `,
             )}
           </div>
           <form class="row" @submit=${(e: SubmitEvent) => this.handlePrompt(e)}>

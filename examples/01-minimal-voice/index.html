@@ -77,9 +77,17 @@
         flex-direction: column;
         gap: 0.6rem;
       }
+      #transcript:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
       .turn { padding: 0.55rem 0.8rem; border-radius: 10px; max-width: 85%; line-height: 1.45; font-size: 0.92rem; }
       .turn.user { align-self: flex-end; background: #1d4ed8; }
       .turn.assistant { align-self: flex-start; background: #334155; }
+      .turn.tool { align-self: stretch; max-width: 100%; background: #0b1120; border: 1px solid var(--border); font-family: ui-monospace, monospace; font-size: 0.82rem; }
+      .turn-speaker { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 0.2rem; color: #cbd5e1; font-family: ui-sans-serif, system-ui, sans-serif; }
+      .turn.user .turn-speaker { color: #dbeafe; }
+      .turn.tool .turn-speaker { color: #fbbf24; }
       form { display: flex; gap: 0.5rem; }
       input {
         flex: 1;
@@ -104,7 +112,7 @@
         <button id="end" class="danger" disabled>End Session</button>
         <div class="meter" aria-label="Microphone level"><div id="rms"></div></div>
       </div>
-      <div id="transcript" aria-live="polite"></div>
+      <div id="transcript" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation transcript" tabindex="0"></div>
       <form id="text-form">
         <input id="text-input" placeholder="Or type a message during the session..." autocomplete="off" />
         <button type="submit" id="send" disabled>Send</button>
@@ -112,7 +120,7 @@
     </main>
 
     <script type="module">
-      import { LiveSession } from '/livebridge.js';
+      import { LiveSession, syncTranscriptLog } from '/livebridge.js';
 
       const el = (id) => document.getElementById(id);
       const session = new LiveSession({ mode: 'audio' });
@@ -134,16 +142,7 @@
         el('end').disabled = !active;
         el('send').disabled = !active;
 
-        const pane = el('transcript');
-        pane.replaceChildren(
-          ...session.transcript.map((item) => {
-            const div = document.createElement('div');
-            div.className = `turn ${item.type}`;
-            div.textContent = item.text;
-            return div;
-          }),
-        );
-        pane.scrollTop = pane.scrollHeight;
+        syncTranscriptLog(el('transcript'), session.transcript);
       });
 
       el('start').onclick = () => session.connect({ endpoint: '/ws/live' });

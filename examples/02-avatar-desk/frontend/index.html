@@ -107,9 +107,17 @@
         background: #030712;
         border-radius: 12px;
       }
+      #transcript:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
       .bubble { padding: 0.55rem 0.8rem; border-radius: 10px; max-width: 85%; font-size: 0.92rem; }
       .bubble.user { align-self: flex-end; background: #1d4ed8; }
       .bubble.assistant { align-self: flex-start; background: #1f2937; }
+      .bubble.tool { align-self: stretch; max-width: 100%; background: #0f172a; border: 1px solid #334155; font-family: ui-monospace, monospace; font-size: 0.82rem; }
+      .turn-speaker { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 0.2rem; color: #cbd5e1; font-family: ui-sans-serif, system-ui, sans-serif; }
+      .bubble.user .turn-speaker { color: #dbeafe; }
+      .bubble.tool .turn-speaker { color: #fbbf24; }
       .hint { font-size: 0.78rem; color: var(--muted); }
     </style>
   </head>
@@ -160,7 +168,7 @@
           <button id="end-btn" disabled>End Session</button>
         </div>
         <div id="warning" class="hint" style="color: #fca5a5"></div>
-        <div id="transcript" aria-live="polite"></div>
+        <div id="transcript" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation transcript" tabindex="0"></div>
         <form id="chat-form" class="row">
           <input id="chat-input" type="text" style="flex: 1" placeholder="Ask about what your camera/screen shows..." />
           <button type="submit" id="send-btn" disabled>Send</button>

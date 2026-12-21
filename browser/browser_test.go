@@ -37,6 +37,8 @@ func TestEmbeddedBundle_ExportsSymbolsWithoutFrameworkDeps(t *testing.T) {
 		"VisionCapture",
 		"WebmcpToolHost",
 		"prepareAvatarImage",
+		"getSpeakerLabel",
+		"syncTranscriptLog",
 	}
 	for _, sym := range requiredExports {
 		if !bytes.Contains(js, []byte(sym)) {
