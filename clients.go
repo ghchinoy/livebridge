@@ -32,6 +32,15 @@ const DefaultLocation = "us-central1"
 // DefaultModel is the default Gemini Live model on Google Cloud.
 const DefaultModel = "gemini-3.8-live"
 
+// DefaultModelFromEnv returns the trimmed GEMINI_LIVE_MODEL environment
+// variable when non-empty, or DefaultModel otherwise.
+func DefaultModelFromEnv() string {
+	if model := strings.TrimSpace(os.Getenv("GEMINI_LIVE_MODEL")); model != "" {
+		return model
+	}
+	return DefaultModel
+}
+
 // DefaultGeminiAPIVersion is the default API version for Gemini Developer API
 // (BackendGeminiAPI) Live Bidi sessions. google.golang.org/genai defaults to
 // v1 when unset, which does not serve BidiGenerateContent.

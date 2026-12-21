@@ -216,7 +216,7 @@ func MergeSessionSpecWithPolicy(base, client SessionSpec, allowedModels, allowed
 	out := base
 	defModel := out.Model
 	if defModel == "" {
-		defModel = DefaultModel
+		defModel = DefaultModelFromEnv()
 	}
 	defLoc := out.Location
 	if defLoc == "" {
