@@ -333,6 +333,7 @@ describe('LiveSession WebRTC integration', () => {
     await session.connect({
       transport: 'webrtc',
       endpoint: '/api/live/duplex',
+      headers: { Authorization: 'Bearer app-session-jwt' },
       initialPayload: {
         systemInstruction: 'Be concise.',
         voiceName: 'Puck',
@@ -365,6 +366,7 @@ describe('LiveSession WebRTC integration', () => {
     const createCall = env.fetchCalls[0];
     expect(createCall.url).toBe('/api/live/duplex');
     expect(createCall.method).toBe('POST');
+    expect(createCall.headers.Authorization).toBe('Bearer app-session-jwt');
     expect(createCall.body).toMatchObject({
       systemInstruction: 'Be concise.',
       voiceName: 'Puck',
@@ -459,7 +461,10 @@ describe('LiveSession WebRTC integration', () => {
     await tick(25);
     const toolPost = env.fetchCalls.find((c) => c.url.endsWith('/tools'));
     expect(toolPost).toBeDefined();
-    expect(toolPost?.headers.Authorization).toBe('Bearer hmac-session-tok-1');
+    expect(toolPost?.headers['X-Livebridge-Session']).toBe(
+      'hmac-session-tok-1',
+    );
+    expect(toolPost?.headers.Authorization).toBe('Bearer app-session-jwt');
     expect(toolPost?.body).toEqual({
       interactionId: 'int-duplex-42',
       callId: 'call-srv-1',

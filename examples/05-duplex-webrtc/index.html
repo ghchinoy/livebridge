@@ -75,6 +75,28 @@
         border-radius: 999px;
         border: 1px solid var(--border);
       }
+      .warning-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        background: rgba(251, 191, 36, 0.12);
+        border: 1px solid rgba(251, 191, 36, 0.45);
+        color: #fef3c7;
+        border-radius: 12px;
+        padding: 0.7rem 1rem;
+        font-size: 0.88rem;
+        line-height: 1.4;
+      }
+      .warning-banner[hidden] { display: none; }
+      .warning-banner strong { color: var(--warn); margin-right: 0.35rem; }
+      .warning-banner button {
+        padding: 0.25rem 0.65rem;
+        font-size: 0.76rem;
+        border-color: rgba(251, 191, 36, 0.45);
+        color: #fef3c7;
+        background: transparent;
+      }
       .grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -192,6 +214,11 @@
           <span id="status" class="badge">Idle</span>
         </div>
       </header>
+
+      <div id="warning" class="warning-banner" role="alert" hidden>
+        <div><strong>Warning:</strong><span id="warning-text"></span></div>
+        <button id="warning-dismiss" type="button" aria-label="Dismiss warning">Dismiss</button>
+      </div>
 
       <section class="card" style="display:flex;flex-direction:column;gap:0.75rem;">
         <div class="grid">
@@ -405,6 +432,21 @@
         );
       }
 
+      function renderWarning(message) {
+        const text = (message ?? session.lastWarning ?? '').trim();
+        el('warning-text').textContent = text;
+        el('warning').hidden = !text;
+      }
+
+      el('warning-dismiss').onclick = () => {
+        session.lastWarning = '';
+        renderWarning('');
+      };
+
+      session.addEventListener('warning', (e) => {
+        renderWarning(e.detail || session.lastWarning);
+      });
+
       session.addEventListener('rms', (e) => {
         el('rms').style.width = `${Math.min(100, Math.round(e.detail * 260))}%`;
       });
@@ -447,6 +489,9 @@
         const silentSeedInput = el('seed').value.trim();
         const googleSearch = el('gsearch').checked;
 
+        session.lastWarning = '';
+        renderWarning('');
+
         await session.connect({
           transport: 'webrtc',
           endpoint: '/api/live/duplex',
@@ -464,7 +509,9 @@
             interruption,
             ...(silentSeedInput ? { silentSeedInput } : {}),
             enableVisualHud: true,
-            greetFirst: !silentSeedInput,
+            ...(model !== 'gemini-live-duplex-1'
+              ? { greetFirst: !silentSeedInput }
+              : {}),
           },
           onUsage: (usage) => renderUsage(usage),
         });

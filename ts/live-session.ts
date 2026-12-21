@@ -25,6 +25,7 @@ import {
 } from './live-socket.js';
 import {
   LiveSocketTransport,
+  type LiveRequestHeaders,
   type LiveSessionCapabilities,
   type LiveTransport,
   type LiveTransportKind,
@@ -98,6 +99,8 @@ export interface LiveSessionConnectOptions {
   webrtc?: LiveWebRTCTransportOptions;
   url?: string;
   endpoint?: string;
+  /** Optional static or async custom headers for broker HTTP requests. */
+  headers?: LiveRequestHeaders;
   initialPayload?: Record<string, unknown>;
   /**
    * When true and a `toolHost` is attached, merges `tools: await toolHost.list()`
@@ -487,6 +490,7 @@ export class LiveSession extends EventTarget {
     const connectOpts: LiveWebRTCConnectOptions = {
       url: options.url,
       endpoint: options.endpoint ?? defaultEndpoint,
+      headers: options.headers,
       initialPayload,
       terminateTimeoutMs: options.terminateTimeoutMs,
       onRmsLevel,

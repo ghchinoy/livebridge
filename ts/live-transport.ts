@@ -25,6 +25,16 @@ import type { TranscriptItem } from './transcript-assembler.js';
 export type LiveTransportKind = 'websocket' | 'webrtc';
 
 /**
+ * Custom HTTP headers attached to broker requests (for example, an application
+ * `Authorization: Bearer <jwt>` header). May be a static key-value map or a
+ * sync/async provider function invoked before each request so expiring
+ * credentials can be refreshed.
+ */
+export type LiveRequestHeaders =
+  | Record<string, string>
+  | (() => Record<string, string> | Promise<Record<string, string>>);
+
+/**
  * Capability flags advertised by an active `LiveTransport` so UIs can
  * adaptively enable or hide transport- and model-specific controls (for
  * example, hiding a text composer on full-duplex sessions where mid-session
@@ -42,6 +52,8 @@ export interface LiveSessionCapabilities {
 export interface LiveTransportConnectOptions {
   url?: string;
   endpoint?: string;
+  /** Optional static or async custom headers for broker HTTP requests. */
+  headers?: LiveRequestHeaders;
   initialPayload?: unknown;
   terminateTimeoutMs?: number;
   gateRealtimeMediaOnReady?: boolean;

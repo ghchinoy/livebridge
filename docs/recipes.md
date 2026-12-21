@@ -309,7 +309,6 @@ await session.connect({
     backchannel: 'HIGH',
     interruption: 'LOW',
     enableVisualHud: true,
-    greetFirst: true,
   },
   onUsage: (usage) => renderCumulativeUsage(usage),
 });

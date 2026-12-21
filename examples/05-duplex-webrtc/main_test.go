@@ -145,6 +145,9 @@ func TestDuplexWebRTCServer_RoutesProxyToolsAndRevoke(t *testing.T) {
 	if len(created.ToolsRejected) != 1 || !strings.HasPrefix(created.ToolsRejected[0], "blocked_tool") {
 		t.Errorf("toolsRejected = %v, want prefix blocked_tool", created.ToolsRejected)
 	}
+	if len(created.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none on default duplex startup", created.Warnings)
+	}
 
 	up.mu.Lock()
 	sysInst, _ := up.createBody["system_instruction"].(string)
@@ -223,5 +226,29 @@ func TestDuplexWebRTCServer_RoutesProxyToolsAndRevoke(t *testing.T) {
 	up.mu.Unlock()
 	if revokedCount != 1 {
 		t.Errorf("upstream revoked count = %d, want 1", revokedCount)
+	}
+}
+
+func TestDuplexWebRTCServer_DefaultDuplexStartupHasZeroWarnings(t *testing.T) {
+	up := newFakeUpstream(t)
+	client := &interactions.Client{BaseURL: up.srv.URL + "/v1beta", APIKey: "test-key"}
+	srv := httptest.NewServer(newMux(client, interactions.ModelDuplex, "Puck"))
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/api/live/duplex", "application/json", strings.NewReader(`{"offerSdp":"v=0 offer-default"}`))
+	if err != nil {
+		t.Fatalf("POST /api/live/duplex failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("POST /api/live/duplex status=%d body=%s", resp.StatusCode, body)
+	}
+	var created interactions.CreateSessionResponse
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatalf("decoding create response: %v", err)
+	}
+	if len(created.Warnings) != 0 {
+		t.Errorf("warnings = %v, want zero startup warnings on %s", created.Warnings, interactions.ModelDuplex)
 	}
 }
