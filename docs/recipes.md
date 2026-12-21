@@ -131,7 +131,7 @@ See [`examples/03-code-assistant/`](../examples/03-code-assistant/).
 
 ## 4. Browser WebMCP Page Tools with Visual Snapshots + Lit 3
 
-When tools mutate browser UI state (such as an HTML5 `<canvas>`) or register on the W3C [WebMCP](https://webmachinelearning.github.io/webmcp/) `document.modelContext` API (supported in Chrome Origin Trial 149+, Edge Origin Trial 150+, Opera AI / Neon Chat, Brave Leo AI 1.102.2, ChatGPT Desktop, and Meta Ray-Ban Display, with an official [`@w3c/webmcp-polyfill`](https://www.npmjs.com/package/@w3c/webmcp-polyfill) and [`webmcp-types`](https://www.npmjs.com/package/webmcp-types)), attach a `WebmcpToolHost` to `LiveSession` / `LiveSessionController` and enable `AllowPageTools` + `SeeVisualResults` on `NewDynamicHandler`:
+When tools mutate browser UI state (such as an HTML5 `<canvas>`) or register on the W3C [WebMCP](https://webmachinelearning.github.io/webmcp/) API (`window.toolManager` + `document.modelContext` on the Dec 2026 CG draft, or legacy `document.modelContext` on Chrome 154–159 Origin Trial; supported in Chrome Origin Trial 149+, Edge Origin Trial 150+, Opera AI / Neon Chat, Brave Leo AI 1.102.2, ChatGPT Desktop, and Meta Ray-Ban Display, with an official [`@w3c/webmcp-polyfill`](https://www.npmjs.com/package/@w3c/webmcp-polyfill) and [`webmcp-types`](https://www.npmjs.com/package/webmcp-types)), attach a `WebmcpToolHost` to `LiveSession` / `LiveSessionController` and enable `AllowPageTools` + `SeeVisualResults` on `NewDynamicHandler` (see [Dual-Surface W3C WebMCP Adapter](webmcp-adapter.md) for the full compatibility matrix and `WebmcpLifecycleEvent` / `WebmcpDiagnostics` details):
 
 ```ts
 import { WebmcpToolError, WebmcpToolHost } from '@ghchinoy/livebridge';

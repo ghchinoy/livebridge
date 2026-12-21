@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Dual-Surface W3C WebMCP Support (`ts/webmcp-host.ts`, `docs/webmcp-adapter.md`):**
+  - Added `detectWebmcpSurface()`, `ToolManagerLike`, `ToolManagerToolDescriptor`, `LegacyModelContextToolDescriptor`, `WebmcpNaturalLanguageProperties`, `WebmcpSurface`, `WebmcpExecMethod`, `DetectedWebmcpSurface`, `WebmcpSurfaceInit`, and `WebmcpLifecycleEvent` exports.
+  - Updated `WebmcpToolHost` to probe `window.toolManager` + `document.modelContext` (Dec 2026 W3C CG split-surface draft, PR #416 & PR #420, plus unified `window.toolManager` polyfills) first, falling back to Chrome 154–159 `document.modelContext` and the in-app fallback registry when unavailable.
+  - Registers tools with `naturalLanguageProperties` on `window.toolManager` and flat descriptors on legacy `document.modelContext`, reads metadata from `tool.naturalLanguageProperties ?? tool` while preserving `Tool.source === window` ownership verification, executes via `Tool#execute()` before falling back to `executeTool()`, and accepts both serialized JSON strings and parsed JSON objects (Issue #419).
+  - Subscribes to `toolactivated` and `toolcancel` on the active event target to emit caller-attributed `WebmcpLifecycleEvent`s (`'live' | 'app' | 'external'`), and exposes `surface` and `execMethod` on `WebmcpDiagnostics`.
+
 ## [0.8.0] - 2026-12-20
 
 ### Added
