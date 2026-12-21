@@ -110,20 +110,23 @@ spec := livebridge.SessionSpec{
 }
 ```
 
-### Step 3: Bind the Browser Session (`LiveSession`)
+### Step 3: Bind the Browser Session (`LiveSession`) & Accessible Live Transcript
 
-In the browser, `LiveSession` coordinates microphone capture, speaker/video playback, barge-in flushing, page tools, and procedural alert chimes behind a single `EventTarget`:
+In the browser, `LiveSession` coordinates microphone capture, speaker/video playback, barge-in flushing, page tools, and procedural alert chimes behind a single `EventTarget`. Pair it with `syncTranscriptLog` (and `getSpeakerLabel` for custom speaker names or custom turn renderers) so streaming transcripts update in place on a `role="log"` / `aria-live="polite"` container without calling `replaceChildren()`, which would force screen readers to re-read the entire history on every delta:
 
 ```ts
-import { LiveSession } from '@ghchinoy/livebridge';
+import { LiveSession, syncTranscriptLog, getSpeakerLabel } from '@ghchinoy/livebridge';
 
+const transcriptEl = document.querySelector<HTMLElement>('#transcript')!;
 const session = new LiveSession({
   mode: 'audio',
   onWarning: (msg) => showBanner(msg), // Surfaces 1007, 1009, 1011, or 10m cap
 });
 
 session.addEventListener('change', () => {
-  renderTranscript(session.transcript);
+  syncTranscriptLog(transcriptEl, session.transcript, {
+    labels: { user: 'You', assistant: 'Advisor' }, // Optional overrides for getSpeakerLabel()
+  });
   updateControls({
     connected: session.isConnected,
     recording: session.isRecording,
@@ -133,6 +136,9 @@ session.addEventListener('change', () => {
 
 await session.connect({ endpoint: '/ws/live' });
 ```
+
+> [!TIP]
+> For custom DOM templates (such as Lit or design-system cards), pass `renderItem` / `updateItem` to `syncTranscriptLog` and call `getSpeakerLabel(item.type, labels)` so speaker headers stay consistent across `user`, `assistant`, and `tool` turns. For full-duplex WebRTC rolling captions, key caption nodes by `RollingCaptionRow.id` and fall back to `syncTranscriptLog` when `rollingCaptions.rows` is empty (see [Recipe §6](recipes.md#6-brokered-direct-webrtc-with-gemini-live-duplex-1-full-duplex--visual-hud)).
 
 ### Step 4: Upgrade to Talking Video Avatars & Live Vision
 
@@ -147,6 +153,9 @@ To switch from raw 24 kHz PCM audio to a talking video avatar:
 - **Server Go tools:** Create `reg := livebridge.NewFuncRegistry()`, call `reg.Register(decl, handlerFn)`, and pass `Registry: reg` to `FixedHandlerConfig` or `DynamicHandlerConfig`.
 - **Browser WebMCP tools:** Create `const toolHost = new WebmcpToolHost()`, register tools with `const ready = toolHost.register([...]); toolHost.waitForToolsUntil(ready);` (cleaning up with `toolHost.unregisterAll()` on teardown), pass `toolHost` to `new LiveSession({ toolHost })`, connect with `advertisePageTools: true`, and enable `AllowPageTools: true` (plus `PageToolPolicy{AllowedNames: ...}` and `SeeVisualResults: true`) on `DynamicHandlerConfig`. See [Recipe §4 (WebMCP Best Practices)](recipes.md#4-browser-webmcp-page-tools-with-visual-snapshots--lit-3).
 - **Background operational alerts:** Create `alerts := livebridge.NewAlertBus(16)`, pass `AlertBus: alerts` + `FormatAlert` (using `livebridge.FormatUntrustedAlert(...)`) to your handler config, and call `alerts.Publish(...)` from any webhook or background goroutine.
+- **Privacy-safe lifecycle telemetry:**
+  - **WebSocket (`Bridge` / `NewFixedHandler` / `NewDynamicHandler`):** Configure `BridgeConfig.OnSessionEnd` (handler-wide) and/or `SessionHooks.OnSessionEnd` (per-session via `SessionSetup`) to receive a privacy-safe `livebridge.SessionStats` summary (`Turns`, `InterruptedTurns`, `ToolCalls`, `ToolCancellations`, `ToolCounts`, `DurationMs`) once on `Bridge.Shutdown`, with zero prompt, transcript, or argument text. `ToolRunner` also emits structured `slog` entries with `execMs` and `ok`.
+  - **Brokered Direct WebRTC (`interactions.NewWebRTCHandler`):** Configure `OnSessionStart`, `OnToolCall`, and `OnSessionEnd` on `interactions.WebRTCHandlerConfig` alongside a shared `SessionSecret` to export privacy-safe `SessionStartEvent`, `ToolCallEvent` (`execMs`, `timedOut`), and `SessionEndEvent` (`durationMs`, `revoked`) metrics statelessly across Cloud Run replicas. See [Recipe §7](recipes.md#7-privacy-safe-session-telemetry--accessible-live-transcripts) and [Deployment Guide](deployment.md).
 
 ---
 

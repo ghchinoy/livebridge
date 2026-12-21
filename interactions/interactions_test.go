@@ -1060,3 +1060,175 @@ func TestDuplexSteeringPresets(t *testing.T) {
 		})
 	}
 }
+
+func TestWebRTCTelemetryCallbacksAndLogs(t *testing.T) {
+	f := newFakeUpstream(t)
+
+	var logMu sync.Mutex
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&syncWriter{mu: &logMu, w: &logBuf}, nil))
+
+	t0 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	var starts []SessionStartEvent
+	var toolCalls []ToolCallEvent
+	var ends []SessionEndEvent
+
+	cfg1 := baseConfig(f)
+	cfg1.Registry = testRegistry()
+	cfg1.ToolTimeout = 50 * time.Millisecond
+	cfg1.Logger = logger
+	cfg1.Now = func() time.Time { return t0 }
+	cfg1.OnSessionStart = func(ev SessionStartEvent) { starts = append(starts, ev) }
+	h1 := NewWebRTCHandler(cfg1)
+
+	// 1. Create session on instance 1.
+	sess := createProxySession(t, h1)
+	if len(starts) != 1 {
+		t.Fatalf("OnSessionStart calls = %d, want 1", len(starts))
+	}
+	if s := starts[0]; s.InteractionID != testIID || s.Model != ModelDuplex || s.Mode != sessionModeProxy || s.ServerTools != 3 || s.ToolsRejected != 0 || s.OfferBytes != len("offer-1") {
+		t.Errorf("SessionStartEvent = %+v", s)
+	}
+
+	// 2. Relay tools (success, error, timeout) on a second stateless instance
+	// sharing SessionSecret and using real wall-clock time to measure execMs.
+	cfg2 := baseConfig(f)
+	cfg2.Registry = testRegistry()
+	cfg2.ToolTimeout = 50 * time.Millisecond
+	cfg2.Logger = logger
+	cfg2.OnToolCall = func(ev ToolCallEvent) { toolCalls = append(toolCalls, ev) }
+	h2 := NewWebRTCHandler(cfg2)
+
+	// Re-seal a token valid at real time.Now() so cfg2's default clock accepts it.
+	cfgReal := baseConfig(f)
+	cfgReal.Registry = testRegistry()
+	cfgReal.ToolTimeout = 50 * time.Millisecond
+	cfgReal.Logger = logger
+	cfgReal.OnToolCall = func(ev ToolCallEvent) { toolCalls = append(toolCalls, ev) }
+	hReal := NewWebRTCHandler(cfgReal)
+	realSess := createProxySession(t, hReal)
+
+	toolsPath := "/api/live/duplex/tools"
+	// Success
+	rec := postJSON(t, h2, toolsPath, map[string]any{
+		"callId": "call-ok", "name": "get_weather", "args": map[string]any{"city": "SecretCity42"},
+	}, bearer(realSess.SessionToken))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("success tool status = %d body=%s", rec.Code, rec.Body)
+	}
+	// Error
+	rec = postJSON(t, h2, toolsPath, map[string]any{
+		"callId": "call-err", "name": "explode",
+	}, bearer(realSess.SessionToken))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("error tool status = %d body=%s", rec.Code, rec.Body)
+	}
+	// Timeout
+	rec = postJSON(t, h2, toolsPath, map[string]any{
+		"callId": "call-to", "name": "slow",
+	}, bearer(realSess.SessionToken))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("timeout tool status = %d body=%s", rec.Code, rec.Body)
+	}
+
+	if len(toolCalls) != 3 {
+		t.Fatalf("OnToolCall calls = %d, want 3", len(toolCalls))
+	}
+	if ev := toolCalls[0]; ev.InteractionID != testIID || ev.CallID != "call-ok" || ev.Tool != "get_weather" || ev.IsError || ev.TimedOut || ev.ExecMs < 0 {
+		t.Errorf("success ToolCallEvent = %+v", ev)
+	}
+	if ev := toolCalls[1]; ev.InteractionID != testIID || ev.CallID != "call-err" || ev.Tool != "explode" || !ev.IsError || ev.TimedOut || ev.ExecMs < 0 {
+		t.Errorf("error ToolCallEvent = %+v", ev)
+	}
+	if ev := toolCalls[2]; ev.InteractionID != testIID || ev.CallID != "call-to" || ev.Tool != "slow" || !ev.IsError || !ev.TimedOut || ev.ExecMs < 30 {
+		t.Errorf("timeout ToolCallEvent = %+v", ev)
+	}
+
+	// 3. Close session on a distinct stateless instance sharing SessionSecret
+	// with clock advanced by 12345ms to verify stateless DurationMs computation.
+	cfg3 := baseConfig(f)
+	cfg3.Logger = logger
+	cfg3.Now = func() time.Time { return t0.Add(12345 * time.Millisecond) }
+	cfg3.OnSessionEnd = func(ev SessionEndEvent) { ends = append(ends, ev) }
+	h3 := NewWebRTCHandler(cfg3)
+
+	rec = do(t, h3, http.MethodDelete, "/api/live/duplex", nil, bearer(sess.SessionToken))
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"revoked":true}` {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body)
+	}
+	if len(ends) != 1 {
+		t.Fatalf("OnSessionEnd calls = %d, want 1", len(ends))
+	}
+	if ev := ends[0]; ev.InteractionID != testIID || ev.Mode != sessionModeProxy || ev.DurationMs != 12345 || !ev.Revoked {
+		t.Errorf("SessionEndEvent = %+v, want durationMs=12345 revoked=true", ev)
+	}
+
+	// 4. Verify structured slog output and privacy guarantees.
+	logMu.Lock()
+	logs := logBuf.String()
+	logMu.Unlock()
+
+	for _, want := range []string{
+		"relayed server tool call",
+		"execMs=",
+		"timed_out=false",
+		"timed_out=true",
+		"closed live interactions session",
+		"durationMs=12345",
+		"revoked=true",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("logs missing %q:\n%s", want, logs)
+		}
+	}
+	for _, secret := range []string{"SecretCity42", testKey, testAuthTok, "Be brief."} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("logs leaked sensitive value %q:\n%s", secret, logs)
+		}
+	}
+}
+
+func TestWebRTCTelemetrySessionEndWithoutRevocation(t *testing.T) {
+	f := newFakeUpstream(t)
+	var logBuf bytes.Buffer
+	t0 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	now := t0
+
+	var ended []SessionEndEvent
+	cfg := baseConfig(f)
+	cfg.AllowTrustedAPIKeySDPProxy = true
+	cfg.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+	cfg.Now = func() time.Time { return now }
+	cfg.OnSessionEnd = func(ev SessionEndEvent) { ended = append(ended, ev) }
+	h := NewWebRTCHandler(cfg)
+
+	sess := createProxySession(t, h)
+	now = t0.Add(2500 * time.Millisecond)
+
+	rec := do(t, h, http.MethodDelete, "/api/live/duplex", nil, bearer(sess.SessionToken))
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"revoked":false}` {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body)
+	}
+	if len(ended) != 1 {
+		t.Fatalf("OnSessionEnd calls = %d, want 1", len(ended))
+	}
+	if ev := ended[0]; ev.InteractionID != testIID || ev.Mode != sessionModeAPIKey || ev.DurationMs != 2500 || ev.Revoked {
+		t.Errorf("SessionEndEvent = %+v, want mode=apikey durationMs=2500 revoked=false", ev)
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "durationMs=2500") || !strings.Contains(logs, "revoked=false") {
+		t.Errorf("logs missing expected close fields:\n%s", logs)
+	}
+}
+
+type syncWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}

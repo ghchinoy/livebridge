@@ -68,6 +68,44 @@ type ClientDuplexPolicy struct {
 	AllowStandbyTimeout  bool
 }
 
+// SessionStartEvent is a privacy-safe telemetry snapshot emitted by
+// WebRTCHandlerConfig.OnSessionStart after a WebRTC session is created.
+// It contains only structural metadata—never prompt text, transcripts, SDP
+// payloads, or credentials.
+type SessionStartEvent struct {
+	InteractionID string `json:"interactionId"`
+	Model         string `json:"model"`
+	Mode          string `json:"mode"`
+	ServerTools   int    `json:"serverTools"`
+	ToolsRejected int    `json:"toolsRejected"`
+	Warnings      int    `json:"warnings"`
+	OfferBytes    int    `json:"offerBytes"`
+}
+
+// ToolCallEvent is a privacy-safe telemetry snapshot emitted by
+// WebRTCHandlerConfig.OnToolCall after POST <base>/tools finishes executing a
+// server-side tool. It contains only structural metadata and latency—never tool
+// arguments, results, or credentials.
+type ToolCallEvent struct {
+	InteractionID string `json:"interactionId"`
+	CallID        string `json:"callId,omitempty"`
+	Tool          string `json:"tool"`
+	ExecMs        int64  `json:"execMs"`
+	IsError       bool   `json:"isError"`
+	TimedOut      bool   `json:"timedOut"`
+}
+
+// SessionEndEvent is a privacy-safe telemetry snapshot emitted by
+// WebRTCHandlerConfig.OnSessionEnd after DELETE <base> completes. It contains
+// only structural metadata and stateless elapsed duration—never prompt text,
+// transcripts, or credentials.
+type SessionEndEvent struct {
+	InteractionID string `json:"interactionId"`
+	Mode          string `json:"mode"`
+	DurationMs    int64  `json:"durationMs"`
+	Revoked       bool   `json:"revoked"`
+}
+
 // WebRTCHandlerConfig configures NewWebRTCHandler.
 type WebRTCHandlerConfig struct {
 	// Client talks to the Live Interactions API. When nil, a Client using
@@ -122,6 +160,17 @@ type WebRTCHandlerConfig struct {
 	// reconnectEndpoint and closeEndpoint. By default it is derived from the
 	// original request URI.
 	PublicBasePath string
+
+	// OnSessionStart is an optional privacy-safe callback invoked after a
+	// WebRTC session is created and its session token is sealed.
+	OnSessionStart func(SessionStartEvent)
+	// OnToolCall is an optional privacy-safe callback invoked after a
+	// server-side tool call completes (including errors and timeouts).
+	OnToolCall func(ToolCallEvent)
+	// OnSessionEnd is an optional privacy-safe callback invoked after
+	// DELETE <base> completes with the stateless elapsed DurationMs and
+	// whether an upstream auth token was revoked.
+	OnSessionEnd func(SessionEndEvent)
 
 	Logger *slog.Logger
 	// Now overrides time.Now (tests).
@@ -367,6 +416,7 @@ func (h *webrtcHandler) create(w http.ResponseWriter, r *http.Request) {
 		InteractionID: inter.ID,
 		Mode:          mode,
 		Tools:         len(serverTools) > 0,
+		CreatedAt:     now.UnixMilli(),
 		Expires:       exp.Unix(),
 	}
 	if id, ok := auth.IdentityFromContext(ctx); ok {
@@ -430,6 +480,17 @@ func (h *webrtcHandler) create(w http.ResponseWriter, r *http.Request) {
 		"model", resp.Model, "mode", mode,
 		"server_tools", len(serverTools), "tools_rejected", len(toolsRejected),
 		"warnings", len(createReq.Warnings), "offer_bytes", len(body.OfferSDP))
+	if h.cfg.OnSessionStart != nil {
+		h.cfg.OnSessionStart(SessionStartEvent{
+			InteractionID: resp.InteractionID,
+			Model:         resp.Model,
+			Mode:          mode,
+			ServerTools:   len(serverTools),
+			ToolsRejected: len(toolsRejected),
+			Warnings:      len(createReq.Warnings),
+			OfferBytes:    len(body.OfferSDP),
+		})
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -572,6 +633,7 @@ func (h *webrtcHandler) tools(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
+	start := h.now()
 	type outcome struct{ res map[string]any }
 	done := make(chan outcome, 1)
 	go func() {
@@ -584,14 +646,37 @@ func (h *webrtcHandler) tools(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	var res map[string]any
+	var timedOut bool
 	select {
 	case o := <-done:
-		res = o.res
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			timedOut = true
+			res = map[string]any{"error": "tool timed out"}
+		} else {
+			res = o.res
+		}
 	case <-ctx.Done():
+		timedOut = true
 		res = map[string]any{"error": "tool timed out"}
 	}
+	execMs := max(int64(0), h.now().Sub(start).Milliseconds())
 	_, isErr := res["error"]
-	h.logger.Info("relayed server tool call", "tool", livebridge.TruncateRunes(name, livebridge.MaxLoggedValueRunes), "is_error", isErr)
+	h.logger.Info("relayed server tool call",
+		"tool", livebridge.TruncateRunes(name, livebridge.MaxLoggedValueRunes),
+		"execMs", execMs,
+		"is_error", isErr,
+		"timed_out", timedOut,
+	)
+	if h.cfg.OnToolCall != nil {
+		h.cfg.OnToolCall(ToolCallEvent{
+			InteractionID: claims.InteractionID,
+			CallID:        callID,
+			Tool:          name,
+			ExecMs:        execMs,
+			IsError:       isErr,
+			TimedOut:      timedOut,
+		})
+	}
 	writeJSON(w, http.StatusOK, ToolResponse{CallID: callID, Name: name, IsError: isErr, Result: res})
 }
 
@@ -611,17 +696,34 @@ func (h *webrtcHandler) closeSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if claims.AuthToken == "" {
-		writeJSON(w, http.StatusOK, map[string]bool{"revoked": false})
-		return
+	revoked := false
+	if claims.AuthToken != "" {
+		err := h.client.RevokeAuthToken(r.Context(), claims.InteractionID, claims.AuthToken)
+		var apiErr *APIError
+		if err != nil && (!errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound) {
+			h.upstreamError(w, "revoke auth token", err)
+			return
+		}
+		revoked = true
 	}
-	err := h.client.RevokeAuthToken(r.Context(), claims.InteractionID, claims.AuthToken)
-	var apiErr *APIError
-	if err != nil && (!errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound) {
-		h.upstreamError(w, "revoke auth token", err)
-		return
+	var durationMs int64
+	if claims.CreatedAt > 0 {
+		durationMs = max(int64(0), h.now().UnixMilli()-claims.CreatedAt)
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
+	h.logger.Info("closed live interactions session",
+		"mode", claims.Mode,
+		"durationMs", durationMs,
+		"revoked", revoked,
+	)
+	if h.cfg.OnSessionEnd != nil {
+		h.cfg.OnSessionEnd(SessionEndEvent{
+			InteractionID: claims.InteractionID,
+			Mode:          claims.Mode,
+			DurationMs:    durationMs,
+			Revoked:       revoked,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"revoked": revoked})
 }
 
 // authorize verifies the session token and the optional claimed interaction ID.
@@ -707,6 +809,7 @@ type sessionClaims struct {
 	Mode          string `json:"m"`
 	Tools         bool   `json:"tl,omitempty"`
 	Subject       string `json:"sub,omitempty"`
+	CreatedAt     int64  `json:"cat,omitempty"`
 	Expires       int64  `json:"exp"`
 }
 

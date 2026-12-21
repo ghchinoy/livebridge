@@ -17,7 +17,8 @@ Production deployment patterns, zero-trust authentication middleware, and VPC-sc
 - [4. Zero-Trust Authentication & Quota Guardrails (`livebridge/auth`)](#4-zero-trust-authentication--quota-guardrails-livebridgeauth)
 - [5. WebMCP Security & Origin Trial Headers (`WebmcpHeaders`)](#5-webmcp-security--origin-trial-headers-webmcpheaders)
 - [6. Managed Agents: Write-Only Credentials & Self-Hosted VPC Sidecars](#6-managed-agents-write-only-credentials--self-hosted-vpc-sidecars)
-- [7. Production Hardening Checklist](#7-production-hardening-checklist)
+- [7. Production Observability & Privacy-Safe Telemetry](#7-production-observability--privacy-safe-telemetry)
+- [8. Production Hardening Checklist](#8-production-hardening-checklist)
 
 ---
 
@@ -216,7 +217,64 @@ Pairing `livebridge` with [`github.com/ghchinoy/livebridge/managedagent`](../man
 
 ---
 
-## 7. Production Hardening Checklist
+## 7. Production Observability & Privacy-Safe Telemetry
+
+Both transports expose privacy-safe lifecycle callbacks that emit structural counts, tool latencies (`execMs`), and session durations (`durationMs`) without ever recording prompts, transcripts, tool arguments, tool results, or credentials.
+
+### WebSocket Deployments (`SessionStats` + `OnSessionEnd`)
+
+Wire `BridgeConfig.OnSessionEnd` (handler-wide) or `SessionHooks.OnSessionEnd` (per-session via `SessionSetup`) to export `livebridge.SessionStats` to Cloud Logging or Prometheus on every `Bridge.Shutdown`:
+
+```go
+wsHandler := livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
+	Connector:    clients,
+	OriginPolicy: origins,
+	Bridge: livebridge.BridgeConfig{
+		OnSessionEnd: func(stats livebridge.SessionStats) {
+			slog.Info("ws_session_end",
+				"turns", stats.Turns,
+				"interruptedTurns", stats.InterruptedTurns,
+				"toolCalls", stats.ToolCalls,
+				"toolCancellations", stats.ToolCancellations,
+				"toolCounts", stats.ToolCounts,
+				"durationMs", stats.DurationMs,
+			)
+		},
+	},
+	SessionSetup: func(ctx context.Context, r *http.Request, spec livebridge.SessionSpec) (livebridge.SessionHooks, error) {
+		return livebridge.SessionHooks{
+			OnSessionEnd: func(stats livebridge.SessionStats) {
+				// Optional request-scoped correlation (runs after BridgeConfig.OnSessionEnd).
+				recordSessionMetrics(ctx, stats)
+			},
+		}, nil
+	},
+})
+```
+
+### Stateless Multi-Instance WebRTC Deployments (`interactions.WebRTCHandlerConfig`)
+
+`interactions.NewWebRTCHandler` keeps zero per-session state in memory. Configure a shared `SessionSecret` (mounted from Secret Manager) so any Cloud Run replica can decrypt the session token's `CreatedAt` timestamp on `DELETE` and emit `durationMs` + `revoked`:
+
+```go
+webrtcHandler := interactions.NewWebRTCHandler(interactions.WebRTCHandlerConfig{
+	SessionSecret: []byte(os.Getenv("SESSION_SECRET")),
+	Registry:      reg,
+	OnSessionStart: func(ev interactions.SessionStartEvent) {
+		webrtcStarts.WithLabelValues(ev.Model, ev.Mode).Inc()
+	},
+	OnToolCall: func(ev interactions.ToolCallEvent) {
+		webrtcToolLatencyMs.WithLabelValues(ev.Tool, strconv.FormatBool(ev.IsError), strconv.FormatBool(ev.TimedOut)).Observe(float64(ev.ExecMs))
+	},
+	OnSessionEnd: func(ev interactions.SessionEndEvent) {
+		webrtcSessionDurationMs.WithLabelValues(ev.Mode, strconv.FormatBool(ev.Revoked)).Observe(float64(ev.DurationMs))
+	},
+})
+```
+
+---
+
+## 8. Production Hardening Checklist
 
 | Layer | Control | Verification |
 | :--- | :--- | :--- |
@@ -227,4 +285,5 @@ Pairing `livebridge` with [`github.com/ghchinoy/livebridge/managedagent`](../man
 | **Origins & Hosts** | `OriginPolicy` (`ALLOWED_ORIGINS`) + `HostGuard` (`ALLOWED_HOSTS`) | Blocks cross-site WS (`403`) and DNS rebinding (`421`) |
 | **WebMCP** | `WebmcpHeaders(NewWebmcpHeadersFromEnv(), ...)` | Emits `Permissions-Policy: tools=(self)` and `Origin-Trial` headers |
 | **Quota & DoS** | `IPRateLimiter` (`TrustProxyHeaders: true` on Cloud Run) + `SessionCap` | Returns `429` / `503` with `Retry-After`; bounded LRU IP map |
+| **Observability** | `SessionStats` (`OnSessionEnd`) + `WebRTCHandlerConfig` telemetry hooks | Exports `durationMs` / `execMs` / `timed_out` with shared `SessionSecret` and zero PII |
 | **Secrets & Logs** | Secret Manager `--set-secrets` + `CredentialsStore` | Never log prompt/transcript text, JWTs, tickets, or bootstrap tokens |

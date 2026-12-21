@@ -63,9 +63,14 @@
 // [WebRTCHandlerConfig.SessionSecret] to a stable secret when running more
 // than one instance.
 //
-// # Logging
+// # Logging and Telemetry
 //
 // Nothing in this package logs API keys, auth tokens, session tokens,
-// prompts, SDP bodies, or transcripts; only counts, lengths, status codes,
-// and field names are logged via log/slog.
+// prompts, SDP bodies, tool arguments, tool results, or transcripts; only
+// counts, lengths, durations, status codes, and field names are logged via
+// log/slog. Configure [WebRTCHandlerConfig.OnSessionStart],
+// [WebRTCHandlerConfig.OnToolCall], and [WebRTCHandlerConfig.OnSessionEnd]
+// to export privacy-safe lifecycle metrics (including stateless elapsed
+// DurationMs computed from the encrypted session token) to Prometheus or
+// Cloud Logging across stateless replicas.
 package interactions

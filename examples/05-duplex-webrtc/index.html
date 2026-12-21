@@ -300,7 +300,7 @@
       <div class="columns">
         <section class="card">
           <h2>Rolling Captions (3-Row Full-Duplex Window)</h2>
-          <div id="captions" class="captions" aria-live="polite"></div>
+          <div id="captions" class="captions" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Live captions" tabindex="0"></div>
           <video id="preview" playsinline muted></video>
         </section>
 
@@ -329,7 +329,7 @@
     </main>
 
     <script type="module">
-      import { LiveSession, WebmcpToolHost } from '/livebridge.js';
+      import { LiveSession, WebmcpToolHost, syncTranscriptLog, getSpeakerLabel } from '/livebridge.js';
 
       const el = (id) => document.getElementById(id);
       const notes = [];
@@ -392,44 +392,84 @@
         ].join('');
       }
 
+      const CAPTION_LABELS = { user: 'You', assistant: 'Gemini' };
+      const captionNodes = new Map();
+      let usingFallbackTranscript = false;
+
       function renderCaptions() {
         const pane = el('captions');
         const rows = session.rollingCaptions?.rows ?? [];
         if (rows.length > 0) {
-          pane.replaceChildren(
-            ...rows.map((r) => {
+          if (usingFallbackTranscript) {
+            syncTranscriptLog(pane, [], { autoScroll: false, ariaLabel: 'Live captions' });
+            usingFallbackTranscript = false;
+          }
+          const activeIds = new Set(rows.map((r) => r.id));
+          for (const [id, entry] of captionNodes) {
+            if (!activeIds.has(id)) {
+              entry.element.remove();
+              captionNodes.delete(id);
+            }
+          }
+          for (const r of rows) {
+            let entry = captionNodes.get(r.id);
+            if (!entry) {
               const div = document.createElement('div');
               div.className = `cap-row ${r.source}`;
+              div.dataset.rowId = String(r.id);
               const who = document.createElement('span');
               who.className = 'who';
-              who.textContent = r.source === 'user' ? 'You' : 'Gemini';
+              who.textContent = getSpeakerLabel(r.source === 'user' ? 'user' : 'assistant', CAPTION_LABELS);
               const text = document.createElement('span');
               text.textContent = r.text;
               div.append(who, text);
-              if (r.interim) {
+              pane.appendChild(div);
+              entry = { element: div, textEl: text, interimEl: null };
+              captionNodes.set(r.id, entry);
+            } else if (entry.textEl.textContent !== r.text) {
+              entry.textEl.textContent = r.text;
+            }
+            if (r.interim) {
+              const interimText = (r.text ? ' ' : '') + r.interim;
+              if (!entry.interimEl) {
                 const interim = document.createElement('span');
                 interim.className = 'interim';
-                interim.textContent = (r.text ? ' ' : '') + r.interim;
-                div.append(interim);
+                interim.textContent = interimText;
+                entry.element.appendChild(interim);
+                entry.interimEl = interim;
+              } else if (entry.interimEl.textContent !== interimText) {
+                entry.interimEl.textContent = interimText;
               }
-              return div;
-            }),
-          );
+            } else if (entry.interimEl) {
+              entry.interimEl.remove();
+              entry.interimEl = null;
+            }
+          }
           return;
         }
-        pane.replaceChildren(
-          ...session.transcript.slice(-3).map((item) => {
+        if (captionNodes.size > 0) {
+          for (const entry of captionNodes.values()) {
+            entry.element.remove();
+          }
+          captionNodes.clear();
+        }
+        usingFallbackTranscript = true;
+        syncTranscriptLog(pane, session.transcript.slice(-3), {
+          labels: CAPTION_LABELS,
+          ariaLabel: 'Live captions',
+          renderItem: (item, ctx) => {
             const div = document.createElement('div');
             div.className = `cap-row ${item.type === 'user' ? 'user' : 'model'}`;
             const who = document.createElement('span');
             who.className = 'who';
-            who.textContent = item.type === 'user' ? 'You' : 'Gemini';
+            who.textContent = ctx.speakerLabel;
             const text = document.createElement('span');
-            text.textContent = item.text;
+            text.dataset.transcriptText = '';
+            text.textContent = ctx.text;
             div.append(who, text);
-            return div;
-          }),
-        );
+            return { element: div, textElement: text };
+          },
+        });
       }
 
       function renderWarning(message) {
