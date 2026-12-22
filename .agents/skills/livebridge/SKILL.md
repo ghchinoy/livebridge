@@ -45,7 +45,7 @@ Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler en
 
 | Transport Plane | Upstream API & Models | Choose When |
 | :--- | :--- | :--- |
-| **WebSocket Switchboard (`livebridge`)** | `BidiGenerateContent` (`v1beta1` Vertex AI or `v1beta` Gemini API); `gemini-3.8-live`, `gemini-4-live` | You need `ModeAvatar` (fMP4 talking avatars), Vertex AI ADC/IAM (`GOOGLE_CLOUD_PROJECT`), server-side media mediation/`AlertBus`, or 70+ languages. |
+| **WebSocket Switchboard (`livebridge`)** | `BidiGenerateContent` (`v1beta1` Vertex AI or `v1beta` Gemini API); `gemini-3.8-live`, `gemini-live-1`, `gemini-4-live` | You need `ModeAvatar` (fMP4 talking avatars), Vertex AI ADC/IAM (`GOOGLE_CLOUD_PROJECT`), server-side media mediation/`AlertBus`, or 70+ languages. |
 | **Brokered Direct WebRTC (`livebridge/interactions`)** | Live Interactions `v1beta` (`GEMINI_API_KEY`, Gemini Developer API only); `gemini-live-duplex-1`, `gemini-live-1` | You want full-duplex overlapping voice (`BC`/`INT` steering), browser-native Opus AEC/jitter, and Cloud Run HTTPS-only ingress. |
 
 | Frontend Tier | Packages | When to Choose |
@@ -65,8 +65,8 @@ Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler en
 ## 2. Scaffold the Go Switchboard Backend
 
 1. **Create `ClientPool` (`NewClientPoolFromEnv`) & `NewHTTPServer`:**
-   - **Vertex AI (`GOOGLE_CLOUD_PROJECT`, SDK `v1beta1`):** Default `gemini-3.8-live` in `us-central1` (`DefaultModel`, `DefaultLocation`). Required for `ModeAvatar` (`PresetAvatars` and allowlisted `CustomizedAvatar`).
-   - **Gemini Developer API (`GEMINI_API_KEY` / `GOOGLE_API_KEY`, `DefaultGeminiAPIVersion = "v1beta"`):** Supports `gemini-4-live` and `gemini-3.8-live` `ModeAudio` + tool sessions (`v1` does not serve `BidiGenerateContent`; `ClientPool` forces `v1beta` automatically).
+   - **Vertex AI (`GOOGLE_CLOUD_PROJECT`, SDK `v1beta1`):** Default `gemini-3.8-live` in `us-central1` (`DefaultVertexAIModel` / `DefaultModel`, `DefaultLocation`). Required for `ModeAvatar` (`PresetAvatars` and allowlisted `CustomizedAvatar`).
+   - **Gemini Developer API (`GEMINI_API_KEY` / `GOOGLE_API_KEY`, `DefaultGeminiAPIVersion = "v1beta"`):** Default `gemini-live-1` (`DefaultGeminiAPIModel` via `DefaultModelForBackend`); also supports `gemini-4-live` and `gemini-3.8-live` `ModeAudio` + tool sessions (`v1` does not serve `BidiGenerateContent`; `ClientPool` forces `v1beta` automatically). Note: `gemini-live-duplex-1` is Interactions WebRTC-only and rejected pre-dial on Bidi WebSocket.
    - Always serve with `livebridge.NewHTTPServer(addr, handler)`—never set `http.Server.ReadTimeout` or `WriteTimeout`, which kill upgraded ~10-minute WebSockets.
 
 2. **Opt in explicitly to `ClientOverridePolicy` (Default-Deny since `v0.2.0`):**
@@ -75,15 +75,14 @@ Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler en
    ```go
    wsHandler := livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
      Connector:        clients, // *livebridge.ClientPool (implements Connector + BackendReporter)
-     AllowedModels:    []string{livebridge.DefaultModel, "gemini-4-live"},
+     AllowedModels:    []string{livebridge.ModelGemini38Live, livebridge.ModelGeminiLive1, livebridge.ModelGemini4Live},
      AllowedLocations: []string{livebridge.DefaultLocation, "global"},
      Defaults: livebridge.SessionSpec{
        Mode:                     livebridge.ModeAudio,
-       Model:                    livebridge.DefaultModel,
        Location:                 livebridge.DefaultLocation,
        VoiceName:                "Puck",
        SystemInstruction:        "You are a concise voice advisor.",
-       ProactiveAudio:           livebridge.Bool(true), // Auto-gated to 3.8 / lite models
+       ProactiveAudio:           livebridge.Bool(true), // Supported on gemini-3.8-live, gemini-live-1, gemini-4-live, and lite
        ContextWindowCompression: livebridge.Bool(true),
      },
      ClientOverridePolicy: livebridge.ClientOverridePolicy{
@@ -349,8 +348,8 @@ Verification commands:
 3. **Avatar `<video playsinline>` Without `autoplay`:** Never put `autoplay` on an avatar `<video>` element—browser autoplay races `Fmp4Player`'s jitter pre-roll cushion (`preRollMs` / `maxPreRollWaitMs`). `populateBridgeConfig` sets `EmitTurnComplete = true` automatically in `ModeAvatar`, and `LiveSession` wires `onTurnComplete` to `fmp4Player.notifyTurnComplete()` so short single-fragment turns flush cleanly.
 4. **`[VIDEO]`-Only Avatar Modality & Non-Square Dimensions:** `ModeAvatar` requests `[VIDEO]` alone (`[AUDIO, VIDEO]` fails upstream with `1007` because speech audio is muxed in fMP4). Custom avatars must be PNG or JPEG in portrait (`>=704x1280`) or landscape (`>=1280x704`)—square (`1024x1024`) images fail with `1007` and WebP fails with `1011`. Always run `await prepareAvatarImage(dataUrl)` on user uploads.
 5. **Backend Feature Matrix (`v1beta` vs Vertex AI `v1beta1`):**
-   - `ModeAvatar` (`PresetAvatars`, `CustomizedAvatar`) requires Vertex AI (`GOOGLE_CLOUD_PROJECT`, `us-central1`).
-   - `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO`, `gemini-4-live` `ThinkingConfig`, `SessionResumption`, `/v1beta/credentials`, and `livebridge/interactions` WebRTC (`gemini-live-duplex-1`, `gemini-live-1`) require Gemini Developer API `v1beta` (`GEMINI_API_KEY`).
+   - `ModeAvatar` (`PresetAvatars`, `CustomizedAvatar`) and `ResumptionTransparent: true` require Vertex AI (`GOOGLE_CLOUD_PROJECT`, `us-central1`, `gemini-3.8-live`); `BuildConnectConfig` rejects `ModeAvatar` on `BackendGeminiAPI` and drops `ResumptionTransparent` with a warning.
+   - `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO`, `gemini-live-1` / `gemini-4-live` Bidi sessions, `/v1beta/credentials`, and `livebridge/interactions` WebRTC (`gemini-live-duplex-1`, `gemini-live-1`) require Gemini Developer API `v1beta` (`GEMINI_API_KEY`). `BuildConnectConfig` rejects `gemini-live-duplex-*` pre-dial on Bidi WebSocket.
 6. **Prompt-Injection Defense on Background Alerts:** Wrap all external webhook, log, or Managed Agent sandbox text in `livebridge.FormatUntrustedAlert` (or `managedagent.FormatAlert`) before publishing to `AlertBus`.
 7. **Full-Duplex WebRTC Invariants (`gemini-live-duplex-1`):**
    - **Never send `input.audio.stop`:** `LiveWebRTCTransport` maps `stopMic()` / `toggleMic()` to `track.enabled = false`; never hard-flush remote audio on client VAD (`output.interrupted` is not emitted).

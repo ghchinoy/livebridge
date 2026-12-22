@@ -217,8 +217,8 @@ For a complete, end-to-end production reference application—including persona 
 - **Go** `1.26` or newer (`go version`)
 - **Node.js** `22.23.4` or newer and **npm** `10+` (`node -v`)
 - **Authentication** (to run examples or `make test-live`):
-  - **Google Cloud ([Gemini 3.8 Live Guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live); recommended, required for video avatars):** `gcloud auth application-default login` and `export GOOGLE_CLOUD_PROJECT="your-project-id"`
-  - **Gemini Developer API ([Gemini Live API Docs](https://aistudio.google.com/docs/live-api); `gemini-4-live`, `gemini-3.8-live` & Live Interactions WebRTC `gemini-live-duplex-1` over `v1beta`):** `export GEMINI_API_KEY="your-api-key"`
+  - **Google Cloud ([Gemini 3.8 Live Guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live); default `gemini-3.8-live`, required for video avatars):** `gcloud auth application-default login` and `export GOOGLE_CLOUD_PROJECT="your-project-id"`
+  - **Gemini Developer API ([Gemini Live API Docs](https://aistudio.google.com/docs/live-api); default `gemini-live-1` on Bidi `v1beta`, `gemini-4-live` & `gemini-3.8-live`, plus Live Interactions WebRTC `gemini-live-duplex-1` / `gemini-live-1`):** `export GEMINI_API_KEY="your-api-key"`
 
 ### Clone, Install, Test & Run
 
@@ -247,7 +247,7 @@ GOOGLE_CLOUD_PROJECT="your-project-id" go run .
 | :--- | :--- | :--- |
 | `GOOGLE_CLOUD_PROJECT` | — | GCP project ID for Vertex AI Live Bidi sessions (`us-central1`). |
 | `GEMINI_API_KEY` | — | Gemini Developer API key (used when `GOOGLE_CLOUD_PROJECT` is unset or `GOOGLE_GENAI_USE_VERTEXAI=false`). |
-| `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Default Live model (`gemini-3.8-live` on Google Cloud/API key, `gemini-4-live` via `GEMINI_API_KEY`). |
+| `GEMINI_LIVE_MODEL` | *(per-backend)* | Override default Live model (`gemini-3.8-live` on Vertex AI, `gemini-live-1` on Gemini Developer API `v1beta`, or `gemini-4-live` via `GEMINI_API_KEY`). |
 | `ALLOWED_ORIGINS` | *(same-origin + loopback)* | Comma-separated `scheme://host[:port]` origins allowed by `OriginPolicy`. |
 | `WEBMCP_OT_TOKEN` | — | Optional comma/whitespace-separated WebMCP Origin Trial tokens emitted by `WebmcpHeaders`. |
 | `IAP_AUDIENCE` | — | Expected Google Cloud IAP JWT `aud` claim for `auth.NewIAPAuthenticatorFromEnv()`. |
@@ -289,7 +289,7 @@ npm publish --access public
 - **`make test-ts` cannot find a browser binary:**
   Run `npx playwright install chromium` once, or point `CHROMIUM_PATH` at an installed browser (for example, `CHROMIUM_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" make test-ts`).
 - **Real API smoke verification:**
-  Run `GOOGLE_CLOUD_PROJECT="your-project-id" make test-live` to test both `ModeAudio` and `ModeAvatar` (`Kira`) end-to-end against `gemini-3.8-live`, or `GEMINI_API_KEY="your-api-key" GOOGLE_GENAI_USE_VERTEXAI=false GEMINI_LIVE_MODEL=gemini-4-live make test-live` to test `ModeAudio` against `gemini-4-live` over `v1beta`.
+  Run `GOOGLE_CLOUD_PROJECT="your-project-id" make test-live` to test both `ModeAudio` and `ModeAvatar` (`Kira`) end-to-end against `gemini-3.8-live`, or `GEMINI_API_KEY="your-api-key" GOOGLE_GENAI_USE_VERTEXAI=false make test-live` to test `ModeAudio` against `gemini-live-1` (or pass `GEMINI_LIVE_MODEL=gemini-4-live`) over `v1beta`.
 
 ---
 
@@ -310,7 +310,7 @@ npm publish --access public
 ### Official Gemini Live & Reference Application Resources
 
 - **[Gemini 4 Live & Gemini 4 Live Translate Announcement](https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-4-live-gemini-4-live-translate/)** — Overview of `gemini-4-live` (unified thinking, extended voice catalog, proactive video) and `gemini-4-live-translate`.
-- **[Gemini Live API Documentation (Google AI Studio)](https://aistudio.google.com/docs/live-api)** — Gemini Developer API (`GEMINI_API_KEY`, `v1beta`) guide for `gemini-4-live` and `gemini-3.8-live` real-time voice and tool sessions.
+- **[Gemini Live API Documentation (Google AI Studio)](https://aistudio.google.com/docs/live-api)** — Gemini Developer API (`GEMINI_API_KEY`, `v1beta`) guide for `gemini-live-1`, `gemini-live-duplex-1`, `gemini-4-live`, and `gemini-3.8-live` real-time voice and tool sessions.
 - **[Gemini 3.8 Live Developer Guide (Google Cloud)](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-live)** — Bidi streaming, talking video avatars, custom avatars, replicated voice, and proactivity on Google Cloud.
 - **[Gemini 3.8 Live Model Card & Specifications (Google Cloud)](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live)** — Regional availability (`us-central1`), supported modalities, and token/session limits.
 - **[Gemini Live Studio (`GoogleCloudPlatform/generative-ai`)](https://github.com/GoogleCloudPlatform/generative-ai/tree/main/gemini/multimodal-live-api/gemini-live-studio)** — Full Google Cloud reference studio application from which `livebridge` was extracted.

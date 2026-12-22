@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Canonical Gemini Live Model Constants & Per-Endpoint Default Helpers (`clients.go`, `config.go`, `handler.go`, `interactions/spec.go`):**
+  - Exported `ModelGeminiLive1` (`"gemini-live-1"`), `ModelGeminiLiveDuplex1` (`"gemini-live-duplex-1"`), `ModelGemini4Live` (`"gemini-4-live"`), `ModelGemini38Live` (`"gemini-3.8-live"`), `DefaultGeminiAPIModel` (`"gemini-live-1"`), and `DefaultVertexAIModel` (`"gemini-3.8-live"`), keeping `DefaultModel = DefaultVertexAIModel` for backwards compatibility and Vertex AI / `ModeAvatar` safety.
+  - Added `DefaultModelForBackend(genai.Backend)` and `DefaultModelFromEnvForBackend(genai.Backend)` and wired `BackendReporter` detection ahead of model defaulting in `NewFixedHandler`, `NewDynamicHandler`, and `MergeSessionSpecWithPolicy` so unset `Model` resolves to `gemini-live-1` on `BackendGeminiAPI` and `gemini-3.8-live` on `BackendVertexAI` (while `GEMINI_LIVE_MODEL` always overrides both).
+
+### Fixed
+
+- **Gemini Live 1 / 4 Live `ProactiveAudio` & Pre-Dial `1007` Guardrails (`validation.go`, `config.go`):**
+  - Expanded `SupportsProactiveAudio` to permit `gemini-live-1` (non-duplex `gemini-live-*`) and `gemini-4-live` alongside `3.8` and `lite` models so `ProactiveAudio: Bool(true)` is no longer silently stripped on `v1beta`.
+  - Guarded `SessionResumptionConfig.Transparent` on `genai.BackendGeminiAPI` in `buildSessionResumptionConfig` (dropping `Transparent` with a structured warning while preserving standard session resumption) so Gemini Developer API sessions do not fail dial with upstream enterprise-only rejections.
+  - Rejected `gemini-live-duplex-*` models pre-dial in `BuildConnectConfig` with an actionable error directing callers to `livebridge/interactions.NewWebRTCHandler`.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

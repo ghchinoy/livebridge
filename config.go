@@ -216,7 +216,7 @@ func MergeSessionSpecWithPolicy(base, client SessionSpec, allowedModels, allowed
 	out := base
 	defModel := out.Model
 	if defModel == "" {
-		defModel = DefaultModelFromEnv()
+		defModel = DefaultModelFromEnvForBackend(out.Backend)
 	}
 	defLoc := out.Location
 	if defLoc == "" {
@@ -541,6 +541,10 @@ func IsDeepThinking(spec SessionSpec) bool {
 // are logged and dropped so server defaults apply cleanly without emitting
 // empty upstream config structs.
 func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
+	if isDuplexOnlyModel(spec.Model) {
+		return nil, fmt.Errorf("model %q requires the Live Interactions WebRTC API (livebridge/interactions.NewWebRTCHandler) and does not support Bidi WebSocket", strings.TrimSpace(spec.Model))
+	}
+
 	mode := spec.Mode
 	if mode == "" {
 		mode = ModeAudio
@@ -647,6 +651,14 @@ func buildSessionResumptionConfig(spec SessionSpec) *genai.SessionResumptionConf
 	enabled := spec.SessionResumption != nil && *spec.SessionResumption
 	handle := strings.TrimSpace(spec.ResumptionHandle)
 	transparent := spec.ResumptionTransparent != nil && *spec.ResumptionTransparent
+	if transparent && spec.Backend == genai.BackendGeminiAPI {
+		slog.Warn("ignoring resumptionTransparent: unsupported on Gemini Developer API (requires Vertex AI / Gemini Enterprise Agent Platform)",
+			"model", spec.Model, "backend", spec.Backend)
+		transparent = false
+		if spec.SessionResumption == nil {
+			enabled = true
+		}
+	}
 	if !enabled && handle == "" && !transparent {
 		return nil
 	}
@@ -817,8 +829,8 @@ func applyProactivityConfig(cfg *genai.LiveConnectConfig, spec SessionSpec) {
 	if spec.ProactiveAudio == nil || !*spec.ProactiveAudio {
 		return
 	}
-	if !SupportsProactiveAudio(spec.Model, DefaultModel) {
-		slog.Warn("ignoring proactiveAudio: only supported on 3.8 and lite models", "model", spec.Model)
+	if !SupportsProactiveAudio(spec.Model, DefaultModelForBackend(spec.Backend)) {
+		slog.Warn("ignoring proactiveAudio: unsupported on model", "model", spec.Model)
 		return
 	}
 	proactive := true

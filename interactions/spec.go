@@ -27,8 +27,8 @@ import (
 
 // Public Live Interactions model identifiers.
 const (
-	ModelDuplex = "gemini-live-duplex-1"
-	ModelLive   = "gemini-live-1"
+	ModelDuplex = livebridge.ModelGeminiLiveDuplex1
+	ModelLive   = livebridge.ModelGeminiLive1
 )
 
 // DefaultAllowedModels is the default model allowlist of NewWebRTCHandler.

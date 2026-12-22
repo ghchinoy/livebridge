@@ -140,11 +140,16 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 				return
 			}
 		}
+		if spec.Backend == genai.BackendUnspecified {
+			if br, ok := cfg.Connector.(BackendReporter); ok {
+				spec.Backend = br.Backend()
+			}
+		}
 		if spec.Mode == "" {
 			spec.Mode = ModeAudio
 		}
 		if spec.Model == "" {
-			spec.Model = DefaultModelFromEnv()
+			spec.Model = DefaultModelFromEnvForBackend(spec.Backend)
 		}
 		if spec.Location == "" {
 			spec.Location = DefaultLocation
@@ -156,11 +161,6 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 		logger := cfg.Bridge.Logger
 		if logger == nil {
 			logger = slog.Default()
-		}
-		if spec.Backend == genai.BackendUnspecified {
-			if br, ok := cfg.Connector.(BackendReporter); ok {
-				spec.Backend = br.Backend()
-			}
 		}
 
 		logger = logger.With("mode", spec.Mode, "model", spec.Model, "location", spec.Location)
@@ -329,7 +329,14 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 			logger = slog.Default()
 		}
 
-		spec, rejectedOverrides := MergeSessionSpecWithPolicy(cfg.Defaults, clientSpec, cfg.AllowedModels, cfg.AllowedLocations, cfg.ClientOverridePolicy)
+		defaults := cfg.Defaults
+		if defaults.Backend == genai.BackendUnspecified {
+			if br, ok := cfg.Connector.(BackendReporter); ok {
+				defaults.Backend = br.Backend()
+			}
+		}
+
+		spec, rejectedOverrides := MergeSessionSpecWithPolicy(defaults, clientSpec, cfg.AllowedModels, cfg.AllowedLocations, cfg.ClientOverridePolicy)
 		if len(rejectedOverrides) > 0 {
 			logger.Warn("client attempted to override disallowed SessionSpec fields",
 				"fields", rejectedOverrides,

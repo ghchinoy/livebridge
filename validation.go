@@ -193,8 +193,21 @@ func InRange(v *float32, lo, hi float32) bool {
 // SupportsProactiveAudio reports whether model supports
 // ProactivityConfig.ProactiveAudio without rejecting setup with 1007.
 func SupportsProactiveAudio(model, fallbackModel string) bool {
-	if strings.TrimSpace(model) == "" {
-		model = fallbackModel
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		m = strings.ToLower(strings.TrimSpace(fallbackModel))
 	}
-	return strings.Contains(model, "3.8") || strings.Contains(model, "lite")
+	if isDuplexOnlyModel(m) {
+		return false
+	}
+	return strings.Contains(m, "3.8") ||
+		strings.Contains(m, "lite") ||
+		strings.Contains(m, "gemini-4-live") ||
+		strings.Contains(m, "gemini-live-")
+}
+
+func isDuplexOnlyModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	m = strings.TrimPrefix(m, "models/")
+	return strings.HasPrefix(m, "gemini-live-duplex")
 }

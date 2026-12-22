@@ -29,16 +29,64 @@ import (
 // DefaultLocation is the default Google Cloud regional endpoint for Gemini Live.
 const DefaultLocation = "us-central1"
 
-// DefaultModel is the default Gemini Live model on Google Cloud.
-const DefaultModel = "gemini-3.8-live"
+// Canonical Gemini Live model identifiers verified across Google Cloud
+// (Vertex AI v1beta1) and the Gemini Developer API (v1beta).
+const (
+	// ModelGemini38Live is GA on Vertex AI (us-central1, supporting both audio
+	// and talking video avatars) and also served on Gemini Developer API v1beta.
+	ModelGemini38Live = "gemini-3.8-live"
+
+	// ModelGeminiLive1 is the GA turn-based Gemini Live model on the Gemini
+	// Developer API (v1beta), unifying Bidi WebSocket and Interactions WebRTC.
+	ModelGeminiLive1 = "gemini-live-1"
+
+	// ModelGeminiLiveDuplex1 is the full-duplex audio-visual Gemini Live model
+	// on the Gemini Developer API (v1beta). It requires the Live Interactions
+	// API (livebridge/interactions.NewWebRTCHandler) and is rejected on Bidi
+	// WebSocket (1007).
+	ModelGeminiLiveDuplex1 = "gemini-live-duplex-1"
+
+	// ModelGemini4Live is served on the Gemini Developer API (v1beta) Bidi
+	// WebSocket endpoint.
+	ModelGemini4Live = "gemini-4-live"
+
+	// DefaultVertexAIModel is the default model for Vertex AI (v1beta1) Bidi
+	// sessions, including ModeAvatar.
+	DefaultVertexAIModel = ModelGemini38Live
+
+	// DefaultGeminiAPIModel is the default model for Gemini Developer API
+	// (v1beta) Bidi WebSocket audio sessions.
+	DefaultGeminiAPIModel = ModelGeminiLive1
+
+	// DefaultModel is the backwards-compatible default Gemini Live model on
+	// Google Cloud (Vertex AI / cross-endpoint safe default).
+	DefaultModel = DefaultVertexAIModel
+)
+
+// DefaultModelForBackend returns the recommended default Bidi Live model for
+// backend: DefaultGeminiAPIModel ("gemini-live-1") for BackendGeminiAPI, and
+// DefaultVertexAIModel ("gemini-3.8-live") for BackendVertexAI or unspecified.
+func DefaultModelForBackend(backend genai.Backend) string {
+	if backend == genai.BackendGeminiAPI {
+		return DefaultGeminiAPIModel
+	}
+	return DefaultVertexAIModel
+}
 
 // DefaultModelFromEnv returns the trimmed GEMINI_LIVE_MODEL environment
 // variable when non-empty, or DefaultModel otherwise.
 func DefaultModelFromEnv() string {
+	return DefaultModelFromEnvForBackend(genai.BackendUnspecified)
+}
+
+// DefaultModelFromEnvForBackend returns the trimmed GEMINI_LIVE_MODEL
+// environment variable when non-empty, or DefaultModelForBackend(backend)
+// otherwise.
+func DefaultModelFromEnvForBackend(backend genai.Backend) string {
 	if model := strings.TrimSpace(os.Getenv("GEMINI_LIVE_MODEL")); model != "" {
 		return model
 	}
-	return DefaultModel
+	return DefaultModelForBackend(backend)
 }
 
 // DefaultGeminiAPIVersion is the default API version for Gemini Developer API

@@ -38,10 +38,7 @@ func TestLiveSmoke(t *testing.T) {
 		t.Fatalf("NewClientPoolFromEnv(project=%q, apiKeySet=%t) failed: %v",
 			os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("GEMINI_API_KEY") != "", err)
 	}
-	model := os.Getenv("GEMINI_LIVE_MODEL")
-	if model == "" {
-		model = DefaultModel
-	}
+	model := DefaultModelFromEnvForBackend(clients.Backend())
 
 	t.Run("audio", func(t *testing.T) {
 		srv := httptest.NewServer(NewFixedHandler(FixedHandlerConfig{

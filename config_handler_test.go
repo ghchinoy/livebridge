@@ -2806,3 +2806,222 @@ func TestNewFixedHandler_IgnoresEmptySetupFrame(t *testing.T) {
 	}
 	close(fake.recvCh)
 }
+
+type fakeBackendConnector struct {
+	fakeConnector
+	backend genai.Backend
+}
+
+func (c *fakeBackendConnector) Backend() genai.Backend { return c.backend }
+
+func TestDefaultModelForBackend_AndFromEnv(t *testing.T) {
+	t.Setenv("GEMINI_LIVE_MODEL", "")
+
+	if got := DefaultModelForBackend(genai.BackendGeminiAPI); got != ModelGeminiLive1 {
+		t.Errorf("DefaultModelForBackend(BackendGeminiAPI) = %q, want %q", got, ModelGeminiLive1)
+	}
+	if got := DefaultModelForBackend(genai.BackendVertexAI); got != ModelGemini38Live {
+		t.Errorf("DefaultModelForBackend(BackendVertexAI) = %q, want %q", got, ModelGemini38Live)
+	}
+	if got := DefaultModelForBackend(genai.BackendUnspecified); got != DefaultModel {
+		t.Errorf("DefaultModelForBackend(BackendUnspecified) = %q, want %q", got, DefaultModel)
+	}
+	if got := DefaultModelFromEnvForBackend(genai.BackendGeminiAPI); got != ModelGeminiLive1 {
+		t.Errorf("DefaultModelFromEnvForBackend(BackendGeminiAPI) = %q, want %q", got, ModelGeminiLive1)
+	}
+	if got := DefaultModelFromEnvForBackend(genai.BackendVertexAI); got != ModelGemini38Live {
+		t.Errorf("DefaultModelFromEnvForBackend(BackendVertexAI) = %q, want %q", got, ModelGemini38Live)
+	}
+
+	t.Setenv("GEMINI_LIVE_MODEL", "  gemini-4-live  ")
+	if got := DefaultModelFromEnvForBackend(genai.BackendGeminiAPI); got != ModelGemini4Live {
+		t.Errorf("DefaultModelFromEnvForBackend(BackendGeminiAPI, env) = %q, want %q", got, ModelGemini4Live)
+	}
+	if got := DefaultModelFromEnvForBackend(genai.BackendVertexAI); got != ModelGemini4Live {
+		t.Errorf("DefaultModelFromEnvForBackend(BackendVertexAI, env) = %q, want %q", got, ModelGemini4Live)
+	}
+}
+
+func TestHandlers_BackendAwareDefaultModel(t *testing.T) {
+	t.Setenv("GEMINI_LIVE_MODEL", "")
+
+	t.Run("fixed_handler_gemini_api_defaults_to_gemini_live_1", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeBackendConnector{fakeConnector: fakeConnector{session: fake}, backend: genai.BackendGeminiAPI}
+		srv := httptest.NewServer(NewFixedHandler(FixedHandlerConfig{
+			Connector: fc,
+			Spec:      SessionSpec{Mode: ModeAudio},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil {
+			t.Fatalf("ReadJSON(session_info) failed: %v", err)
+		}
+		if info["model"] != ModelGeminiLive1 {
+			t.Errorf("session_info.model = %v, want %q", info["model"], ModelGeminiLive1)
+		}
+		close(fake.recvCh)
+	})
+
+	t.Run("fixed_handler_vertex_defaults_to_gemini_3_8_live", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeBackendConnector{fakeConnector: fakeConnector{session: fake}, backend: genai.BackendVertexAI}
+		srv := httptest.NewServer(NewFixedHandler(FixedHandlerConfig{
+			Connector: fc,
+			Spec:      SessionSpec{Mode: ModeAudio},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil {
+			t.Fatalf("ReadJSON(session_info) failed: %v", err)
+		}
+		if info["model"] != ModelGemini38Live {
+			t.Errorf("session_info.model = %v, want %q", info["model"], ModelGemini38Live)
+		}
+		close(fake.recvCh)
+	})
+
+	t.Run("dynamic_handler_gemini_api_defaults_to_gemini_live_1", func(t *testing.T) {
+		fake := newFakeLiveSession()
+		fc := &fakeBackendConnector{fakeConnector: fakeConnector{session: fake}, backend: genai.BackendGeminiAPI}
+		srv := httptest.NewServer(NewDynamicHandler(DynamicHandlerConfig{
+			Connector: fc,
+			Defaults:  SessionSpec{Mode: ModeAudio},
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("websocket.Dial() failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		if err := conn.WriteJSON(map[string]any{}); err != nil {
+			t.Fatalf("WriteJSON({}) failed: %v", err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var info map[string]any
+		if err := conn.ReadJSON(&info); err != nil {
+			t.Fatalf("ReadJSON(session_info) failed: %v", err)
+		}
+		if info["model"] != ModelGeminiLive1 {
+			t.Errorf("session_info.model = %v, want %q", info["model"], ModelGeminiLive1)
+		}
+		close(fake.recvCh)
+	})
+}
+
+func TestSupportsProactiveAudio_Models(t *testing.T) {
+	tests := []struct {
+		model    string
+		fallback string
+		want     bool
+	}{
+		{model: ModelGemini38Live, want: true},
+		{model: "gemini-3.8-live-extended-thinking", want: true},
+		{model: "gemini-2.5-flash-lite", want: true},
+		{model: ModelGemini4Live, want: true},
+		{model: "models/gemini-4-live", want: true},
+		{model: ModelGeminiLive1, want: true},
+		{model: "models/gemini-live-1", want: true},
+		{model: "", fallback: ModelGeminiLive1, want: true},
+		{model: ModelGeminiLiveDuplex1, want: false},
+		{model: "models/gemini-live-duplex-1", want: false},
+		{model: "gemini-3.5-flash-live-preview", want: false},
+		{model: "gemini-2.5-flash-native-audio-preview-12-2025", want: false},
+	}
+
+	for _, tc := range tests {
+		if got := SupportsProactiveAudio(tc.model, tc.fallback); got != tc.want {
+			t.Errorf("SupportsProactiveAudio(%q, %q) = %v, want %v", tc.model, tc.fallback, got, tc.want)
+		}
+	}
+}
+
+func TestBuildConnectConfig_DuplexModelRejectedPreDial(t *testing.T) {
+	for _, model := range []string{ModelGeminiLiveDuplex1, "models/gemini-live-duplex-1", "  GEMINI-LIVE-DUPLEX-1  "} {
+		_, err := BuildConnectConfig(SessionSpec{
+			Mode:  ModeAudio,
+			Model: model,
+		})
+		if err == nil || !strings.Contains(err.Error(), "livebridge/interactions.NewWebRTCHandler") {
+			t.Errorf("BuildConnectConfig(model=%q) err = %v, want error mentioning livebridge/interactions.NewWebRTCHandler", model, err)
+		}
+	}
+}
+
+func TestBuildConnectConfig_SessionResumption_GeminiAPITransparentGuard(t *testing.T) {
+	tests := []struct {
+		name string
+		spec SessionSpec
+		want *genai.SessionResumptionConfig
+	}{
+		{
+			name: "gemini_api_drops_transparent_and_keeps_resumption_enabled",
+			spec: SessionSpec{
+				Backend:               genai.BackendGeminiAPI,
+				Model:                 ModelGeminiLive1,
+				ResumptionTransparent: Bool(true),
+			},
+			want: &genai.SessionResumptionConfig{Transparent: false},
+		},
+		{
+			name: "gemini_api_drops_transparent_and_preserves_handle",
+			spec: SessionSpec{
+				Backend:               genai.BackendGeminiAPI,
+				Model:                 ModelGemini4Live,
+				SessionResumption:     Bool(true),
+				ResumptionHandle:      "tok-789",
+				ResumptionTransparent: Bool(true),
+			},
+			want: &genai.SessionResumptionConfig{Handle: "tok-789", Transparent: false},
+		},
+		{
+			name: "gemini_api_explicit_disabled_remains_nil",
+			spec: SessionSpec{
+				Backend:               genai.BackendGeminiAPI,
+				SessionResumption:     Bool(false),
+				ResumptionTransparent: Bool(true),
+			},
+			want: nil,
+		},
+		{
+			name: "vertex_ai_preserves_transparent",
+			spec: SessionSpec{
+				Backend:               genai.BackendVertexAI,
+				Model:                 ModelGemini38Live,
+				SessionResumption:     Bool(true),
+				ResumptionTransparent: Bool(true),
+			},
+			want: &genai.SessionResumptionConfig{Transparent: true},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := BuildConnectConfig(tc.spec)
+			if err != nil {
+				t.Fatalf("BuildConnectConfig(%+v) unexpected error: %v", tc.spec, err)
+			}
+			if diff := cmp.Diff(tc.want, cfg.SessionResumption); diff != "" {
+				t.Errorf("BuildConnectConfig(%+v).SessionResumption diff (-want +got):\n%s", tc.spec, diff)
+			}
+		})
+	}
+}

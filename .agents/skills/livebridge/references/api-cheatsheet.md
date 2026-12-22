@@ -9,7 +9,7 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 ### Session Configuration & Policy (`config.go`, `validation.go`, `presets.go`)
 
 - **Pointer helpers:** `Bool(bool) *bool`, `Float32(float32) *float32`, `Int32(int32) *int32`
-- **Modes & defaults:** `ModeAudio` (`"audio"`), `ModeAvatar` (`"avatar"`), `DefaultModel` (`"gemini-3.8-live"`), `DefaultModelFromEnv() string` (`GEMINI_LIVE_MODEL` fallback), `DefaultLocation` (`"us-central1"`), `DefaultGeminiAPIVersion` (`"v1beta"`), `DefaultSessionCap` (`9m55s`), `DefaultInitialConfigTimeout` (`10s`), `DefaultToolTimeout` (`2m`)
+- **Modes & defaults:** `ModeAudio` (`"audio"`), `ModeAvatar` (`"avatar"`), `ModelGemini38Live` (`"gemini-3.8-live"`), `ModelGeminiLive1` (`"gemini-live-1"`), `ModelGeminiLiveDuplex1` (`"gemini-live-duplex-1"`), `ModelGemini4Live` (`"gemini-4-live"`), `DefaultVertexAIModel` (`"gemini-3.8-live"`), `DefaultGeminiAPIModel` (`"gemini-live-1"`), `DefaultModel` (`"gemini-3.8-live"`), `DefaultModelForBackend(genai.Backend) string`, `DefaultModelFromEnv() string`, `DefaultModelFromEnvForBackend(genai.Backend) string` (`GEMINI_LIVE_MODEL` fallback), `DefaultLocation` (`"us-central1"`), `DefaultGeminiAPIVersion` (`"v1beta"`), `DefaultSessionCap` (`9m55s`), `DefaultInitialConfigTimeout` (`10s`), `DefaultToolTimeout` (`2m`)
 - **`SessionSpec`:**
   - Identity & media: `Mode`, `Model` (`json:"liveModel"`), `Location` (`json:"liveLocation"`), `AvatarType` (`"preset"` | `"custom"`), `AvatarData`, `ValidateAvatarDimensions`, `VideoBitrateBps`, `AudioBitrateBps`, `VoiceName`, `ReplicatedVoice`, `LanguageCode`
   - Persona & grounding: `WelcomeMessage`, `GreetingPrompt`, `SystemInstruction`, `GroundingContext`, `AdaptationPhrases`
@@ -120,9 +120,9 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 | Variable | Package | Purpose |
 | :--- | :--- | :--- |
 | `GOOGLE_CLOUD_PROJECT` | `livebridge` / `managedagent` | Vertex AI project ID (`us-central1` Live Bidi + `ModeAvatar`; `global` Managed Agents fallback). |
-| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | `livebridge` / `managedagent` | Gemini Developer API key (`v1beta` `gemini-4-live`, `gemini-3.8-live`, Interactions, `/v1beta/credentials`). |
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | `livebridge` / `managedagent` | Gemini Developer API key (`v1beta` `gemini-live-1` default, `gemini-4-live`, `gemini-3.8-live`, Interactions `gemini-live-duplex-1`, `/v1beta/credentials`). |
 | `GOOGLE_GENAI_USE_VERTEXAI` | `livebridge` | Set `"false"` to prefer `GEMINI_API_KEY` even when `GOOGLE_CLOUD_PROJECT` is set. |
-| `GEMINI_LIVE_MODEL` | `livebridge` (examples) | Model override (`gemini-3.8-live` default, or `gemini-4-live` on `v1beta`). |
+| `GEMINI_LIVE_MODEL` | `livebridge` | Explicit model override (otherwise `gemini-3.8-live` on Vertex AI, `gemini-live-1` on Gemini Developer API `v1beta`). |
 | `ALLOWED_ORIGINS` | `livebridge` | Comma-separated `scheme://host[:port]` allowlist for `NewOriginPolicyFromEnv()`. |
 | `WEBMCP_OT_TOKEN` | `livebridge` | Comma/whitespace-separated Origin Trial tokens emitted by `NewWebmcpHeadersFromEnv()`. |
 | `IAP_AUDIENCE` | `livebridge/auth` | Expected Google Cloud IAP JWT `aud` claim for `NewIAPAuthenticatorFromEnv()`. |
