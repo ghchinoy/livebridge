@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-22
+
 ### Added
 
 - **Canonical Gemini Live Model Constants & Per-Endpoint Default Helpers (`clients.go`, `config.go`, `handler.go`, `interactions/spec.go`):**
@@ -378,6 +380,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.11.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.11.0
+[0.10.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.10.0
+[0.9.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.9.0
 [0.8.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.8.0
 [0.7.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.6.0
