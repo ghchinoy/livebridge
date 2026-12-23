@@ -23,7 +23,7 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
   - `MergeSessionSpec(base, client SessionSpec, allowedModels, allowedLocations []string) SessionSpec`
   - `MergeSessionSpecWithPolicy(base, client SessionSpec, allowedModels, allowedLocations []string, policy ClientOverridePolicy) (SessionSpec, []string)`
   - `BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error)`
-  - `IsDeepThinking(spec SessionSpec) bool`, `SupportsProactiveAudio(model, fallbackModel string) bool`
+  - `IsDeepThinking(spec SessionSpec) bool`, `SupportsProactiveAudio(model, fallbackModel string) bool`, `SupportsThinkingLevel(model, fallbackModel string) bool`
   - `ValidTurnCoverage`, `ValidMediaResolution`, `ValidStartSensitivity`, `ValidEndSensitivity`, `ValidActivityHandling`
   - `PresetAvatars` (11), `PrebuiltVoices` (30), `PresetAvatarVoices`, `IsPresetAvatar`, `IsPrebuiltVoice`, `DefaultVoiceForAvatar`, `PresetAvatarImageURL`
 

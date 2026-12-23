@@ -515,11 +515,15 @@ func mergeSessionResumptionOverrides(out *SessionSpec, client SessionSpec, allow
 }
 
 // IsDeepThinking reports whether spec enables multi-step thinking above MINIMAL
-// (ThinkingLevel of LOW, MEDIUM, or HIGH, case-insensitive, or a positive
-// ThinkingBudget).
+// (ThinkingLevel of LOW, MEDIUM, or HIGH, case-insensitive, on a model that
+// supports ThinkingLevel, or a positive ThinkingBudget).
 func IsDeepThinking(spec SessionSpec) bool {
 	if spec.ThinkingBudget != nil && *spec.ThinkingBudget > 0 {
 		return true
+	}
+	if (strings.TrimSpace(spec.Model) != "" || spec.Backend != genai.BackendUnspecified) &&
+		!SupportsThinkingLevel(spec.Model, DefaultModelForBackend(spec.Backend)) {
+		return false
 	}
 	switch strings.ToUpper(strings.TrimSpace(spec.ThinkingLevel)) {
 	case string(genai.ThinkingLevelLow), string(genai.ThinkingLevelMedium), string(genai.ThinkingLevelHigh):
@@ -628,6 +632,13 @@ func buildThinkingConfig(spec SessionSpec) (*genai.ThinkingConfig, error) {
 		default:
 			return nil, fmt.Errorf("invalid thinkingLevel %q (want MINIMAL, LOW, MEDIUM, or HIGH)", TruncateRunes(rawLevel, MaxLoggedValueRunes))
 		}
+	}
+
+	if level != "" && (strings.TrimSpace(spec.Model) != "" || spec.Backend != genai.BackendUnspecified) &&
+		!SupportsThinkingLevel(spec.Model, DefaultModelForBackend(spec.Backend)) {
+		slog.Warn("ignoring thinkingLevel: unsupported on model",
+			"model", spec.Model, "backend", spec.Backend, "thinkingLevel", level)
+		level = ""
 	}
 
 	if spec.ThinkingBudget == nil && level == "" && spec.IncludeThoughts == nil {

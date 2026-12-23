@@ -939,6 +939,10 @@ func TestIsDeepThinking(t *testing.T) {
 		{name: "negative_budget", spec: SessionSpec{ThinkingBudget: Int32(-10)}, want: false},
 		{name: "positive_budget", spec: SessionSpec{ThinkingBudget: Int32(1024)}, want: true},
 		{name: "include_thoughts_only", spec: SessionSpec{IncludeThoughts: Bool(true)}, want: false},
+		{name: "level_high_supported_model", spec: SessionSpec{Model: ModelGeminiLive1, ThinkingLevel: "HIGH"}, want: true},
+		{name: "level_high_unsupported_3_8_model", spec: SessionSpec{Model: ModelGemini38Live, ThinkingLevel: "HIGH"}, want: false},
+		{name: "level_high_vertex_default_model", spec: SessionSpec{Backend: genai.BackendVertexAI, ThinkingLevel: "HIGH"}, want: false},
+		{name: "level_high_gemini_api_default_model", spec: SessionSpec{Backend: genai.BackendGeminiAPI, ThinkingLevel: "HIGH"}, want: true},
 	}
 
 	for _, tc := range tests {
@@ -1205,6 +1209,7 @@ func TestNewDynamicHandler_ThinkingValidationAndResumptionPlumbing(t *testing.T)
 			Connector: fc,
 			Defaults: SessionSpec{
 				Mode:              ModeAudio,
+				Model:             ModelGeminiLive1,
 				SessionResumption: Bool(true),
 			},
 			ClientOverridePolicy: ClientOverridePolicy{
@@ -3021,6 +3026,134 @@ func TestBuildConnectConfig_SessionResumption_GeminiAPITransparentGuard(t *testi
 			}
 			if diff := cmp.Diff(tc.want, cfg.SessionResumption); diff != "" {
 				t.Errorf("BuildConnectConfig(%+v).SessionResumption diff (-want +got):\n%s", tc.spec, diff)
+			}
+		})
+	}
+}
+
+func TestSupportsThinkingLevel_Models(t *testing.T) {
+	tests := []struct {
+		model    string
+		fallback string
+		want     bool
+	}{
+		{model: ModelGeminiLive1, want: true},
+		{model: "models/gemini-live-1", want: true},
+		{model: ModelGemini4Live, want: true},
+		{model: "models/gemini-4-live", want: true},
+		{model: "gemini-3.1-flash-live-preview", want: true},
+		{model: "gemini-3.8-live-extended-thinking", want: true},
+		{model: "", fallback: ModelGeminiLive1, want: true},
+		{model: ModelGemini38Live, want: false},
+		{model: "models/gemini-3.8-live", want: false},
+		{model: "", fallback: ModelGemini38Live, want: false},
+		{model: ModelGeminiLiveDuplex1, want: false},
+		{model: "models/gemini-live-duplex-1", want: false},
+		{model: "gemini-4-live-translate", want: false},
+		{model: "gemini-3.5-flash-live-preview", want: false},
+		{model: "gemini-2.5-flash-native-audio-preview-12-2025", want: false},
+	}
+
+	for _, tc := range tests {
+		if got := SupportsThinkingLevel(tc.model, tc.fallback); got != tc.want {
+			t.Errorf("SupportsThinkingLevel(%q, %q) = %v, want %v", tc.model, tc.fallback, got, tc.want)
+		}
+	}
+}
+
+func TestBuildConnectConfig_ThinkingLevelModelGuardrail(t *testing.T) {
+	tests := []struct {
+		name    string
+		spec    SessionSpec
+		want    *genai.ThinkingConfig
+		wantErr string
+	}{
+		{
+			name: "drops_level_only_on_gemini_3_8_live_returning_nil",
+			spec: SessionSpec{
+				Model:         ModelGemini38Live,
+				ThinkingLevel: "LOW",
+			},
+			want: nil,
+		},
+		{
+			name: "drops_level_on_gemini_3_8_live_while_preserving_include_thoughts",
+			spec: SessionSpec{
+				Model:           ModelGemini38Live,
+				ThinkingLevel:   "LOW",
+				IncludeThoughts: Bool(true),
+			},
+			want: &genai.ThinkingConfig{IncludeThoughts: true},
+		},
+		{
+			name: "drops_level_when_vertex_backend_defaults_to_gemini_3_8_live",
+			spec: SessionSpec{
+				Backend:       genai.BackendVertexAI,
+				ThinkingLevel: "MEDIUM",
+			},
+			want: nil,
+		},
+		{
+			name: "preserves_level_on_gemini_live_1",
+			spec: SessionSpec{
+				Model:           ModelGeminiLive1,
+				ThinkingLevel:   "LOW",
+				IncludeThoughts: Bool(true),
+			},
+			want: &genai.ThinkingConfig{
+				ThinkingLevel:   genai.ThinkingLevelLow,
+				IncludeThoughts: true,
+			},
+		},
+		{
+			name: "preserves_level_when_gemini_api_backend_defaults_to_gemini_live_1",
+			spec: SessionSpec{
+				Backend:       genai.BackendGeminiAPI,
+				ThinkingLevel: "HIGH",
+			},
+			want: &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelHigh},
+		},
+		{
+			name: "preserves_level_on_extended_thinking_variant",
+			spec: SessionSpec{
+				Model:         "gemini-3.8-live-extended-thinking",
+				ThinkingLevel: "LOW",
+			},
+			want: &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
+		},
+		{
+			name: "still_rejects_invalid_level_on_unsupported_model",
+			spec: SessionSpec{
+				Model:         ModelGemini38Live,
+				ThinkingLevel: "ULTRA",
+			},
+			wantErr: "invalid thinkingLevel",
+		},
+		{
+			name: "still_rejects_mutually_exclusive_budget_and_level_on_unsupported_model",
+			spec: SessionSpec{
+				Model:          ModelGemini38Live,
+				ThinkingBudget: Int32(512),
+				ThinkingLevel:  "LOW",
+			},
+			wantErr: "mutually exclusive",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := BuildConnectConfig(tc.spec)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("BuildConnectConfig(%+v) err = %v, want error containing %q", tc.spec, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuildConnectConfig(%+v) unexpected error: %v", tc.spec, err)
+			}
+			if diff := cmp.Diff(tc.want, cfg.ThinkingConfig); diff != "" {
+				t.Errorf("BuildConnectConfig(%+v).ThinkingConfig diff (-want +got):\n%s", tc.spec, diff)
 			}
 		})
 	}

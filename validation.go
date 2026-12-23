@@ -206,6 +206,27 @@ func SupportsProactiveAudio(model, fallbackModel string) bool {
 		strings.Contains(m, "gemini-live-")
 }
 
+// SupportsThinkingLevel reports whether model accepts
+// ThinkingConfig.ThinkingLevel on the Bidi WebSocket API without rejecting
+// setup with 1007. Returns true for non-duplex gemini-live-* (e.g.
+// gemini-live-1), gemini-4-live, gemini-3.1-flash-live*, and
+// *-extended-thinking models; returns false for base gemini-3.8-live, older
+// models, and gemini-live-duplex-* (which uses livebridge/interactions WebRTC).
+func SupportsThinkingLevel(model, fallbackModel string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		m = strings.ToLower(strings.TrimSpace(fallbackModel))
+	}
+	m = strings.TrimPrefix(m, "models/")
+	if isDuplexOnlyModel(m) {
+		return false
+	}
+	return strings.HasPrefix(m, "gemini-live-") ||
+		(strings.HasPrefix(m, "gemini-4-live") && !strings.Contains(m, "translate")) ||
+		strings.HasPrefix(m, "gemini-3.1-flash-live") ||
+		strings.Contains(m, "extended-thinking")
+}
+
 func isDuplexOnlyModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	m = strings.TrimPrefix(m, "models/")

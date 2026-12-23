@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`SupportsThinkingLevel` Capability Helper & Pre-Dial `ThinkingLevel` Guardrail (`validation.go`, `config.go`):**
+  - Exported `SupportsThinkingLevel(model, fallbackModel string) bool` mirroring `SupportsProactiveAudio` (true for non-duplex `gemini-live-*`, `gemini-4-live`, `gemini-3.1-flash-live*`, and `*-extended-thinking`; false for base `gemini-3.8-live`, `gemini-4-live-translate`, older models, and `gemini-live-duplex-*`).
+  - Updated `BuildConnectConfig` (`buildThinkingConfig`) to warn and drop `ThinkingLevel` (while preserving `IncludeThoughts` and omitting empty `ThinkingConfig{}`) when targeting models that reject `ThinkingLevel` with `1007` (such as `gemini-3.8-live` on Vertex AI and Gemini API `v1beta`), and aligned `IsDeepThinking(spec)` so `ToolRunner.OmitScheduling` stays accurate.
+
 ## [0.11.0] - 2026-12-22
 
 ### Added
