@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Added
 
 - **`SupportsThinkingLevel` Capability Helper & Pre-Dial `ThinkingLevel` Guardrail (`validation.go`, `config.go`):**
@@ -18,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **`WebmcpToolHost` Ref-Counted `running` State & Chrome 159 `toolactivated` Leak (`ts/webmcp-host.ts`):**
+  - Removed `this.running` mutation from `toolactivated`/`toolcancel` listeners and switched `runSingle()` to a ref-counted `activeCounts` map so delayed Chrome 159 `toolactivated` events arriving after fast microtask tools resolve can no longer permanently leak tool names into `host.running`, and overlapping concurrent calls to the same tool remain accurately tracked until all invocations settle.
 - **`LiveSession` `EventTarget` Dispatch & Warning Lifecycle (`ts/live-session.ts`, `ts/live-socket.ts`):**
   - Fixed `LiveSession` dropping `tooltiming`, `sandboxstep`, and `sandboxartifact` `EventTarget` events whenever matching `connect()` callbacks were omitted, while preserving `onCustomMessage` fallback.
   - Cleared stale `lastWarning` automatically at the start of `LiveSession.connect()` and surfaced microphone, camera/screen-share, and connect startup errors into `lastWarning` / `'warning'` events.
@@ -404,6 +408,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.12.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.12.0
 [0.11.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.11.0
 [0.10.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.10.0
 [0.9.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.9.0

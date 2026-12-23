@@ -2444,7 +2444,7 @@ function ai(e, t) {
 }
 var oi = class extends EventTarget {
 	constructor(e = (e) => ({ signal: e }), t, n) {
-		super(), this.running = /* @__PURE__ */ new Set(), this.externalCalls = 0, this.defs = /* @__PURE__ */ new Map(), this.registrations = /* @__PURE__ */ new Map(), this.pendingOwn = /* @__PURE__ */ new Map(), this.activeOwn = /* @__PURE__ */ new Map(), this.inFlight = /* @__PURE__ */ new Map(), this.lastOutputMetaByTool = /* @__PURE__ */ new Map(), this.makeContext = e;
+		super(), this.running = /* @__PURE__ */ new Set(), this.externalCalls = 0, this.defs = /* @__PURE__ */ new Map(), this.activeCounts = /* @__PURE__ */ new Map(), this.registrations = /* @__PURE__ */ new Map(), this.pendingOwn = /* @__PURE__ */ new Map(), this.activeOwn = /* @__PURE__ */ new Map(), this.inFlight = /* @__PURE__ */ new Map(), this.lastOutputMetaByTool = /* @__PURE__ */ new Map(), this.makeContext = e;
 		let r, i = null, a = null;
 		if (t === void 0) {
 			let e = J();
@@ -2472,12 +2472,12 @@ var oi = class extends EventTarget {
 			let t = e.toolName;
 			if (!t) return;
 			let n = this.callerForLifecycle(t);
-			this.defs.has(t) && (this.running.add(t), this.dispatchEvent(new Event("running"))), this.dispatchEvent(new X("toolactivated", t, n));
+			this.dispatchEvent(new X("toolactivated", t, n));
 		}), c.addEventListener("toolcancel", (e) => {
 			let t = e.toolName;
 			if (!t) return;
 			let n = this.callerForLifecycle(t);
-			this.running.delete(t) && this.dispatchEvent(new Event("running")), this.dispatchEvent(new X("toolcancel", t, n));
+			this.dispatchEvent(new X("toolcancel", t, n));
 		}));
 	}
 	callerForLifecycle(e) {
@@ -2677,22 +2677,24 @@ var oi = class extends EventTarget {
 		})), a;
 	}
 	async runSingle(e, t, n, r) {
-		this.running.add(e.name), this.dispatchEvent(new Event("running")), r === "external" && this.externalCalls++;
-		let i = performance.now(), a, o, s, c;
+		let i = this.activeCounts.get(e.name) ?? 0;
+		this.activeCounts.set(e.name, i + 1), i === 0 && (this.running.add(e.name), this.dispatchEvent(new Event("running"))), r === "external" && this.externalCalls++;
+		let a = performance.now(), o, s, c, l;
 		try {
 			if (typeof t != "object" || !t || Array.isArray(t)) throw new Y("Arguments must be a JSON object.");
 			let r = await e.execute(t, this.makeContext(n));
-			n.aborted ? a = { error: "cancelled" } : (a = r.result, o = r.imageDataUrl, s = r.scheduling, c = r.willContinue);
+			n.aborted ? o = { error: "cancelled" } : (o = r.result, s = r.imageDataUrl, c = r.scheduling, l = r.willContinue);
 		} catch (t) {
-			n.aborted ? a = { error: "cancelled" } : t instanceof Y ? a = { error: t.message } : (console.error(`tool ${e.name}`, t), a = { error: `Internal error in ${e.name}: ${t.message}` });
+			n.aborted ? o = { error: "cancelled" } : t instanceof Y ? o = { error: t.message } : (console.error(`tool ${e.name}`, t), o = { error: `Internal error in ${e.name}: ${t.message}` });
 		} finally {
-			this.running.delete(e.name), this.dispatchEvent(new Event("running"));
+			let t = (this.activeCounts.get(e.name) ?? 1) - 1;
+			t <= 0 ? (this.activeCounts.delete(e.name), this.running.delete(e.name) && this.dispatchEvent(new Event("running"))) : this.activeCounts.set(e.name, t);
 		}
-		return this.dispatchEvent(new ei(r, e.name, t, a, Math.round(performance.now() - i), o)), {
-			result: a,
-			imageDataUrl: o,
-			...s === void 0 ? {} : { scheduling: s },
-			...c === void 0 ? {} : { willContinue: c }
+		return this.dispatchEvent(new ei(r, e.name, t, o, Math.round(performance.now() - a), s)), {
+			result: o,
+			imageDataUrl: s,
+			...c === void 0 ? {} : { scheduling: c },
+			...l === void 0 ? {} : { willContinue: l }
 		};
 	}
 };
@@ -2708,5 +2710,5 @@ function si(e) {
 	}
 }
 // ts/index.ts
-var ci = "0.11.0";
+var ci = "0.12.0";
 export { s as AVATAR_LANDSCAPE, o as AVATAR_PORTRAIT, p as CHIME_PRESETS, h as ChimeSynth, t as DEFAULT_AUTH_CONFIG_ENDPOINT, rn as DEFAULT_GEMINI_API_MODEL, ue as DEFAULT_HUD_MAX_BYTES, an as DEFAULT_MODEL, nr as DEFAULT_SPEAKER_LABELS, e as DEFAULT_TICKET_QUERY_PARAM, nn as DEFAULT_VERTEX_AI_MODEL, P as DUPLEX_MODEL, tr as DUPLEX_PRESETS, y as Fmp4Player, le as HUD_STREAM_ID, ct as LiveSession, T as LiveSocketClient, E as LiveSocketTransport, V as LiveWebRTCTransport, ut as MODEL_GEMINI_3_8_LIVE, tn as MODEL_GEMINI_4_LIVE, dt as MODEL_GEMINI_LIVE_1, en as MODEL_GEMINI_LIVE_DUPLEX_1, sn as PREBUILT_VOICES, on as PRESET_AVATARS, cn as PRESET_AVATAR_VOICES, at as PcmMic, ot as PcmPlayer, ce as RollingCaptionAssembler, S as TranscriptAssembler, ci as VERSION, st as VisionCapture, k as VisualHudChannel, r as WebSocketTicketError, ei as WebmcpCallEvent, X as WebmcpLifecycleEvent, Y as WebmcpToolError, oi as WebmcpToolHost, ti as annotationsFor, a as appendTicketToUrl, Q as asObject, D as base64ByteLength, w as base64ToArrayBuffer, Z as canonicalJSON, K as computeInt16Rms, H as createPcmCaptureContext, M as decodeDataChannelPayload, dn as defaultVoiceForAvatar, C as describeCloseEvent, J as detectWebmcpSurface, n as fetchAuthConfig, i as fetchWebSocketTicket, q as getSpeakerLabel, W as int16ArrayToLittleEndianBytes, un as isPrebuiltVoice, ln as isPresetAvatar, b as joinTranscriptDelta, dr as nativeModelContext, m as normalizeChimePreset, j as normalizeWebRTCAnswerSdp, x as parseToolCallItem, c as pickAvatarTarget, u as prepareAvatarImage, er as presetAvatarImageUrl, d as resizeAndCropImage, f as resizeToMaxDimension, ur as syncRollingCaptions, cr as syncTranscriptLog, G as uint8ArrayToBase64, N as unpackInteractionsEvents };
