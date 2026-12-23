@@ -68,9 +68,18 @@ export interface LiveTransportConnectOptions {
     msg: Record<string, unknown>,
   ) => void;
   onToolsRejected?: (tools: string[]) => void;
-  onToolTiming?: (timing: ToolTimingEvent) => void;
-  onSandboxStep?: (step: SandboxStepEvent) => void;
-  onSandboxArtifact?: (artifact: SandboxArtifactEvent) => void;
+  onToolTiming?: (
+    timing: ToolTimingEvent,
+    raw?: Record<string, unknown>,
+  ) => void;
+  onSandboxStep?: (
+    step: SandboxStepEvent,
+    raw?: Record<string, unknown>,
+  ) => void;
+  onSandboxArtifact?: (
+    artifact: SandboxArtifactEvent,
+    raw?: Record<string, unknown>,
+  ) => void;
   onPong?: () => void;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;

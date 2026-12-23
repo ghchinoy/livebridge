@@ -15,9 +15,11 @@
 import { LitElement, html } from 'lit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_AUTH_CONFIG_ENDPOINT,
   LiveSession,
   WebSocketTicketError,
   appendTicketToUrl,
+  fetchAuthConfig,
   fetchWebSocketTicket,
 } from '../index.js';
 import { LiveSessionController } from '../lit/index.js';
@@ -337,8 +339,87 @@ describe('LiveSession & LiveSessionController ticket lifecycle', () => {
       expect(el.shadowRoot?.querySelector('.warn')?.textContent).toContain(
         '401',
       );
+
+      // clearWarning() clears lastWarning and updates the Lit host.
+      el.ctrl.clearWarning();
+      await el.updateComplete;
+      expect(el.ctrl.lastWarning).toBe('');
+      expect(el.shadowRoot?.querySelector('.warn')?.textContent).toBe('');
     } finally {
       el.remove();
     }
+  });
+
+  it('fetchAuthConfig and LiveSession authConfigEndpoint await discovery before dialing without racing', async () => {
+    vi.stubGlobal('WebSocket', TicketMockWebSocket);
+    const fetchSpy = vi.fn().mockImplementation((url: string) => {
+      if (url === DEFAULT_AUTH_CONFIG_ENDPOINT) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              mode: 'iap+ticket',
+              ticketAuth: true,
+              ticketEndpoint: '/api/ticket',
+              ticketQueryParam: 'tok',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/ticket') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ticket: 'discovered-99' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('not found', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const cfg = await fetchAuthConfig();
+    expect(cfg).toEqual({
+      mode: 'iap+ticket',
+      ticketAuth: true,
+      ticketEndpoint: '/api/ticket',
+      ticketQueryParam: 'tok',
+    });
+
+    const session = new LiveSession({ mode: 'audio' });
+    await session.connect({
+      endpoint: '/ws/live',
+      authConfigEndpoint: DEFAULT_AUTH_CONFIG_ENDPOINT,
+      autoStartMic: false,
+    });
+    expect(TicketMockWebSocket.instances).toHaveLength(1);
+    expect(TicketMockWebSocket.instances[0].url).toContain(
+      '/ws/live?tok=discovered-99',
+    );
+    session.disconnect();
+  });
+
+  it('authConfigEndpoint warns without 404 POST when server requires ticketAuth without ticketEndpoint', async () => {
+    vi.stubGlobal('WebSocket', TicketMockWebSocket);
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ mode: 'ticket', ticketAuth: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const session = new LiveSession({ mode: 'audio' });
+    await expect(
+      session.connect({
+        endpoint: '/ws/live',
+        authConfigEndpoint: '/api/auth-config',
+        autoStartMic: false,
+      }),
+    ).rejects.toThrow(/no ticket issuer endpoint/i);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(TicketMockWebSocket.instances).toHaveLength(0);
+    expect(session.lastWarning).toContain('no ticket issuer endpoint');
   });
 });

@@ -285,18 +285,33 @@ func (c *watchFakeConnector) Connect(_ context.Context, _, _ string, cfg *genai.
 
 func TestWatchtower_AuthLoopbackHostGuardSessionCapAndTicketMode(t *testing.T) {
 	t.Setenv(auth.EnvBindAddr, "")
+	t.Setenv(auth.EnvIAPAudience, "")
+	t.Setenv("ENABLE_TICKET_AUTH", "true")
+	t.Setenv(auth.EnvTicketHMACSecret, "watchtower-test-hmac-secret-key")
 	sess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
 	alerts := livebridge.NewAlertBus(8)
-	t.Setenv(auth.EnvTicketHMACSecret, "watchtower-test-hmac-secret-key")
+
+	envGuard, err := newWatchtowerGuardFromEnv()
+	if err != nil {
+		t.Fatalf("newWatchtowerGuardFromEnv() failed: %v", err)
+	}
+	if !envGuard.IsLoopbackMode() {
+		t.Fatalf("ENABLE_TICKET_AUTH local guard must stay in loopback mode")
+	}
+	t.Setenv(auth.EnvBindAddr, ":8084")
+	if _, err := envGuard.ResolveBindAddr("8084"); err == nil {
+		t.Fatalf("ENABLE_TICKET_AUTH local guard must reject non-loopback BIND_ADDR")
+	}
+	t.Setenv(auth.EnvBindAddr, "")
+
 	tickets, err := auth.NewTicketStoreFromEnv()
 	if err != nil {
 		t.Fatalf("NewTicketStoreFromEnv failed: %v", err)
 	}
-	localOp := auth.AuthenticatorFunc(func(_ *http.Request) (auth.Identity, error) {
-		return auth.Identity{Subject: "local-operator", Provider: "local"}, nil
-	})
+	bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
 	guard := auth.NewServerGuard(auth.ServerGuardConfig{
-		Authenticator:         localOp,
+		Authenticator:         bootstrap,
+		Bootstrap:             bootstrap,
 		WSAuthenticator:       tickets,
 		Tickets:               tickets,
 		MaxConcurrentSessions: 1,
@@ -324,7 +339,7 @@ func TestWatchtower_AuthLoopbackHostGuardSessionCapAndTicketMode(t *testing.T) {
 		t.Fatalf("foreign Host status = %d, want %d", hostResp.StatusCode, http.StatusMisdirectedRequest)
 	}
 
-	// /api/auth-config advertises ticketAuth: true.
+	// /api/auth-config advertises ticketAuth: true and ticketEndpoint: /api/ticket.
 	cfgResp, err := http.Get(srv.URL + "/api/auth-config")
 	if err != nil {
 		t.Fatalf("GET /api/auth-config failed: %v", err)
@@ -332,9 +347,32 @@ func TestWatchtower_AuthLoopbackHostGuardSessionCapAndTicketMode(t *testing.T) {
 	var cfgBody map[string]any
 	_ = json.NewDecoder(cfgResp.Body).Decode(&cfgBody)
 	_ = cfgResp.Body.Close()
-	if cfgResp.StatusCode != http.StatusOK || cfgBody["ticketAuth"] != true {
-		t.Fatalf("GET /api/auth-config = %d %+v, want 200 ticketAuth=true", cfgResp.StatusCode, cfgBody)
+	if cfgResp.StatusCode != http.StatusOK || cfgBody["ticketAuth"] != true || cfgBody["ticketEndpoint"] != "/api/ticket" {
+		t.Fatalf("GET /api/auth-config = %d %+v, want 200 ticketAuth=true ticketEndpoint=/api/ticket", cfgResp.StatusCode, cfgBody)
 	}
+
+	// Unauthenticated POST /api/ticket and POST /api/incident must fail with 401.
+	unauthTick, err := http.Post(srv.URL+"/api/ticket", "application/json", nil)
+	if err != nil {
+		t.Fatalf("unauthenticated POST /api/ticket failed: %v", err)
+	}
+	_ = unauthTick.Body.Close()
+	if unauthTick.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /api/ticket status = %d, want 401", unauthTick.StatusCode)
+	}
+
+	incBody, _ := json.Marshal(incidentRequest{Service: "api", Title: "Spike"})
+	unauthInc, err := http.Post(srv.URL+"/api/incident", "application/json", bytes.NewReader(incBody))
+	if err != nil {
+		t.Fatalf("unauthenticated POST /api/incident failed: %v", err)
+	}
+	_ = unauthInc.Body.Close()
+	if unauthInc.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /api/incident status = %d, want 401", unauthInc.StatusCode)
+	}
+
+	// Redeem loopback bootstrap cookie before minting tickets or posting incidents.
+	client, _ := redeemWatchtowerBootstrap(t, srv, guard)
 
 	// WebSocket upgrade without a ticket must fail with 401 Unauthorized.
 	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
@@ -350,10 +388,10 @@ func TestWatchtower_AuthLoopbackHostGuardSessionCapAndTicketMode(t *testing.T) {
 		t.Fatalf("WS without ticket status = %d, want 401", status)
 	}
 
-	// Fetch a single-use ticket via POST /api/ticket.
+	// Fetch a single-use ticket via authenticated POST /api/ticket.
 	issueTicket := func() string {
 		t.Helper()
-		r, err := http.Post(srv.URL+"/api/ticket", "application/json", nil)
+		r, err := client.Post(srv.URL+"/api/ticket", "application/json", nil)
 		if err != nil {
 			t.Fatalf("POST /api/ticket failed: %v", err)
 		}
@@ -406,9 +444,8 @@ func TestWatchtower_AuthLoopbackHostGuardSessionCapAndTicketMode(t *testing.T) {
 		t.Fatalf("second WS under SessionCap(1) status = %d (err=%v), want 503", status, err)
 	}
 
-	// Non-WS HTTP routes must still succeed while SessionCap(1) is saturated.
-	incBody, _ := json.Marshal(incidentRequest{Service: "api", Title: "Spike"})
-	incResp, err := http.Post(srv.URL+"/api/incident", "application/json", bytes.NewReader(incBody))
+	// Authenticated non-WS HTTP routes must still succeed while SessionCap(1) is saturated.
+	incResp, err := client.Post(srv.URL+"/api/incident", "application/json", bytes.NewReader(incBody))
 	if err != nil {
 		t.Fatalf("POST /api/incident while WS cap saturated failed: %v", err)
 	}

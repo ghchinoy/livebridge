@@ -40,7 +40,7 @@ func main() {
 		log.Fatal(err)
 	}
 	port := envOr("PORT", "8082")
-	model := livebridge.DefaultModelFromEnv()
+	model := livebridge.DefaultModelFromEnvForBackend(clients.Backend())
 
 	addr := ":" + port
 	slog.Info("Avatar Desk backend listening", "url", "http://localhost"+addr, "model", model)

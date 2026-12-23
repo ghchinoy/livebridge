@@ -283,6 +283,26 @@ func TestCodeAssistant_GenerateDiagramRestrictsFileLoading(t *testing.T) {
 			name:    "html_img_tag_lowercase_with_space",
 			dotCode: `digraph G { n [label=< < img src="/outside/canary.png" /> >] }`,
 		},
+		{
+			name:    "image_attribute_block_comment_before_equals",
+			dotCode: `digraph G { n [image /* bypass */ = "/outside/canary.png"] }`,
+		},
+		{
+			name:    "image_attribute_line_comment_before_equals",
+			dotCode: "digraph G { n [image // bypass\n= \"/outside/canary.png\"] }",
+		},
+		{
+			name:    "image_attribute_quoted_string_concat",
+			dotCode: `digraph G { n ["im" + "age" = "/outside/canary.png"] }`,
+		},
+		{
+			name:    "image_attribute_quoted_concat_with_comment",
+			dotCode: `digraph G { n ["ima" /* split */ + "ge" /* eq */ = "/outside/canary.png"] }`,
+		},
+		{
+			name:    "html_img_tag_with_html_comment",
+			dotCode: `digraph G { n [label=<<!-- c --><img src="/outside/canary.png"/> >] }`,
+		},
 	}
 
 	for _, tc := range blockedCases {

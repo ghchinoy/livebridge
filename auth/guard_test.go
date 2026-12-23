@@ -371,3 +371,110 @@ func TestServerGuard_IAPTicketFlow(t *testing.T) {
 		t.Fatalf("replay GET /ws?ticket= status = %d, want %d", replayResp.StatusCode, http.StatusUnauthorized)
 	}
 }
+
+func TestServerGuard_AuthConfigAndTicketOnlyMode(t *testing.T) {
+	t.Run("loopback_mode_reports_no_ticket_auth", func(t *testing.T) {
+		g := NewServerGuard(ServerGuardConfig{EnableAuthConfig: true})
+		if g.CanIssueTickets() {
+			t.Fatalf("CanIssueTickets() = true, want false in loopback mode")
+		}
+		cfg := g.AuthConfig()
+		if cfg.Mode != AuthModeLoopback || cfg.TicketAuth || cfg.TicketEndpoint != "" {
+			t.Fatalf("AuthConfig() = %+v, want loopback without ticketAuth", cfg)
+		}
+
+		mux := http.NewServeMux()
+		g.MountAuthRoutes(mux)
+		srv := httptest.NewServer(g.GuardMux(mux))
+		defer srv.Close()
+
+		resp, err := http.Get(srv.URL + DefaultAuthConfigPath)
+		if err != nil {
+			t.Fatalf("GET /api/auth-config failed: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET /api/auth-config status=%d cache=%q", resp.StatusCode, resp.Header.Get("Cache-Control"))
+		}
+		var got AuthConfig
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatalf("decode AuthConfig: %v", err)
+		}
+		if got != cfg {
+			t.Errorf("GET /api/auth-config = %+v, want %+v", got, cfg)
+		}
+	})
+
+	t.Run("ticket_only_mode_omits_ticket_endpoint_and_skips_unauth_issuer", func(t *testing.T) {
+		t.Setenv(EnvIAPAudience, "")
+		t.Setenv(EnvTicketHMACSecret, "standalone-ticket-secret-key")
+		g, err := NewServerGuardFromEnv(ServerGuardConfig{EnableAuthConfig: true})
+		if err != nil {
+			t.Fatalf("NewServerGuardFromEnv() failed: %v", err)
+		}
+		if g.Mode() != AuthModeTicket {
+			t.Fatalf("Mode() = %q, want %q", g.Mode(), AuthModeTicket)
+		}
+		if g.CanIssueTickets() {
+			t.Fatalf("CanIssueTickets() = true in ticket-only mode, want false")
+		}
+		cfg := g.AuthConfig()
+		if !cfg.TicketAuth || cfg.TicketEndpoint != "" || cfg.TicketQueryParam != DefaultTicketQueryParam {
+			t.Fatalf("AuthConfig() = %+v, want ticketAuth=true and empty ticketEndpoint", cfg)
+		}
+
+		mux := http.NewServeMux()
+		g.MountAuthRoutes(mux)
+		srv := httptest.NewServer(g.GuardMux(mux))
+		defer srv.Close()
+
+		postResp, err := http.Post(srv.URL+DefaultTicketPath, "application/json", nil)
+		if err != nil {
+			t.Fatalf("POST /api/ticket failed: %v", err)
+		}
+		_ = postResp.Body.Close()
+		if postResp.StatusCode != http.StatusNotFound {
+			t.Errorf("ticket-only POST /api/ticket status = %d, want 404", postResp.StatusCode)
+		}
+	})
+
+	t.Run("iap_ticket_mode_advertises_ticket_endpoint", func(t *testing.T) {
+		stubIAP := AuthenticatorFunc(func(*http.Request) (Identity, error) {
+			return Identity{Subject: "u1", Provider: "iap"}, nil
+		})
+		tickets := NewTicketStore(TicketConfig{Secret: []byte("sec"), QueryParam: "ws_tok"})
+		g := NewServerGuard(ServerGuardConfig{
+			Authenticator: stubIAP,
+			Tickets:       tickets,
+			TicketPath:    "/api/ws-ticket",
+		})
+		if !g.CanIssueTickets() {
+			t.Fatalf("CanIssueTickets() = false, want true")
+		}
+		cfg := g.AuthConfig()
+		if !cfg.TicketAuth || cfg.TicketEndpoint != "/api/ws-ticket" || cfg.TicketQueryParam != "ws_tok" {
+			t.Fatalf("AuthConfig() = %+v, want ticketEndpoint=/api/ws-ticket queryParam=ws_tok", cfg)
+		}
+	})
+}
+
+func TestServerGuard_DevFrontendURLNotice(t *testing.T) {
+	t.Setenv(EnvIAPAudience, "")
+	t.Setenv(EnvTicketHMACSecret, "")
+	t.Setenv(EnvDevFrontendURL, "http://localhost:5175/")
+
+	g, err := NewServerGuardFromEnv()
+	if err != nil {
+		t.Fatalf("NewServerGuardFromEnv() failed: %v", err)
+	}
+	got := g.BootstrapURL("127.0.0.1:8084")
+	wantPrefix := "http://localhost:5175/api/bootstrap?bootstrap="
+	if !strings.HasPrefix(got, wantPrefix) {
+		t.Errorf("BootstrapURL() = %q, want prefix %q", got, wantPrefix)
+	}
+	var buf bytes.Buffer
+	g.PrintStartupNotice(&buf, "Watchtower", "127.0.0.1:8084")
+	if !strings.Contains(buf.String(), wantPrefix) {
+		t.Errorf("PrintStartupNotice() = %q, want substring %q", buf.String(), wantPrefix)
+	}
+}

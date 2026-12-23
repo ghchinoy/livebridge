@@ -149,6 +149,15 @@ func NewTicketStore(cfg TicketConfig) *TicketStore {
 	}
 }
 
+// QueryParam returns the URL query parameter name checked by Authenticate
+// (default DefaultTicketQueryParam, "ticket").
+func (s *TicketStore) QueryParam() string {
+	if s == nil || s.queryParam == "" {
+		return DefaultTicketQueryParam
+	}
+	return s.queryParam
+}
+
 // NewTicketStoreFromEnv constructs a TicketStore using the TICKET_HMAC_SECRET
 // environment variable. Unlike NewTicketStore, it fails closed with an error
 // when TICKET_HMAC_SECRET is unset or contains only whitespace so multi-instance

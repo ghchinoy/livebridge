@@ -19,8 +19,15 @@ import {
   AVATAR_PORTRAIT,
   CHIME_PRESETS,
   ChimeSynth,
+  DEFAULT_GEMINI_API_MODEL,
+  DEFAULT_MODEL,
+  DEFAULT_VERTEX_AI_MODEL,
   LiveSession,
   LiveSocketClient,
+  MODEL_GEMINI_3_8_LIVE,
+  MODEL_GEMINI_4_LIVE,
+  MODEL_GEMINI_LIVE_1,
+  MODEL_GEMINI_LIVE_DUPLEX_1,
   PRESET_AVATARS,
   TranscriptAssembler,
   WebmcpToolHost,
@@ -1378,6 +1385,85 @@ describe('LiveSocketClient termination lifecycle', () => {
       expect(statusText()).toBe('Disconnected');
 
       el.remove();
+    } finally {
+      globalThis.WebSocket = RealWS;
+    }
+  });
+
+  it('dispatches EventTarget tooltiming, sandboxstep, and sandboxartifact without connect callbacks while preserving onCustomMessage and warning reset', async () => {
+    expect(MODEL_GEMINI_3_8_LIVE).toBe('gemini-3.8-live');
+    expect(MODEL_GEMINI_LIVE_1).toBe('gemini-live-1');
+    expect(MODEL_GEMINI_LIVE_DUPLEX_1).toBe('gemini-live-duplex-1');
+    expect(MODEL_GEMINI_4_LIVE).toBe('gemini-4-live');
+    expect(DEFAULT_VERTEX_AI_MODEL).toBe(MODEL_GEMINI_3_8_LIVE);
+    expect(DEFAULT_GEMINI_API_MODEL).toBe(MODEL_GEMINI_LIVE_1);
+    expect(DEFAULT_MODEL).toBe(MODEL_GEMINI_3_8_LIVE);
+
+    const RealWS = globalThis.WebSocket;
+    MockWebSocket.instances = [];
+    (globalThis as unknown as { WebSocket: typeof MockWebSocket }).WebSocket =
+      MockWebSocket;
+
+    try {
+      const session = new LiveSession({ mode: 'audio' });
+      const timings: unknown[] = [];
+      const steps: unknown[] = [];
+      const artifacts: unknown[] = [];
+      const customMsgs: Array<Record<string, unknown>> = [];
+
+      session.addEventListener('tooltiming', (e) => {
+        timings.push((e as CustomEvent).detail);
+      });
+      session.addEventListener('sandboxstep', (e) => {
+        steps.push((e as CustomEvent).detail);
+      });
+      session.addEventListener('sandboxartifact', (e) => {
+        artifacts.push((e as CustomEvent).detail);
+      });
+
+      // Seed a stale warning and confirm connect() clears it automatically.
+      session.lastWarning = 'Stale warning from previous session';
+      await session.connect({
+        url: 'ws://localhost/ws',
+        autoStartMic: false,
+        onCustomMessage: (msg) => customMsgs.push(msg),
+      });
+      expect(session.lastWarning).toBe('');
+
+      const ws = MockWebSocket.instances[0];
+      ws.open();
+      ws.emitJson({
+        type: 'tool_timing',
+        id: 't1',
+        name: 'inspect_topology',
+        execMs: 9,
+        roundTripMs: 14,
+      });
+      ws.emitJson({
+        type: 'sandbox_step',
+        jobId: 'job-1',
+        kind: 'running',
+        detail: 'Executing Python',
+      });
+      ws.emitJson({
+        type: 'sandbox_artifact',
+        id: 'art-1',
+        jobId: 'job-1',
+        path: 'chart.png',
+        mimeType: 'image/png',
+        url: '/api/artifacts/art-1',
+      });
+
+      expect(timings).toHaveLength(1);
+      expect(steps).toHaveLength(1);
+      expect(artifacts).toHaveLength(1);
+      expect(customMsgs.map((m) => m.type)).toEqual([
+        'tool_timing',
+        'sandbox_step',
+        'sandbox_artifact',
+      ]);
+
+      session.disconnect();
     } finally {
       globalThis.WebSocket = RealWS;
     }

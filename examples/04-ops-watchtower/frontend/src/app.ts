@@ -187,26 +187,11 @@ export class OpsWatchtowerApp extends LitElement {
 
   private lastTiming = '';
   private lastAlert = '';
-  private ticketAuthEnabled = false;
-
   override connectedCallback(): void {
     super.connectedCallback();
     const ready = this.registerTools();
     this.toolHost.waitForToolsUntil(ready);
     void ready;
-    void this.loadAuthConfig();
-  }
-
-  private async loadAuthConfig(): Promise<void> {
-    try {
-      const res = await fetch('/api/auth-config');
-      if (!res.ok) return;
-      const cfg = (await res.json()) as { ticketAuth?: unknown };
-      this.ticketAuthEnabled = cfg.ticketAuth === true;
-      this.requestUpdate();
-    } catch {
-      // Backend auth-config probe is optional; default to direct WebSocket connect.
-    }
   }
 
   override disconnectedCallback(): void {
@@ -367,30 +352,22 @@ export class OpsWatchtowerApp extends LitElement {
   }
 
   private async startSession(): Promise<void> {
-    this.live.session.lastWarning = '';
-    this.requestUpdate();
     try {
       await this.live.connect({
         endpoint: '/ws/live',
-        ...(this.ticketAuthEnabled ? { ticketEndpoint: '/api/ticket' } : {}),
+        authConfigEndpoint: '/api/auth-config',
         advertisePageTools: true,
         onProactiveAlert: (alert) => {
           this.lastAlert = `${String(alert.source ?? 'ops')}: ${String(alert.summary ?? '')}`;
           this.requestUpdate();
         },
-        onCustomMessage: (msg) => {
-          if (msg.type === 'tool_timing') {
-            this.lastTiming = `${String(msg.name)}: ${String(msg.execMs)}ms page / ${String(msg.roundTripMs)}ms RTT`;
-            this.requestUpdate();
-          }
+        onToolTiming: (timing) => {
+          this.lastTiming = `${timing.name}: ${String(timing.execMs ?? 0)}ms page / ${String(timing.roundTripMs ?? 0)}ms RTT`;
+          this.requestUpdate();
         },
       });
-    } catch (err) {
-      if (!this.live.lastWarning) {
-        this.live.session.lastWarning =
-          err instanceof Error ? err.message : String(err);
-      }
-      this.requestUpdate();
+    } catch {
+      // LiveSession surfaces connect/ticket errors via lastWarning.
     }
   }
 

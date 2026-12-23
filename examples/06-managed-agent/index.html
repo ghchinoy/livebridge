@@ -135,7 +135,6 @@
       const el = (id) => document.getElementById(id);
       const session = new LiveSession({ mode: 'audio' });
       const sandboxSteps = [];
-      let ticketAuthEnabled = false;
 
       const renderWarning = (message) => {
         const banner = el('warning');
@@ -144,19 +143,6 @@
         banner.textContent = text;
         banner.hidden = !text;
       };
-
-      const loadAuthConfig = async () => {
-        try {
-          if (typeof fetch !== 'function') return;
-          const res = await fetch('/api/auth-config');
-          if (!res.ok) return;
-          const cfg = await res.json();
-          ticketAuthEnabled = cfg?.ticketAuth === true;
-        } catch {
-          // Optional endpoint probe; default to cookie / direct WebSocket connect.
-        }
-      };
-      void loadAuthConfig();
 
       const renderTranscript = () => {
         const pane = el('transcript');
@@ -233,21 +219,16 @@
       el('start').addEventListener('click', () => {
         sandboxSteps.length = 0;
         el('artifacts').replaceChildren();
-        session.lastWarning = '';
-        renderWarning('');
         renderTranscript();
         void session
           .connect({
             endpoint: '/ws/live',
-            ...(ticketAuthEnabled ? { ticketEndpoint: '/api/ticket' } : {}),
+            authConfigEndpoint: '/api/auth-config',
             onSandboxStep,
             onSandboxArtifact,
           })
-          .catch((err) => {
-            renderWarning(
-              session.lastWarning ||
-                (err instanceof Error ? err.message : String(err)),
-            );
+          .catch(() => {
+            renderWarning(session.lastWarning);
           });
       });
       el('mic').addEventListener('click', () => session.toggleMic());

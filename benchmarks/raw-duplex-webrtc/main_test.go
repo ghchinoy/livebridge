@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -170,5 +171,13 @@ func TestRawDuplexWebRTC_EndToEndBrokerFlow(t *testing.T) {
 	up.mu.Unlock()
 	if len(revoked) != 1 || revoked[0] != "tok_raw_123" {
 		t.Errorf("revoked tokens = %v, want [tok_raw_123]", revoked)
+	}
+	if strings.Contains(created.SessionToken, "tok_raw_123") {
+		t.Errorf("SessionToken leaked upstream auth token in cleartext")
+	}
+	if _, encoded, ok := strings.Cut(created.SessionToken, "."); ok {
+		if raw, decErr := base64.RawURLEncoding.DecodeString(encoded); decErr == nil && strings.Contains(string(raw), "tok_raw_123") {
+			t.Errorf("base64url-decoded SessionToken exposed upstream auth token in cleartext")
+		}
 	}
 }

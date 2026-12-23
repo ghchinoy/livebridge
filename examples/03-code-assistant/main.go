@@ -41,8 +41,9 @@ const (
 )
 
 var allowedModels = []string{
-	livebridge.DefaultModel,
-	"gemini-3.5-flash-lite-live-preview",
+	livebridge.ModelGemini38Live,
+	livebridge.ModelGeminiLive1,
+	livebridge.ModelGemini4Live,
 }
 
 func main() {
@@ -58,7 +59,7 @@ func main() {
 	}
 	rootDir := envOr("WORKSPACE_ROOT", ".")
 	diagramsDir := filepath.Join(os.TempDir(), "livebridge-code-assistant-diagrams")
-	model := livebridge.DefaultModelFromEnv()
+	model := livebridge.DefaultModelFromEnvForBackend(clients.Backend())
 	addr, err := guard.ResolveBindAddr(envOr("PORT", "8083"))
 	if err != nil {
 		log.Fatal(err)

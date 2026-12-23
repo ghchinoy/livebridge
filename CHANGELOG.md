@@ -11,6 +11,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`SupportsThinkingLevel` Capability Helper & Pre-Dial `ThinkingLevel` Guardrail (`validation.go`, `config.go`):**
   - Exported `SupportsThinkingLevel(model, fallbackModel string) bool` mirroring `SupportsProactiveAudio` (true for non-duplex `gemini-live-*`, `gemini-4-live`, `gemini-3.1-flash-live*`, and `*-extended-thinking`; false for base `gemini-3.8-live`, `gemini-4-live-translate`, older models, and `gemini-live-duplex-*`).
   - Updated `BuildConnectConfig` (`buildThinkingConfig`) to warn and drop `ThinkingLevel` (while preserving `IncludeThoughts` and omitting empty `ThinkingConfig{}`) when targeting models that reject `ThinkingLevel` with `1007` (such as `gemini-3.8-live` on Vertex AI and Gemini API `v1beta`), and aligned `IsDeepThinking(spec)` so `ToolRunner.OmitScheduling` stays accurate.
+- **Race-Free Auth Discovery, Vite Dev Bootstrap URL & Canonical TS Model Constants (`auth/guard.go`, `auth/loopback.go`, `auth/ticket.go`, `ts/auth.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`, `ts/presets.ts`):**
+  - Added `auth.AuthConfig`, `DefaultAuthConfigPath` (`"/api/auth-config"`), `EnvDevFrontendURL` (`"DEV_FRONTEND_URL"`), `(*TicketStore).QueryParam()`, `(*LoopbackBootstrap).BootstrapURLWithPath()`, and `(*ServerGuard)` methods `CanIssueTickets()`, `AuthConfig()`, `AuthConfigHandler()`, `MountAuthConfig(mux)`, `AuthConfigPath()`, and `DevFrontendURL()` (plus opt-in `ServerGuardConfig.EnableAuthConfig`, `WrapAuthConfig`, `DevFrontendURL`). In standalone `AuthModeTicket` without a primary HTTP authenticator, `AuthConfig()` omits `ticketEndpoint` instead of advertising an unmounted `POST /api/ticket` route; in Vite dev proxy mode, `BootstrapURL` and `PrintStartupNotice` print `<DevFrontendURL>/api/bootstrap?bootstrap=<token>`.
+  - Exported `fetchAuthConfig()`, `DEFAULT_AUTH_CONFIG_ENDPOINT`, `AuthConfig`, and `LiveSessionConnectOptions.authConfigEndpoint` / `authConfigFetchInit` in `@ghchinoy/livebridge` so hardened frontends await auth discovery pre-dial with zero race conditions.
+  - Exported `LiveSession.clearWarning()` and `LiveSessionController.clearWarning()`, and exported canonical TypeScript model constants (`MODEL_GEMINI_3_8_LIVE`, `MODEL_GEMINI_LIVE_1`, `MODEL_GEMINI_LIVE_DUPLEX_1`, `MODEL_GEMINI_4_LIVE`, `DEFAULT_VERTEX_AI_MODEL`, `DEFAULT_GEMINI_API_MODEL`, `DEFAULT_MODEL`).
+
+### Fixed
+
+- **`LiveSession` `EventTarget` Dispatch & Warning Lifecycle (`ts/live-session.ts`, `ts/live-socket.ts`):**
+  - Fixed `LiveSession` dropping `tooltiming`, `sandboxstep`, and `sandboxartifact` `EventTarget` events whenever matching `connect()` callbacks were omitted, while preserving `onCustomMessage` fallback.
+  - Cleared stale `lastWarning` automatically at the start of `LiveSession.connect()` and surfaced microphone, camera/screen-share, and connect startup errors into `lastWarning` / `'warning'` events.
+  - Adopted `DefaultModelFromEnvForBackend`, `guard.MountAuthConfig`, and `authConfigEndpoint` across in-repo examples (`01`, `02`, `03`, `04`, `06`).
+
+### Security
+
+- **Tool Metadata Log Truncation (`tools.go`):** Bounded unrecognized `behavior` and `scheduling` values in `parseFunctionBehavior` and `parseFunctionResponseScheduling` warnings to `MaxLoggedValueRunes` (`40`) via `TruncateRunes`.
+- **Graphviz DOT Comment & Concatenation Validation (`examples/03-code-assistant/tools.go`):** Stripped DOT comments (`/*...*/`, `//...`, `#...`, HTML `<!--...-->`) and collapsed DOT quoted-string concatenation (`"a" + "b"`) before checking disallowed file-loading attributes (`image`, `shapefile`, `imagepath`, `<img>`).
+- **Watchtower Local Ticket Mode Hardening (`examples/04-ops-watchtower/main.go`):** Preserved `LoopbackBootstrap` HTTP authentication and fail-closed loopback `BIND_ADDR` checks when `ENABLE_TICKET_AUTH=true` instead of using a no-op HTTP authenticator stub.
+- **Raw Duplex Benchmark Session Token Encryption (`benchmarks/raw-duplex-webrtc/main.go`):** Upgraded `sealClaims` / `unsealClaims` from cleartext base64url + HMAC to AES-256-GCM authenticated encryption so upstream Gemini auth tokens are never exposed to the browser.
 
 ## [0.11.0] - 2026-12-22
 

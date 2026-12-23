@@ -317,8 +317,16 @@ func (b *LoopbackBootstrap) BootstrapToken() string {
 // BootstrapURL builds the one-time startup URL for baseURL (for example
 // "http://127.0.0.1:8083").
 func (b *LoopbackBootstrap) BootstrapURL(baseURL string) string {
+	return b.BootstrapURLWithPath(baseURL, b.redirectPath)
+}
+
+// BootstrapURLWithPath builds the one-time startup URL for baseURL using an
+// explicit redemption path (for example "/api/bootstrap" when proxied behind a
+// Vite dev server).
+func (b *LoopbackBootstrap) BootstrapURLWithPath(baseURL, path string) string {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	return base + b.redirectPath + "?" + url.QueryEscape(b.queryParam) + "=" + url.QueryEscape(string(b.bootstrapToken))
+	p := normalizeRoutePath(path, b.redirectPath)
+	return base + p + "?" + url.QueryEscape(b.queryParam) + "=" + url.QueryEscape(string(b.bootstrapToken))
 }
 
 // Authenticate implements Authenticator by validating the HttpOnly session

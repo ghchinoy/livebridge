@@ -152,9 +152,18 @@ export interface LiveSocketClientOptions {
     msg: Record<string, unknown>,
   ) => void;
   onToolsRejected?: (tools: string[]) => void;
-  onToolTiming?: (timing: ToolTimingEvent) => void;
-  onSandboxStep?: (step: SandboxStepEvent) => void;
-  onSandboxArtifact?: (artifact: SandboxArtifactEvent) => void;
+  onToolTiming?: (
+    timing: ToolTimingEvent,
+    raw?: Record<string, unknown>,
+  ) => void;
+  onSandboxStep?: (
+    step: SandboxStepEvent,
+    raw?: Record<string, unknown>,
+  ) => void;
+  onSandboxArtifact?: (
+    artifact: SandboxArtifactEvent,
+    raw?: Record<string, unknown>,
+  ) => void;
   onPong?: () => void;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;
@@ -564,7 +573,7 @@ export class LiveSocketClient {
         ...(typeof msg.execMs === 'number' ? { execMs: msg.execMs } : {}),
       };
       if (this.options?.onToolTiming) {
-        this.options.onToolTiming(timing);
+        this.options.onToolTiming(timing, msg);
       } else {
         this.options?.onCustomMessage?.(msg);
       }
@@ -581,7 +590,7 @@ export class LiveSocketClient {
           : {}),
       };
       if (this.options?.onSandboxStep) {
-        this.options.onSandboxStep(step);
+        this.options.onSandboxStep(step, msg);
       } else {
         this.options?.onCustomMessage?.(msg);
       }
@@ -600,7 +609,7 @@ export class LiveSocketClient {
           : {}),
       };
       if (this.options?.onSandboxArtifact) {
-        this.options.onSandboxArtifact(artifact);
+        this.options.onSandboxArtifact(artifact, msg);
       } else {
         this.options?.onCustomMessage?.(msg);
       }

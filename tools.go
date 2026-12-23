@@ -77,7 +77,7 @@ func parseFunctionBehavior(raw string) genai.Behavior {
 	case string(genai.BehaviorNonBlocking):
 		return genai.BehaviorNonBlocking
 	default:
-		slog.Warn("ignoring unrecognized function behavior", "behavior", raw)
+		slog.Warn("ignoring unrecognized function behavior", "behavior", TruncateRunes(raw, MaxLoggedValueRunes))
 		return ""
 	}
 }
@@ -95,7 +95,7 @@ func parseFunctionResponseScheduling(raw string) genai.FunctionResponseSchedulin
 	case string(genai.FunctionResponseSchedulingSilent):
 		return genai.FunctionResponseSchedulingSilent
 	default:
-		slog.Warn("ignoring unrecognized function response scheduling", "scheduling", raw)
+		slog.Warn("ignoring unrecognized function response scheduling", "scheduling", TruncateRunes(raw, MaxLoggedValueRunes))
 		return ""
 	}
 }

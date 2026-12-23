@@ -40,7 +40,7 @@ const (
 
 var (
 	diagramNameSanitizer   = regexp.MustCompile(`[^a-zA-Z0-9_\-]+`)
-	disallowedDOTAttrRe    = regexp.MustCompile(`(?i)\b(?:image|shapefile|imagepath)"?\s*=`)
+	disallowedDOTAttrRe    = regexp.MustCompile(`(?i)(?:^|[^a-zA-Z0-9_])(?:image|shapefile|imagepath)\s*=`)
 	disallowedDOTHTMLImgRe = regexp.MustCompile(`(?i)<\s*img\b`)
 	lastDiagramVersion     atomic.Int64
 )
@@ -235,10 +235,134 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 }
 
 func validateDOTCode(dotCode string) error {
-	if disallowedDOTAttrRe.MatchString(dotCode) || disallowedDOTHTMLImgRe.MatchString(dotCode) {
+	normalized := normalizeDOTForValidation(dotCode)
+	if disallowedDOTAttrRe.MatchString(normalized) || disallowedDOTHTMLImgRe.MatchString(normalized) {
 		return errors.New("dot_code must not contain Graphviz external file-loading directives (image, shapefile, imagepath, or <img>)")
 	}
 	return nil
+}
+
+// normalizeDOTForValidation strips DOT comments (/*...*/, //..., #..., and
+// HTML <!--...-->) and collapses DOT quoted-string concatenation ("a" + "b")
+// and identifier quoting so bypasses cannot hide disallowed attributes before
+// '=' or '<img' tags inside HTML-like labels.
+func normalizeDOTForValidation(src string) string {
+	stripped := stripDOTComments(src)
+	var out strings.Builder
+	out.Grow(len(stripped))
+	for i := 0; i < len(stripped); {
+		if stripped[i] != '"' {
+			out.WriteByte(stripped[i])
+			i++
+			continue
+		}
+		var combined strings.Builder
+		j := i
+		for j < len(stripped) && stripped[j] == '"' {
+			j++ // opening quote
+			for j < len(stripped) && stripped[j] != '"' {
+				if stripped[j] == '\\' && j+1 < len(stripped) {
+					j++
+				}
+				combined.WriteByte(stripped[j])
+				j++
+			}
+			if j < len(stripped) && stripped[j] == '"' {
+				j++ // closing quote
+			}
+			k := skipDOTSpace(stripped, j)
+			if k < len(stripped) && stripped[k] == '+' {
+				next := skipDOTSpace(stripped, k+1)
+				if next < len(stripped) && stripped[next] == '"' {
+					j = next
+					continue
+				}
+			}
+			break
+		}
+		out.WriteByte(' ')
+		out.WriteString(combined.String())
+		out.WriteByte(' ')
+		i = j
+	}
+	return out.String()
+}
+
+func stripDOTComments(src string) string {
+	var out strings.Builder
+	out.Grow(len(src))
+	inQuote := false
+	lineStart := true
+	for i := 0; i < len(src); {
+		c := src[i]
+		if inQuote {
+			out.WriteByte(c)
+			if c == '\\' && i+1 < len(src) {
+				i++
+				out.WriteByte(src[i])
+			} else if c == '"' {
+				inQuote = false
+			}
+			i++
+			continue
+		}
+		if c == '"' {
+			inQuote = true
+			lineStart = false
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			if end := strings.Index(src[i+2:], "*/"); end >= 0 {
+				i += 2 + end + 2
+			} else {
+				break
+			}
+			out.WriteByte(' ')
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			if nl := strings.IndexByte(src[i+2:], '\n'); nl >= 0 {
+				i += 2 + nl
+			} else {
+				break
+			}
+			continue
+		}
+		if lineStart && c == '#' {
+			if nl := strings.IndexByte(src[i+1:], '\n'); nl >= 0 {
+				i += 1 + nl
+			} else {
+				break
+			}
+			continue
+		}
+		if strings.HasPrefix(src[i:], "<!--") {
+			if end := strings.Index(src[i+4:], "-->"); end >= 0 {
+				i += 4 + end + 3
+			} else {
+				break
+			}
+			out.WriteByte(' ')
+			continue
+		}
+		if c == '\n' {
+			lineStart = true
+		} else if c != ' ' && c != '\t' && c != '\r' {
+			lineStart = false
+		}
+		out.WriteByte(c)
+		i++
+	}
+	return out.String()
+}
+
+func skipDOTSpace(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	return i
 }
 
 func newDotCommand(ctx context.Context, dotBin, dotPath, pngPath, sandboxDir string) *exec.Cmd {

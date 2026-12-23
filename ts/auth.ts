@@ -14,6 +14,71 @@
 
 export const DEFAULT_TICKET_QUERY_PARAM = 'ticket';
 
+export const DEFAULT_AUTH_CONFIG_ENDPOINT = '/api/auth-config';
+
+/**
+ * Auth discovery metadata returned by Go `(*auth.ServerGuard).AuthConfigHandler`
+ * (`GET /api/auth-config`).
+ */
+export interface AuthConfig {
+  mode?: string;
+  ticketAuth: boolean;
+  ticketEndpoint?: string;
+  ticketQueryParam?: string;
+}
+
+/**
+ * Fetches server authentication discovery metadata from `endpoint` (default
+ * `GET /api/auth-config`). Returns `{ ticketAuth: false }` when the endpoint
+ * responds with HTTP 404 (servers without auth discovery), and throws on
+ * network/abort or unexpected HTTP/JSON errors.
+ */
+export async function fetchAuthConfig(
+  endpoint = DEFAULT_AUTH_CONFIG_ENDPOINT,
+  init?: RequestInit,
+): Promise<AuthConfig> {
+  const target = endpoint.trim();
+  if (!target) {
+    throw new Error('Auth config endpoint must be non-empty.');
+  }
+  const res = await fetch(target, {
+    ...init,
+    method: init?.method ?? 'GET',
+    cache: init?.cache ?? 'no-store',
+  });
+  if (res.status === 404) {
+    return { ticketAuth: false };
+  }
+  if (!res.ok) {
+    throw new Error(`Auth config request failed (${res.status}).`);
+  }
+  const parsed: unknown = await res.json();
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Auth config response must be a JSON object.');
+  }
+  const record = parsed as Record<string, unknown>;
+  const ticketAuth = record.ticketAuth === true;
+  const mode =
+    typeof record.mode === 'string' && record.mode.trim()
+      ? record.mode.trim()
+      : undefined;
+  const ticketEndpoint =
+    typeof record.ticketEndpoint === 'string' && record.ticketEndpoint.trim()
+      ? record.ticketEndpoint.trim()
+      : undefined;
+  const ticketQueryParam =
+    typeof record.ticketQueryParam === 'string' &&
+    record.ticketQueryParam.trim()
+      ? record.ticketQueryParam.trim()
+      : undefined;
+  return {
+    ticketAuth,
+    ...(mode !== undefined ? { mode } : {}),
+    ...(ticketEndpoint !== undefined ? { ticketEndpoint } : {}),
+    ...(ticketQueryParam !== undefined ? { ticketQueryParam } : {}),
+  };
+}
+
 export interface WebSocketTicketResponse {
   ticket: string;
   expiresAt?: string;

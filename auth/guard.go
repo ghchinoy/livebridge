@@ -15,6 +15,7 @@
 package auth
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -30,6 +31,13 @@ const (
 	// address (for example ":8080" in Cloud Run containers).
 	EnvBindAddr = "BIND_ADDR"
 
+	// EnvDevFrontendURL is the optional environment variable read by
+	// NewServerGuardFromEnv when serving behind a local dev proxy such as Vite
+	// (for example "http://localhost:5175"). When set, BootstrapURL and
+	// PrintStartupNotice emit "<DevFrontendURL><BootstrapPath>?bootstrap=<tok>"
+	// so the dev proxy sets the session cookie on the frontend origin.
+	EnvDevFrontendURL = "DEV_FRONTEND_URL"
+
 	// DefaultTicketPath is the default route mounted by
 	// (*ServerGuard).MountAuthRoutes for POST single-use WebSocket tickets.
 	DefaultTicketPath = "/api/ticket"
@@ -37,7 +45,22 @@ const (
 	// DefaultBootstrapPath is the default route mounted by
 	// (*ServerGuard).MountAuthRoutes for Vite/proxy loopback cookie redemption.
 	DefaultBootstrapPath = "/api/bootstrap"
+
+	// DefaultAuthConfigPath is the default route mounted by
+	// (*ServerGuard).MountAuthConfig (or MountAuthRoutes when EnableAuthConfig
+	// is true) for frontend auth discovery.
+	DefaultAuthConfigPath = "/api/auth-config"
 )
+
+// AuthConfig is the JSON discovery payload served by
+// (*ServerGuard).AuthConfigHandler and consumed by @ghchinoy/livebridge
+// LiveSession's authConfigEndpoint option.
+type AuthConfig struct {
+	Mode             AuthMode `json:"mode"`
+	TicketAuth       bool     `json:"ticketAuth"`
+	TicketEndpoint   string   `json:"ticketEndpoint,omitempty"`
+	TicketQueryParam string   `json:"ticketQueryParam,omitempty"`
+}
 
 // AuthMode identifies the active authentication strategy selected by a
 // ServerGuard.
@@ -114,6 +137,28 @@ type ServerGuardConfig struct {
 	// ("/api/bootstrap").
 	BootstrapPath string
 
+	// AuthConfigPath overrides the route mounted by MountAuthConfig (and by
+	// MountAuthRoutes when EnableAuthConfig is true) for frontend auth
+	// discovery. Defaults to DefaultAuthConfigPath ("/api/auth-config").
+	AuthConfigPath string
+
+	// EnableAuthConfig causes MountAuthRoutes to also register
+	// GET <AuthConfigPath> serving AuthConfigHandler(). Opt-in so existing
+	// callers that mount their own /api/auth-config handler never panic on
+	// duplicate ServeMux registration.
+	EnableAuthConfig bool
+
+	// WrapAuthConfig optionally wraps AuthConfigHandler() (for example with
+	// OriginPolicy.WithCORS) when registered via MountAuthConfig or
+	// MountAuthRoutes.
+	WrapAuthConfig func(http.Handler) http.Handler
+
+	// DevFrontendURL optionally overrides the base URL printed by BootstrapURL
+	// and PrintStartupNotice when developing behind a local frontend proxy such
+	// as Vite (for example "http://localhost:5175"). When set, BootstrapURL
+	// targets "<DevFrontendURL><BootstrapPath>?bootstrap=<token>".
+	DevFrontendURL string
+
 	// Mode optionally overrides the reported AuthMode. When empty, NewServerGuard
 	// infers it from the configured authenticators.
 	Mode AuthMode
@@ -124,16 +169,20 @@ type ServerGuardConfig struct {
 // and SessionCap into a single safe-by-default server helper so applications do
 // not duplicate 100+ lines of auth and bind-address wiring.
 type ServerGuard struct {
-	mode            AuthMode
-	authenticator   Authenticator
-	wsAuthenticator Authenticator
-	bootstrap       *LoopbackBootstrap
-	tickets         *TicketStore
-	hostGuard       *HostGuard
-	rateLimiter     *IPRateLimiter
-	sessionCap      *SessionCap
-	ticketPath      string
-	bootstrapPath   string
+	mode             AuthMode
+	authenticator    Authenticator
+	wsAuthenticator  Authenticator
+	bootstrap        *LoopbackBootstrap
+	tickets          *TicketStore
+	hostGuard        *HostGuard
+	rateLimiter      *IPRateLimiter
+	sessionCap       *SessionCap
+	ticketPath       string
+	bootstrapPath    string
+	authConfigPath   string
+	enableAuthConfig bool
+	wrapAuthConfig   func(http.Handler) http.Handler
+	devFrontendURL   string
 }
 
 // NewServerGuard constructs a ServerGuard with safe defaults for any unset
@@ -204,18 +253,24 @@ func NewServerGuard(cfg ServerGuardConfig) *ServerGuard {
 
 	ticketPath := normalizeRoutePath(cfg.TicketPath, DefaultTicketPath)
 	bootstrapPath := normalizeRoutePath(cfg.BootstrapPath, DefaultBootstrapPath)
+	authConfigPath := normalizeRoutePath(cfg.AuthConfigPath, DefaultAuthConfigPath)
+	devFrontendURL := strings.TrimRight(strings.TrimSpace(cfg.DevFrontendURL), "/")
 
 	return &ServerGuard{
-		mode:            mode,
-		authenticator:   authenticator,
-		wsAuthenticator: wsAuth,
-		bootstrap:       bootstrap,
-		tickets:         tickets,
-		hostGuard:       hostGuard,
-		rateLimiter:     rateLimiter,
-		sessionCap:      sessionCap,
-		ticketPath:      ticketPath,
-		bootstrapPath:   bootstrapPath,
+		mode:             mode,
+		authenticator:    authenticator,
+		wsAuthenticator:  wsAuth,
+		bootstrap:        bootstrap,
+		tickets:          tickets,
+		hostGuard:        hostGuard,
+		rateLimiter:      rateLimiter,
+		sessionCap:       sessionCap,
+		ticketPath:       ticketPath,
+		bootstrapPath:    bootstrapPath,
+		authConfigPath:   authConfigPath,
+		enableAuthConfig: cfg.EnableAuthConfig,
+		wrapAuthConfig:   cfg.WrapAuthConfig,
+		devFrontendURL:   devFrontendURL,
 	}
 }
 
@@ -237,6 +292,9 @@ func NewServerGuardFromEnv(cfg ...ServerGuardConfig) (*ServerGuard, error) {
 	var base ServerGuardConfig
 	if len(cfg) > 0 {
 		base = cfg[0]
+	}
+	if strings.TrimSpace(base.DevFrontendURL) == "" {
+		base.DevFrontendURL = strings.TrimSpace(os.Getenv(EnvDevFrontendURL))
 	}
 
 	hasIAP := strings.TrimSpace(os.Getenv(EnvIAPAudience)) != ""
@@ -322,6 +380,49 @@ func (g *ServerGuard) TicketPath() string { return g.ticketPath }
 // (default "/api/bootstrap").
 func (g *ServerGuard) BootstrapPath() string { return g.bootstrapPath }
 
+// AuthConfigPath returns the configured auth discovery route (default
+// "/api/auth-config").
+func (g *ServerGuard) AuthConfigPath() string { return g.authConfigPath }
+
+// DevFrontendURL returns the optional local dev proxy frontend URL (for example
+// "http://localhost:5175"), or "" when unset.
+func (g *ServerGuard) DevFrontendURL() string { return g.devFrontendURL }
+
+// CanIssueTickets reports whether this ServerGuard mounts POST <TicketPath> to
+// mint single-use WebSocket tickets. Ticket issuance requires both a
+// TicketStore and a distinct primary HTTP authenticator (such as IAP or
+// LoopbackBootstrap); in standalone AuthModeTicket (TICKET_HMAC_SECRET alone),
+// tickets are expected to be minted out-of-band by an upstream gateway.
+func (g *ServerGuard) CanIssueTickets() bool {
+	return g.tickets != nil && g.authenticator != nil && g.authenticator != g.tickets
+}
+
+// AuthConfig returns the discovery metadata describing how browser clients
+// should authenticate WebSocket upgrades against this ServerGuard.
+func (g *ServerGuard) AuthConfig() AuthConfig {
+	cfg := AuthConfig{
+		Mode:       g.mode,
+		TicketAuth: g.tickets != nil,
+	}
+	if g.CanIssueTickets() {
+		cfg.TicketEndpoint = g.ticketPath
+		cfg.TicketQueryParam = g.tickets.QueryParam()
+	} else if g.tickets != nil {
+		cfg.TicketQueryParam = g.tickets.QueryParam()
+	}
+	return cfg
+}
+
+// AuthConfigHandler returns an http.Handler that serves g.AuthConfig() as
+// uncached JSON ("Cache-Control: no-store").
+func (g *ServerGuard) AuthConfigHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(g.AuthConfig())
+	})
+}
+
 // ResolveBindAddr resolves the server bind address from BIND_ADDR and port
 // (falling back to PORT, then "8080"). When BIND_ADDR is unset, it returns
 // LoopbackAddr(port) ("127.0.0.1:<port>"). When BIND_ADDR specifies a
@@ -358,10 +459,16 @@ func LocalBaseURL(addr string) string {
 }
 
 // BootstrapURL returns the one-time startup bootstrap URL for addr when in
-// loopback mode, or an empty string in production modes.
+// loopback mode, or an empty string in production modes. When DevFrontendURL is
+// configured (e.g. a Vite dev proxy at "http://localhost:5175"), BootstrapURL
+// targets "<DevFrontendURL><BootstrapPath>?bootstrap=<token>" so the session
+// cookie is set on the frontend origin.
 func (g *ServerGuard) BootstrapURL(addr string) string {
 	if g.bootstrap == nil {
 		return ""
+	}
+	if g.devFrontendURL != "" {
+		return g.bootstrap.BootstrapURLWithPath(g.devFrontendURL, g.bootstrapPath)
 	}
 	return g.bootstrap.BootstrapURL(LocalBaseURL(addr))
 }
@@ -410,15 +517,16 @@ func (g *ServerGuard) ProtectWS(next http.Handler) http.Handler {
 
 // MountAuthRoutes registers the guard's auxiliary auth endpoints on mux:
 //
-//   - POST <TicketPath> (default "/api/ticket") when both a primary HTTP
-//     authenticator (e.g. IAP) and a TicketStore are configured.
+//   - POST <TicketPath> (default "/api/ticket") when CanIssueTickets() is true.
 //   - GET <BootstrapPath> (default "/api/bootstrap") when LoopbackBootstrap is
 //     active (supporting Vite dev proxy cookie redemption).
+//   - GET <AuthConfigPath> (default "/api/auth-config") when EnableAuthConfig
+//     is true.
 func (g *ServerGuard) MountAuthRoutes(mux *http.ServeMux) {
 	if mux == nil {
 		return
 	}
-	if g.tickets != nil && g.authenticator != nil && g.authenticator != g.tickets {
+	if g.CanIssueTickets() {
 		mux.Handle("POST "+g.ticketPath,
 			g.rateLimiter.Middleware(
 				Middleware(g.authenticator, g.tickets.IssueHandler(nil)),
@@ -428,6 +536,22 @@ func (g *ServerGuard) MountAuthRoutes(mux *http.ServeMux) {
 	if g.bootstrap != nil {
 		mux.Handle("GET "+g.bootstrapPath, g.bootstrap.Middleware(http.NotFoundHandler()))
 	}
+	if g.enableAuthConfig {
+		g.MountAuthConfig(mux)
+	}
+}
+
+// MountAuthConfig registers GET <AuthConfigPath> (default "/api/auth-config")
+// serving g.AuthConfigHandler() (wrapped with WrapAuthConfig when configured).
+func (g *ServerGuard) MountAuthConfig(mux *http.ServeMux) {
+	if mux == nil {
+		return
+	}
+	h := g.AuthConfigHandler()
+	if g.wrapAuthConfig != nil {
+		h = g.wrapAuthConfig(h)
+	}
+	mux.Handle("GET "+g.authConfigPath, h)
 }
 
 func normalizeRoutePath(raw, fallback string) string {

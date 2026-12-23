@@ -14,7 +14,7 @@
 
 // Command raw-duplex-webrtc is an idiomatic raw Gemini Live Interactions WebRTC
 // baseline matching examples/05-duplex-webrtc without importing livebridge.
-// It implements the direct v1beta REST broker, zero-token SDP proxy, HMAC-SHA256
+// It implements the direct v1beta REST broker, zero-token SDP proxy, AES-256-GCM
 // session tokens, Origin/loopback/bearer guards, BC/INT steering, server tool
 // execution, warm reconnect, and ephemeral token revocation using only stdlib.
 package main
@@ -22,7 +22,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -559,30 +560,51 @@ func (b *duplexBroker) doJSON(ctx context.Context, method, target string, body a
 }
 
 func (b *duplexBroker) sealClaims(c sessionClaims) string {
-	payload, _ := json.Marshal(c)
-	mac := hmac.New(sha256.New, b.secret)
-	_, _ = mac.Write(payload)
-	sig := mac.Sum(nil)
-	return base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(sig)
+	payload, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	key := sha256.Sum256(b.secret)
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return ""
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return ""
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return ""
+	}
+	sealed := gcm.Seal(nonce, nonce, payload, nil)
+	return "v1." + base64.RawURLEncoding.EncodeToString(sealed)
 }
 
 func (b *duplexBroker) unsealClaims(token string) (sessionClaims, error) {
-	payloadB64, sigB64, ok := strings.Cut(strings.TrimSpace(token), ".")
-	if !ok {
+	encoded, ok := strings.CutPrefix(strings.TrimSpace(token), "v1.")
+	if !ok || encoded == "" {
 		return sessionClaims{}, errors.New("malformed token")
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
 		return sessionClaims{}, err
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	key := sha256.Sum256(b.secret)
+	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return sessionClaims{}, err
 	}
-	mac := hmac.New(sha256.New, b.secret)
-	_, _ = mac.Write(payload)
-	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return sessionClaims{}, errors.New("invalid signature")
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return sessionClaims{}, err
+	}
+	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
+		return sessionClaims{}, errors.New("malformed token")
+	}
+	payload, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+	if err != nil {
+		return sessionClaims{}, errors.New("invalid token")
 	}
 	var c sessionClaims
 	if err := json.Unmarshal(payload, &c); err != nil {

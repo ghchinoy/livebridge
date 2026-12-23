@@ -3158,3 +3158,22 @@ func TestBuildConnectConfig_ThinkingLevelModelGuardrail(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFunctionMetadata_TruncatesOversizedLogValues(t *testing.T) {
+	prev := slog.Default()
+	buf := &syncBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	defer slog.SetDefault(prev)
+
+	huge := strings.Repeat("X", 500) + "CANARY_TAIL_MUST_NOT_APPEAR"
+	if got := parseFunctionBehavior(huge); got != "" {
+		t.Fatalf("parseFunctionBehavior(huge) = %q, want empty", got)
+	}
+	if got := parseFunctionResponseScheduling(huge); got != "" {
+		t.Fatalf("parseFunctionResponseScheduling(huge) = %q, want empty", got)
+	}
+	logged := buf.String()
+	if strings.Contains(logged, "CANARY_TAIL_MUST_NOT_APPEAR") {
+		t.Errorf("oversized behavior/scheduling log was not truncated: %q", logged)
+	}
+}

@@ -52,7 +52,7 @@ func main() {
 		log.Fatal(err)
 	}
 	alerts := livebridge.NewAlertBus(16)
-	model := livebridge.DefaultModelFromEnv()
+	model := livebridge.DefaultModelFromEnvForBackend(clients.Backend())
 
 	guard, err := newWatchtowerGuardFromEnv()
 	if err != nil {
@@ -74,25 +74,35 @@ func main() {
 }
 
 func newWatchtowerGuardFromEnv() (*auth.ServerGuard, error) {
+	devFrontend := strings.TrimSpace(os.Getenv(auth.EnvDevFrontendURL))
+	if devFrontend == "" {
+		if _, err := os.Stat("frontend/dist"); err != nil {
+			devFrontend = "http://localhost:5175"
+		}
+	}
 	if envBool("ENABLE_TICKET_AUTH") && strings.TrimSpace(os.Getenv(auth.EnvIAPAudience)) == "" {
-		// Explicit local ticket-auth demo mode: fail closed unless TICKET_HMAC_SECRET is set.
+		// Explicit local ticket-auth demo mode: keep LoopbackBootstrap on HTTP
+		// routes (preventing unauthenticated alert injection, ticket minting,
+		// and non-loopback BIND_ADDR bypasses) while requiring single-use HMAC
+		// tickets on WebSocket upgrades.
 		tickets, err := auth.NewTicketStoreFromEnv()
 		if err != nil {
 			return nil, err
 		}
-		localOp := auth.AuthenticatorFunc(func(_ *http.Request) (auth.Identity, error) {
-			return auth.Identity{Subject: "local-operator", Provider: "local"}, nil
-		})
+		bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
 		return auth.NewServerGuard(auth.ServerGuardConfig{
-			Authenticator:         localOp,
+			Authenticator:         bootstrap,
+			Bootstrap:             bootstrap,
 			WSAuthenticator:       tickets,
 			Tickets:               tickets,
 			MaxConcurrentSessions: defaultMaxSessions,
+			DevFrontendURL:        devFrontend,
 			Mode:                  auth.AuthModeTicket,
 		}), nil
 	}
 	return auth.NewServerGuardFromEnv(auth.ServerGuardConfig{
 		MaxConcurrentSessions: defaultMaxSessions,
+		DevFrontendURL:        devFrontend,
 	})
 }
 
@@ -106,15 +116,7 @@ func newWatchtowerHandler(connector livebridge.Connector, alerts *livebridge.Ale
 
 	mux := http.NewServeMux()
 	guard.MountAuthRoutes(mux)
-
-	mux.HandleFunc("GET /api/auth-config", origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ticketAuth": guard.Tickets() != nil,
-			"mode":       guard.Mode(),
-		})
-	}))
+	mux.HandleFunc("GET /api/auth-config", origins.WithCORS(guard.AuthConfigHandler().ServeHTTP))
 
 	var seq atomic.Uint64
 	incidentHandler := guard.ProtectHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -18,6 +18,22 @@ const PRESET_AVATAR_CDN_BASE =
   'https://www.gstatic.com/pantheon/images/aiplatform/vertex_ai_studio/avatars';
 
 /**
+ * Canonical Gemini Live model identifiers mirroring Go `livebridge.Model*`
+ * constants across Vertex AI (`v1beta1`) and the Gemini Developer API (`v1beta`).
+ */
+export const MODEL_GEMINI_3_8_LIVE = 'gemini-3.8-live';
+export const MODEL_GEMINI_LIVE_1 = 'gemini-live-1';
+export const MODEL_GEMINI_LIVE_DUPLEX_1 = 'gemini-live-duplex-1';
+export const MODEL_GEMINI_4_LIVE = 'gemini-4-live';
+
+/** Default Bidi Live model on Vertex AI (`v1beta1`, supports `ModeAvatar`). */
+export const DEFAULT_VERTEX_AI_MODEL = MODEL_GEMINI_3_8_LIVE;
+/** Default Bidi Live model on the Gemini Developer API (`v1beta`). */
+export const DEFAULT_GEMINI_API_MODEL = MODEL_GEMINI_LIVE_1;
+/** Backwards-compatible cross-endpoint default Live model. */
+export const DEFAULT_MODEL = DEFAULT_VERTEX_AI_MODEL;
+
+/**
  * Built-in Gemini Live talking avatar preset identifiers accepted by
  * `AvatarConfig.avatarName` (distinct from `PREBUILT_VOICES`).
  */

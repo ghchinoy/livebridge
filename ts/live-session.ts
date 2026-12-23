@@ -15,7 +15,9 @@
 import {
   appendTicketToUrl,
   DEFAULT_TICKET_QUERY_PARAM,
+  fetchAuthConfig,
   fetchWebSocketTicket,
+  type AuthConfig,
 } from './auth.js';
 import { ChimeSynth, type ChimePreset } from './chime-synth.js';
 import { Fmp4Player } from './fmp4-player.js';
@@ -113,6 +115,15 @@ export interface LiveSessionConnectOptions {
   /** Optional static or async custom headers for broker HTTP requests. */
   headers?: LiveRequestHeaders;
   /**
+   * Optional HTTP endpoint (for example `'/api/auth-config'`) queried before
+   * WebSocket connect when neither `ticketEndpoint` nor `getTicket` is set.
+   * Eliminates race conditions between startup auth probes and user connects
+   * by awaiting server `AuthConfig` before dialing.
+   */
+  authConfigEndpoint?: string;
+  /** Optional `fetch` options forwarded when fetching `authConfigEndpoint`. */
+  authConfigFetchInit?: RequestInit;
+  /**
    * Optional HTTP endpoint (for example `'/api/ticket'`) posted to before each
    * WebSocket connect/reconnect to acquire a single-use upgrade ticket.
    */
@@ -208,6 +219,7 @@ export class LiveSession extends EventTarget {
   private readonly inFlightPageTools = new Map<string, AbortController>();
   private readonly hudChannels = new Set<VisualHudChannel>();
   private connectGeneration = 0;
+  private preConnectStatus = '';
   private ticketAbortController: AbortController | null = null;
 
   constructor(init: LiveSessionInit = {}) {
@@ -242,6 +254,11 @@ export class LiveSession extends EventTarget {
         this.handleRmsLevel(rms);
       },
       onError: (err) => {
+        const msg =
+          err instanceof Error && err.message
+            ? `Microphone error: ${err.message}`
+            : 'Microphone access failed.';
+        this.emitWarning(msg);
         this.initOpts.onError?.('mic', err);
       },
       onAudioStreamEnd: () => {
@@ -275,7 +292,15 @@ export class LiveSession extends EventTarget {
     this.vision = new VisionCapture({
       intervalMs: init.visionIntervalMs ?? 1000,
       onStateChange: () => this.emitChange(),
-      onError: (kind, err) => this.initOpts.onError?.(kind, err),
+      onError: (kind, err) => {
+        const label = kind === 'screen' ? 'Screen share' : 'Camera';
+        const msg =
+          err instanceof Error && err.message
+            ? `${label} error: ${err.message}`
+            : `${label} access failed.`;
+        this.emitWarning(msg);
+        this.initOpts.onError?.(kind, err);
+      },
     });
   }
 
@@ -288,7 +313,7 @@ export class LiveSession extends EventTarget {
   }
 
   get status(): string {
-    return this.activeTransport.status;
+    return this.preConnectStatus || this.activeTransport.status;
   }
 
   get isConnected(): boolean {
@@ -413,15 +438,41 @@ export class LiveSession extends EventTarget {
     this.dispatchEvent(new CustomEvent<number>('rms', { detail: rms }));
   }
 
+  /** Clears `lastWarning` and notifies state listeners if non-empty. */
+  clearWarning(): void {
+    if (!this.lastWarning) {
+      return;
+    }
+    this.lastWarning = '';
+    this.emitChange();
+  }
+
   async connect(options: LiveSessionConnectOptions = {}): Promise<void> {
     const gen = ++this.connectGeneration;
+    this.preConnectStatus = 'Connecting...';
+    this.clearWarning();
     this.abortTicketFetch();
     this.abortInFlightTools();
     if (options.mode) {
       this.mode = options.mode;
     }
     this.onFirstVideoChunkCb = options.onFirstVideoChunk;
+    this.emitChange();
 
+    try {
+      await this.connectInternal(options, gen);
+    } finally {
+      if (gen === this.connectGeneration && this.preConnectStatus) {
+        this.preConnectStatus = '';
+        this.emitChange();
+      }
+    }
+  }
+
+  private async connectInternal(
+    options: LiveSessionConnectOptions,
+    gen: number,
+  ): Promise<void> {
     const onRmsLevel = (rms: number): void => {
       options.webrtc?.onRmsLevel?.(rms);
       this.handleRmsLevel(rms);
@@ -557,15 +608,50 @@ export class LiveSession extends EventTarget {
     let resolvedUrl = options.url;
     let resolvedEndpoint = options.endpoint ?? defaultEndpoint;
 
+    let effectiveTicketEndpoint = options.ticketEndpoint;
+    let effectiveTicketQueryParam = options.ticketQueryParam;
+
     if (
       this.activeTransport.kind === 'websocket' &&
-      (options.getTicket !== undefined || options.ticketEndpoint !== undefined)
+      options.getTicket === undefined &&
+      effectiveTicketEndpoint === undefined &&
+      options.authConfigEndpoint !== undefined
     ) {
-      const ticket = await this.acquireWebSocketTicket(options, gen);
+      const authCfg = await this.resolveAuthConfig(options, gen);
+      if (authCfg === null || gen !== this.connectGeneration) {
+        return;
+      }
+      if (authCfg.ticketAuth) {
+        if (authCfg.ticketEndpoint) {
+          effectiveTicketEndpoint = authCfg.ticketEndpoint;
+          effectiveTicketQueryParam =
+            effectiveTicketQueryParam ?? authCfg.ticketQueryParam;
+        } else {
+          const message =
+            'Server requires a WebSocket authentication ticket, but no ticket issuer endpoint is configured.';
+          this.emitWarning(message);
+          throw new Error(message);
+        }
+      }
+    }
+
+    if (
+      this.activeTransport.kind === 'websocket' &&
+      (options.getTicket !== undefined || effectiveTicketEndpoint !== undefined)
+    ) {
+      const ticket = await this.acquireWebSocketTicket(
+        {
+          ...options,
+          ticketEndpoint: effectiveTicketEndpoint,
+          ticketQueryParam: effectiveTicketQueryParam,
+        },
+        gen,
+      );
       if (ticket === null || gen !== this.connectGeneration) {
         return;
       }
-      const queryParam = options.ticketQueryParam ?? DEFAULT_TICKET_QUERY_PARAM;
+      const queryParam =
+        effectiveTicketQueryParam ?? DEFAULT_TICKET_QUERY_PARAM;
       if (resolvedUrl !== undefined) {
         resolvedUrl = appendTicketToUrl(resolvedUrl, ticket, queryParam);
       } else {
@@ -633,42 +719,42 @@ export class LiveSession extends EventTarget {
           new CustomEvent<string[]>('toolsrejected', { detail: tools }),
         );
       },
-      ...(options.onToolTiming
-        ? {
-            onToolTiming: (timing: ToolTimingEvent) => {
-              options.onToolTiming?.(timing);
-              this.dispatchEvent(
-                new CustomEvent<ToolTimingEvent>('tooltiming', {
-                  detail: timing,
-                }),
-              );
-            },
-          }
-        : {}),
-      ...(options.onSandboxStep
-        ? {
-            onSandboxStep: (step: SandboxStepEvent) => {
-              options.onSandboxStep?.(step);
-              this.dispatchEvent(
-                new CustomEvent<SandboxStepEvent>('sandboxstep', {
-                  detail: step,
-                }),
-              );
-            },
-          }
-        : {}),
-      ...(options.onSandboxArtifact
-        ? {
-            onSandboxArtifact: (artifact: SandboxArtifactEvent) => {
-              options.onSandboxArtifact?.(artifact);
-              this.dispatchEvent(
-                new CustomEvent<SandboxArtifactEvent>('sandboxartifact', {
-                  detail: artifact,
-                }),
-              );
-            },
-          }
-        : {}),
+      onToolTiming: (timing, raw) => {
+        if (options.onToolTiming) {
+          options.onToolTiming(timing);
+        } else if (raw) {
+          options.onCustomMessage?.(raw);
+        }
+        this.dispatchEvent(
+          new CustomEvent<ToolTimingEvent>('tooltiming', {
+            detail: timing,
+          }),
+        );
+      },
+      onSandboxStep: (step, raw) => {
+        if (options.onSandboxStep) {
+          options.onSandboxStep(step);
+        } else if (raw) {
+          options.onCustomMessage?.(raw);
+        }
+        this.dispatchEvent(
+          new CustomEvent<SandboxStepEvent>('sandboxstep', {
+            detail: step,
+          }),
+        );
+      },
+      onSandboxArtifact: (artifact, raw) => {
+        if (options.onSandboxArtifact) {
+          options.onSandboxArtifact(artifact);
+        } else if (raw) {
+          options.onCustomMessage?.(raw);
+        }
+        this.dispatchEvent(
+          new CustomEvent<SandboxArtifactEvent>('sandboxartifact', {
+            detail: artifact,
+          }),
+        );
+      },
       onPong: options.onPong,
       onInterrupted: () => {
         if (this.mode === 'avatar') {
@@ -764,7 +850,21 @@ export class LiveSession extends EventTarget {
         this.emitChange();
       },
     };
-    await this.activeTransport.connect(connectOpts);
+    if (gen === this.connectGeneration) {
+      this.preConnectStatus = '';
+    }
+    try {
+      await this.activeTransport.connect(connectOpts);
+    } catch (err) {
+      if (gen === this.connectGeneration && !this.lastWarning) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to connect to Gemini Live.';
+        this.emitWarning(message);
+      }
+      throw err;
+    }
 
     if (gen !== this.connectGeneration) {
       return;
@@ -855,6 +955,7 @@ export class LiveSession extends EventTarget {
 
   terminate(): void {
     this.connectGeneration++;
+    this.preConnectStatus = '';
     this.abortTicketFetch();
     this.stopHudChannels();
     this.activeTransport.terminate();
@@ -862,9 +963,58 @@ export class LiveSession extends EventTarget {
 
   disconnect(): void {
     this.connectGeneration++;
+    this.preConnectStatus = '';
     this.abortTicketFetch();
     this.stopHudChannels();
     this.activeTransport.disconnect();
+  }
+
+  private async resolveAuthConfig(
+    options: LiveSessionConnectOptions,
+    gen: number,
+  ): Promise<AuthConfig | null> {
+    const ac = new AbortController();
+    this.ticketAbortController = ac;
+
+    const callerSignal = options.authConfigFetchInit?.signal;
+    const onCallerAbort = (): void => {
+      ac.abort(callerSignal?.reason);
+    };
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        ac.abort(callerSignal.reason);
+      } else {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
+
+    try {
+      const cfg = await fetchAuthConfig(options.authConfigEndpoint, {
+        ...options.authConfigFetchInit,
+        signal: ac.signal,
+      });
+      if (gen !== this.connectGeneration || ac.signal.aborted) {
+        return null;
+      }
+      return cfg;
+    } catch (err) {
+      if (gen !== this.connectGeneration || ac.signal.aborted) {
+        return null;
+      }
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to fetch authentication configuration.';
+      this.emitWarning(message);
+      throw err;
+    } finally {
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+      if (this.ticketAbortController === ac) {
+        this.ticketAbortController = null;
+      }
+    }
   }
 
   private async acquireWebSocketTicket(

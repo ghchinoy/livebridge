@@ -21,7 +21,6 @@ package main
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"log"
 	"log/slog"
 	"net/http"
@@ -56,7 +55,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	model := livebridge.DefaultModelFromEnv()
+	model := livebridge.DefaultModelFromEnvForBackend(clients.Backend())
 	voice := envOr("GEMINI_VOICE", "Aoede")
 	agent := envOr("GEMINI_MANAGED_AGENT", managedagent.DefaultAgent)
 
@@ -113,14 +112,7 @@ func newMux(
 		indexHandler.ServeHTTP(w, r)
 	}))
 	mux.Handle("GET /livebridge.js", browser.Handler())
-	mux.HandleFunc("GET /api/auth-config", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ticketAuth": guard.Tickets() != nil,
-			"mode":       guard.Mode(),
-		})
-	})
+	guard.MountAuthConfig(mux)
 	mux.Handle("GET /api/artifacts/{id}", guard.ProtectHTTP(artifacts.Handler()))
 
 	wsHandler := livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{

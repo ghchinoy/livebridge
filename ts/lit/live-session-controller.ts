@@ -126,6 +126,10 @@ export class LiveSessionController implements ReactiveController {
     return this.session.lastWarning;
   }
 
+  clearWarning(): void {
+    this.session.clearWarning();
+  }
+
   hostConnected(): void {}
 
   hostDisconnected(): void {
