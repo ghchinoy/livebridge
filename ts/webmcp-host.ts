@@ -451,6 +451,7 @@ export class WebmcpToolHost<
   private readonly registrar: ToolManagerLike | ModelContextLike | null;
   private readonly reader: ModelContextLike | null;
   private readonly defs = new Map<string, WebmcpToolDefinition<TCtx>>();
+  private readonly activeCounts = new Map<string, number>();
   private readonly registrations = new Map<string, AbortController>();
   private readonly makeContext: (signal: AbortSignal) => TCtx;
   private readonly pendingOwn = new Map<string, { caller: WebmcpCaller }[]>();
@@ -551,10 +552,6 @@ export class WebmcpToolHost<
         const toolName = (ev as Event & { toolName?: string }).toolName;
         if (!toolName) return;
         const caller = this.callerForLifecycle(toolName);
-        if (this.defs.has(toolName)) {
-          this.running.add(toolName);
-          this.dispatchEvent(new Event('running'));
-        }
         this.dispatchEvent(
           new WebmcpLifecycleEvent('toolactivated', toolName, caller),
         );
@@ -563,9 +560,6 @@ export class WebmcpToolHost<
         const toolName = (ev as Event & { toolName?: string }).toolName;
         if (!toolName) return;
         const caller = this.callerForLifecycle(toolName);
-        if (this.running.delete(toolName)) {
-          this.dispatchEvent(new Event('running'));
-        }
         this.dispatchEvent(
           new WebmcpLifecycleEvent('toolcancel', toolName, caller),
         );
@@ -997,8 +991,12 @@ export class WebmcpToolHost<
     signal: AbortSignal,
     caller: WebmcpCaller,
   ): Promise<WebmcpToolExecutionOutput> {
-    this.running.add(def.name);
-    this.dispatchEvent(new Event('running'));
+    const prevCount = this.activeCounts.get(def.name) ?? 0;
+    this.activeCounts.set(def.name, prevCount + 1);
+    if (prevCount === 0) {
+      this.running.add(def.name);
+      this.dispatchEvent(new Event('running'));
+    }
     if (caller === 'external') this.externalCalls++;
     const started = performance.now();
     let result: WebmcpToolResult;
@@ -1028,8 +1026,15 @@ export class WebmcpToolHost<
         };
       }
     } finally {
-      this.running.delete(def.name);
-      this.dispatchEvent(new Event('running'));
+      const nextCount = (this.activeCounts.get(def.name) ?? 1) - 1;
+      if (nextCount <= 0) {
+        this.activeCounts.delete(def.name);
+        if (this.running.delete(def.name)) {
+          this.dispatchEvent(new Event('running'));
+        }
+      } else {
+        this.activeCounts.set(def.name, nextCount);
+      }
     }
     this.dispatchEvent(
       new WebmcpCallEvent(

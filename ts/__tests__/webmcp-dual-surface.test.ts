@@ -371,6 +371,7 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
 
     let changeEvents = 0;
     host.addEventListener('change', () => changeEvents++);
+    const runningDuringExecute: string[][] = [];
 
     const ready = host.register([
       {
@@ -387,9 +388,24 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
           type: 'object',
           properties: { ok: { type: 'boolean' }, label: { type: 'string' } },
         },
-        execute: async (args) => {
+        execute: async (args, ctx) => {
+          runningDuringExecute.push([...host.running]);
           if (args.wait) {
-            await new Promise((r) => setTimeout(r, 1000));
+            await new Promise<void>((resolve) => {
+              if (ctx.signal.aborted) {
+                resolve();
+                return;
+              }
+              const timer = setTimeout(resolve, 1000);
+              ctx.signal.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
           }
           return {
             result: { ok: true, label: String(args.label ?? '') },
@@ -453,19 +469,16 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
 
     // Observe normalized lifecycle events and call events across live, app, and external callers.
     const lifecycle: string[] = [];
-    const runningSnapshots: string[][] = [];
     const calls: string[] = [];
     host.addEventListener('toolactivated', (ev) => {
       const e = ev as WebmcpLifecycleEvent;
       expect(e).toBeInstanceOf(WebmcpLifecycleEvent);
       lifecycle.push(`activated:${e.caller}:${e.toolName}`);
-      runningSnapshots.push([...host.running]);
     });
     host.addEventListener('toolcancel', (ev) => {
       const e = ev as WebmcpLifecycleEvent;
       expect(e).toBeInstanceOf(WebmcpLifecycleEvent);
       lifecycle.push(`cancel:${e.caller}:${e.toolName}`);
-      runningSnapshots.push([...host.running]);
     });
     host.addEventListener('call', (ev) => {
       const e = ev as WebmcpCallEvent;
@@ -513,13 +526,17 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
       'activated:external:render_badge',
       'cancel:external:render_badge',
     ]);
-    expect(runningSnapshots).toEqual([
+    expect(runningDuringExecute).toEqual([
       ['render_badge'],
       ['render_badge'],
       ['render_badge'],
-      [],
     ]);
-    expect(calls).toEqual(['live:render_badge', 'app:render_badge']);
+    await Promise.resolve();
+    expect(calls).toEqual([
+      'live:render_badge',
+      'app:render_badge',
+      'external:render_badge',
+    ]);
     expect(host.externalCalls).toBe(1);
     expect(host.running.size).toBe(0);
 
@@ -818,5 +835,134 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
     host.unregisterAll();
     expect(changes).toBe(2);
     expect(await host.list()).toEqual([]);
+  });
+
+  it('does not leak fast tools into host.running when Chrome dispatches toolactivated after execute() resolves (livebridge-5uy)', async () => {
+    const mcEvents = new EventTarget();
+    const handlers = new Map<
+      string,
+      (
+        input: string | Record<string, unknown>,
+        options?: { signal?: AbortSignal },
+      ) => Promise<unknown>
+    >();
+    const delayedMc: ModelContextLike = Object.assign(mcEvents, {
+      async registerTool(tool: {
+        name: string;
+        execute: (
+          input: string | Record<string, unknown>,
+          options?: { signal?: AbortSignal },
+        ) => Promise<unknown>;
+      }) {
+        handlers.set(tool.name, tool.execute);
+      },
+      async getTools() {
+        return Array.from(handlers.keys()).map((name) => ({
+          name,
+          description: 'Lists assets',
+          inputSchema: { type: 'object', properties: {} },
+          window,
+        }));
+      },
+      async executeTool(
+        tool: WebmcpRegisteredTool,
+        input?: string | Record<string, unknown>,
+      ) {
+        const fn = handlers.get(tool.name)!;
+        // Simulate Chrome 159: fast microtask tool resolves before queued
+        // toolactivated event fires on the next macrotask tick.
+        const out = await fn(input ?? {});
+        setTimeout(() => {
+          mcEvents.dispatchEvent(
+            Object.assign(new Event('toolactivated'), { toolName: tool.name }),
+          );
+        }, 0);
+        return JSON.stringify(out);
+      },
+    });
+
+    const host = new WebmcpToolHost(
+      (signal) => ({ signal }),
+      delayedMc,
+      'document.modelContext',
+    );
+    await host.register([
+      {
+        name: 'list_assets',
+        description: 'Lists assets',
+        inputSchema: { type: 'object', properties: {} },
+        execute: async () => ({ result: { count: 3 } }),
+      },
+    ]);
+
+    const lifecycleEvents: string[] = [];
+    host.addEventListener('toolactivated', (ev) => {
+      lifecycleEvents.push((ev as WebmcpLifecycleEvent).toolName);
+    });
+
+    const res = await host.call(
+      'list_assets',
+      {},
+      new AbortController().signal,
+      'live',
+    );
+    expect(res).toEqual({ count: 3 });
+    expect(host.running.size).toBe(0);
+
+    // Wait for the delayed Chrome 159 toolactivated event to fire post-completion.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(lifecycleEvents).toEqual(['list_assets']);
+    expect(host.running.size).toBe(0);
+    expect(host.running.has('list_assets')).toBe(false);
+  });
+
+  it('ref-counts overlapping concurrent calls to the same tool in host.running (livebridge-5uy)', async () => {
+    const host = new WebmcpToolHost((signal) => ({ signal }), null);
+    const resolvers: Array<() => void> = [];
+    let runningEvents = 0;
+    host.addEventListener('running', () => runningEvents++);
+
+    await host.register([
+      {
+        name: 'slow_query',
+        description: 'Runs a concurrent query',
+        coalesceInFlight: false,
+        execute: async (args) => {
+          await new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          });
+          return { result: { id: args.id } };
+        },
+      },
+    ]);
+
+    const p1 = host.call(
+      'slow_query',
+      { id: 1 },
+      new AbortController().signal,
+      'live',
+    );
+    const p2 = host.call(
+      'slow_query',
+      { id: 2 },
+      new AbortController().signal,
+      'app',
+    );
+
+    expect(host.running.has('slow_query')).toBe(true);
+    expect(runningEvents).toBe(1);
+
+    // Complete first call while second is still active: tool must remain running.
+    resolvers[0]();
+    expect(await p1).toEqual({ id: 1 });
+    expect(host.running.has('slow_query')).toBe(true);
+    expect(runningEvents).toBe(1);
+
+    // Complete second call: tool now clears from host.running.
+    resolvers[1]();
+    expect(await p2).toEqual({ id: 2 });
+    expect(host.running.has('slow_query')).toBe(false);
+    expect(host.running.size).toBe(0);
+    expect(runningEvents).toBe(2);
   });
 });
