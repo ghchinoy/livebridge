@@ -208,7 +208,17 @@ func newMux(cfg brokerConfig) http.Handler {
 	})
 	mux.Handle("/api/live/duplex", b)
 	mux.Handle("/api/live/duplex/", b)
-	return mux
+	return b.hostGuardMiddleware(mux)
+}
+
+func (b *duplexBroker) hostGuardMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedHost(r.Host, os.Getenv("ALLOWED_HOSTS")) {
+			http.Error(w, "Host not allowed", http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (b *duplexBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -217,12 +227,13 @@ func (b *duplexBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hdr.Set("Pragma", "no-cache")
 	hdr.Add("Vary", "Origin")
 
-	if !b.originAllowed(r) {
+	canonicalOrigin, ok := b.originAllowed(r)
+	if !ok {
 		writeJSONError(w, http.StatusForbidden, "origin not allowed")
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		hdr.Set("Access-Control-Allow-Origin", origin)
+	if canonicalOrigin != "" {
+		hdr.Set("Access-Control-Allow-Origin", canonicalOrigin)
 		hdr.Set("Access-Control-Allow-Methods", "POST, DELETE, OPTIONS")
 		hdr.Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, "+sessionHeader)
 	}
@@ -632,24 +643,66 @@ func (b *duplexBroker) authenticateSession(w http.ResponseWriter, r *http.Reques
 	return claims, true
 }
 
-func (b *duplexBroker) originAllowed(r *http.Request) bool {
+func (b *duplexBroker) originAllowed(r *http.Request) (string, bool) {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
-		return false
+		return "", false
 	}
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil ||
+		(u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" ||
+		u.User != nil ||
+		u.Path != "" ||
+		u.RawPath != "" ||
+		u.RawQuery != "" ||
+		u.Fragment != "" {
+		return "", false
+	}
+	canonical := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	for _, allowed := range b.cfg.AllowedOrigins {
+		if strings.EqualFold(strings.TrimSpace(allowed), canonical) {
+			return canonical, true
+		}
+	}
+	reqScheme := "http"
+	if r.TLS != nil {
+		reqScheme = "https"
+	}
+	if strings.EqualFold(u.Scheme, reqScheme) && strings.EqualFold(u.Host, r.Host) {
+		return canonical, true
+	}
+	return "", false
+}
+
+func isAllowedHost(hostHeader, allowedCSV string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(hostOnly(hostHeader)), "[]"))
+	if h == "" {
 		return false
 	}
-	for _, allowed := range b.cfg.AllowedOrigins {
-		if strings.EqualFold(strings.TrimSpace(allowed), origin) {
+	if h == "localhost" || net.ParseIP(h) != nil {
+		return true
+	}
+	if strings.HasSuffix(h, ".ts.net") && len(h) > len(".ts.net") {
+		return true
+	}
+	for _, raw := range strings.Split(allowedCSV, ",") {
+		entry := strings.ToLower(strings.TrimSpace(raw))
+		if entry == "" {
+			continue
+		}
+		if strings.HasPrefix(entry, "*.") {
+			suffix := entry[1:]
+			if len(suffix) > 1 && strings.HasSuffix(h, suffix) && len(h) > len(suffix) {
+				return true
+			}
+			continue
+		}
+		if h == strings.ToLower(strings.Trim(hostOnly(entry), "[]")) {
 			return true
 		}
 	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	return isLoopbackHost(u.Hostname()) && isLoopbackHost(hostOnly(r.Host))
+	return false
 }
 
 func (b *duplexBroker) checkBearerAuth(r *http.Request) bool {

@@ -203,11 +203,10 @@
 
       session.addEventListener('change', () => {
         const active = session.isConnected && !session.isTerminating;
-        const connecting = session.status === 'Connecting...';
         el('status').textContent = session.sessionModel
           ? `${session.status} · ${session.sessionModel}`
           : session.status;
-        el('start').disabled = session.isConnected || session.isTerminating || connecting;
+        el('start').disabled = session.isConnected || session.isConnecting || session.isTerminating;
         el('mic').disabled = !active;
         el('mic').textContent = session.isRecording ? 'Mute Mic' : 'Unmute Mic';
         el('end').disabled = !active;

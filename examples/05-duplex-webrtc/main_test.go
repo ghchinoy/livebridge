@@ -479,3 +479,27 @@ func TestDuplexWebRTCServer_RateLimiter(t *testing.T) {
 		t.Fatalf("second request status=%d, want %d", code, http.StatusTooManyRequests)
 	}
 }
+
+func TestDuplexExample_HostGuardRejectsDNSRebinding(t *testing.T) {
+	up := newFakeUpstream(t)
+	client := &interactions.Client{BaseURL: up.srv.URL + "/v1beta", APIKey: "test-key"}
+	srv := httptest.NewServer(newMux(serverConfig{
+		Client:       client,
+		DefaultModel: interactions.ModelDuplex,
+		DefaultVoice: "Puck",
+	}))
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/live/duplex", strings.NewReader(`{"offerSdp":"v=0"}`))
+	req.Host = "evil.example"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://evil.example")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST with DNS-rebound Host failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMisdirectedRequest {
+		t.Fatalf("DNS-rebound Host status=%d, want %d", resp.StatusCode, http.StatusMisdirectedRequest)
+	}
+}

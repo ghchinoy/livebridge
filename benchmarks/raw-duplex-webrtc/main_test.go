@@ -180,4 +180,39 @@ func TestRawDuplexWebRTC_EndToEndBrokerFlow(t *testing.T) {
 			t.Errorf("base64url-decoded SessionToken exposed upstream auth token in cleartext")
 		}
 	}
+
+	// 8. DNS-rebinding Host header must be rejected with 421 Misdirected Request.
+	rebindReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/live/duplex", strings.NewReader(`{"offerSdp":"v=0"}`))
+	rebindReq.Host = "evil.example"
+	rebindReq.Header.Set("Origin", "http://evil.example")
+	rebindResp, err := http.DefaultClient.Do(rebindReq)
+	if err != nil {
+		t.Fatalf("DNS rebind request failed: %v", err)
+	}
+	_ = rebindResp.Body.Close()
+	if rebindResp.StatusCode != http.StatusMisdirectedRequest {
+		t.Errorf("DNS-rebound Host status = %d, want 421", rebindResp.StatusCode)
+	}
+
+	// 9. Cross-port loopback, cross-scheme, and malformed origins must be rejected with 403.
+	for _, badOrigin := range []string{
+		"http://localhost:9999",
+		strings.Replace(srv.URL, "http://", "https://", 1),
+		srv.URL + "/extra",
+		strings.Replace(srv.URL, "http://", "http://user@", 1),
+	} {
+		req, _ := http.NewRequest(http.MethodOptions, srv.URL+"/api/live/duplex", nil)
+		req.Header.Set("Origin", badOrigin)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("bad origin %q request failed: %v", badOrigin, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("Origin=%q status = %d, want 403", badOrigin, resp.StatusCode)
+		}
+		if acao := resp.Header.Get("Access-Control-Allow-Origin"); acao != "" {
+			t.Errorf("Origin=%q reflected Access-Control-Allow-Origin=%q, want empty", badOrigin, acao)
+		}
+	}
 }

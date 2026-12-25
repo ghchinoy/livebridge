@@ -66,6 +66,10 @@ export class LiveSessionController implements ReactiveController {
     return this.session.isConnected;
   }
 
+  get isConnecting(): boolean {
+    return this.session.isConnecting;
+  }
+
   get isTerminating(): boolean {
     return this.session.isTerminating;
   }
@@ -172,6 +176,14 @@ export class LiveSessionController implements ReactiveController {
 
   sendText(text: string): boolean {
     return this.session.sendText(text);
+  }
+
+  sendVideoFrame(
+    base64Jpeg: string,
+    mimeType = 'image/jpeg',
+    streamId?: string,
+  ): boolean {
+    return this.session.sendVideoFrame(base64Jpeg, mimeType, streamId);
   }
 
   updateContext(update: ContextUpdatePayload): boolean {

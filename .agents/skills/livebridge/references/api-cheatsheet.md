@@ -96,10 +96,10 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 
 - **`LiveSession` (`EventTarget`):**
   - Constructor: `new LiveSession(init?: LiveSessionInit)` (`mode`, `chimePreset`, `toolHost`, `visionIntervalMs`, `onStateChange`, `onRmsLevel`, `onWarning`, `onError`)
-  - Methods: `connect(LiveSessionConnectOptions)`, `attachVideoElement(el)`, `startMic()`, `stopMic()`, `toggleMic()`, `setMuted(muted)`, `toggleMute()`, `toggleCamera(getPreviewEl?)`, `toggleScreenShare(getPreviewEl?)`, `stopVision()`, `sendText(text)`, `sendPayload(payload)`, `updateContext(ContextUpdatePayload)`, `sendAudioStreamEnd()`, `clearWarning()`, `terminate()`, `disconnect()`
+  - Methods: `connect(LiveSessionConnectOptions)`, `attachVideoElement(el)`, `startMic()`, `stopMic()`, `toggleMic()`, `setMuted(muted)`, `toggleMute()`, `toggleCamera(getPreviewEl?)`, `toggleScreenShare(getPreviewEl?)`, `stopVision()`, `sendText(text)`, `sendVideoFrame(base64Jpeg, mimeType?, streamId?)`, `sendPayload(payload)`, `updateContext(ContextUpdatePayload)`, `sendAudioStreamEnd()`, `clearAuthConfigCache()`, `clearWarning()`, `terminate()`, `disconnect()`
   - `LiveSessionConnectOptions` auth & callbacks: `authConfigEndpoint`, `authConfigFetchInit`, `ticketEndpoint`, `ticketQueryParam`, `ticketFetchInit`, `getTicket`, `onProactiveAlert`, `onToolCall`, `onToolsRejected`, `onToolTiming`, `onSandboxStep`, `onSandboxArtifact`, `onPong`, `onCustomMessage`, `onDisconnected`, `onFirstVideoChunk`, `onTurnComplete`, `onThought`, `onInteractionStatus`, `onGenerationComplete`, `onSessionResumptionUpdate`, `onGoAway`, `onUsage`, `onStep`
   - `EventTarget` events: `'change'`, `'rms'`, `'warning'`, `'alert'`, `'toolsrejected'`, `'tooltiming'`, `'sandboxstep'`, `'sandboxartifact'`, `'thought'`, `'interactionstatus'`, `'generationcomplete'`, `'sessionresumptionupdate'`, `'goaway'`, `'usage'`, `'step'`, `'disconnect'`
-  - State getters: `status`, `isConnected`, `isTerminating`, `transcript`, `rollingCaptions`, `usage`, `sessionModel`, `sessionLocation`, `interactionStatus`, `resumptionHandle`, `resumable`, `isRecording`, `isMuted`, `isCameraActive`, `isScreenShareActive`, `micRms`, `lastWarning`
+  - State getters: `status`, `isConnected`, `isConnecting`, `isTerminating`, `transcript`, `rollingCaptions`, `usage`, `sessionModel`, `sessionLocation`, `interactionStatus`, `resumptionHandle`, `resumable`, `isRecording`, `isMuted`, `isCameraActive`, `isScreenShareActive`, `micRms`, `lastWarning`
 - **`LiveSocketClient`:** `connect(LiveSocketClientOptions)`, `sendAudioChunk`, `sendAudioStreamEnd`, `sendVideoFrame`, `sendText`, `sendToolResult(id, name, result, SendToolResultOptions?)`, `sendContextUpdate(ContextUpdatePayload)`, `terminate()`, `disconnect()`, `cleanup()`, `describeCloseEvent`
 - **Protocol types:** `ThinkingLevel`, `FunctionBehavior`, `FunctionResponseScheduling`, `InteractionStatus`, `TurnCoverage`, `MediaResolution`, `SessionResumptionUpdate`, `ContextUpdatePayload`, `PageToolSpec`, `ToolTimingEvent`, `SandboxStepEvent`, `SandboxArtifactEvent`
 - **Dec 2026 Dual-Surface `WebmcpToolHost` (`window.toolManager` + `document.modelContext`):**
@@ -110,7 +110,7 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 
 ### `@ghchinoy/livebridge/lit` (`lit ^3.0.0` optional peer)
 
-- `LiveSessionController` (wraps `LiveSession`, mirrors getters + `connect`, `attachVideoElement`, `toggleMic`, `toggleMute`, `toggleCamera`, `toggleScreenShare`, `sendText`, `updateContext`, `sendAudioStreamEnd`, `clearWarning`, `terminate`, `disconnect`)
+- `LiveSessionController` (wraps `LiveSession`, mirrors getters including `isConnecting` + `connect`, `attachVideoElement`, `toggleMic`, `toggleMute`, `toggleCamera`, `toggleScreenShare`, `sendText`, `sendVideoFrame`, `updateContext`, `sendAudioStreamEnd`, `clearWarning`, `terminate`, `disconnect`)
 - Granular controllers: `LiveSocketController`, `PcmMicController`, `PcmPlayerController`, `Fmp4PlayerController`, `VisionCaptureController`
 
 ---

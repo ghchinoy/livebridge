@@ -50,6 +50,7 @@ type serverConfig struct {
 	AuthToken              string
 	AllowSystemInstruction bool
 	OriginPolicy           *livebridge.OriginPolicy
+	HostGuard              *auth.HostGuard
 	RateLimiter            *auth.IPRateLimiter
 }
 
@@ -110,6 +111,10 @@ func newMux(cfg serverConfig) http.Handler {
 	origins := cfg.OriginPolicy
 	if origins == nil {
 		origins = livebridge.NewOriginPolicyFromEnv()
+	}
+	hostGuard := cfg.HostGuard
+	if hostGuard == nil {
+		hostGuard = auth.NewHostGuardFromEnv()
 	}
 	rateLimiter := cfg.RateLimiter
 	if rateLimiter == nil {
@@ -173,7 +178,7 @@ func newMux(cfg serverConfig) http.Handler {
 	mux.Handle("/api/live/duplex", duplexHandler)
 	mux.Handle("/api/live/duplex/", duplexHandler)
 
-	return livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux)
+	return hostGuard.Middleware(livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux))
 }
 
 func requireOrigin(origins *livebridge.OriginPolicy, next http.Handler) http.Handler {

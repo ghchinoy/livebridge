@@ -46,6 +46,10 @@ class TicketMockWebSocket {
     TicketMockWebSocket.instances.push(this);
   }
 
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
   close(code = 1000, reason = ''): void {
     this.readyState = TicketMockWebSocket.CLOSED;
     this.onclose?.(new CloseEvent('close', { code, reason }));
@@ -421,5 +425,77 @@ describe('LiveSession & LiveSessionController ticket lifecycle', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(TicketMockWebSocket.instances).toHaveLength(0);
     expect(session.lastWarning).toContain('no ticket issuer endpoint');
+  });
+
+  it('caches authConfigEndpoint across reconnects and exposes isConnecting during async discovery', async () => {
+    vi.stubGlobal('WebSocket', TicketMockWebSocket);
+    let authConfigFetches = 0;
+    let ticketFetches = 0;
+    let resolveAuthConfig!: (res: Response) => void;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === DEFAULT_AUTH_CONFIG_ENDPOINT) {
+          authConfigFetches++;
+          return new Promise<Response>((resolve) => {
+            resolveAuthConfig = resolve;
+          });
+        }
+        if (url === '/api/ticket') {
+          ticketFetches++;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ ticket: `cached-tok-${ticketFetches}` }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        return Promise.resolve(new Response('not found', { status: 404 }));
+      }),
+    );
+
+    const session = new LiveSession({ mode: 'audio' });
+    expect(session.isConnecting).toBe(false);
+
+    const firstConnect = session.connect({
+      endpoint: '/ws/live',
+      authConfigEndpoint: DEFAULT_AUTH_CONFIG_ENDPOINT,
+      autoStartMic: false,
+    });
+    expect(session.isConnecting).toBe(true);
+
+    resolveAuthConfig(
+      new Response(
+        JSON.stringify({
+          mode: 'iap+ticket',
+          ticketAuth: true,
+          ticketEndpoint: '/api/ticket',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await firstConnect;
+
+    const ws1 = TicketMockWebSocket.instances[0];
+    expect(ws1.url).toContain('/ws/live?ticket=cached-tok-1');
+    ws1.readyState = TicketMockWebSocket.OPEN;
+    ws1.onopen?.(new Event('open'));
+    expect(session.isConnected).toBe(true);
+    expect(session.isConnecting).toBe(false);
+
+    // Reconnect reuses cached AuthConfig (0 extra GET /api/auth-config RTTs) while minting a fresh ticket.
+    session.disconnect();
+    await session.connect({
+      endpoint: '/ws/live',
+      authConfigEndpoint: DEFAULT_AUTH_CONFIG_ENDPOINT,
+      autoStartMic: false,
+    });
+    expect(authConfigFetches).toBe(1);
+    expect(ticketFetches).toBe(2);
+    expect(TicketMockWebSocket.instances[1].url).toContain(
+      '/ws/live?ticket=cached-tok-2',
+    );
+    session.disconnect();
   });
 });

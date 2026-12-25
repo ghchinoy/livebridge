@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`LiveSession` `isConnecting`, `sendVideoFrame`, and Cached/Parallel Auth Discovery (`ts/live-session.ts`, `ts/lit/live-session-controller.ts`):**
+  - Exported `isConnecting` and `sendVideoFrame(base64Jpeg, mimeType?, streamId?)` on both `LiveSession` and `LiveSessionController` so UIs disable Start buttons cleanly during handshakes and send discrete canvas/image frames across both WebSocket and WebRTC transports without bypassing the session facade.
+  - Cached resolved `AuthConfig` per `authConfigEndpoint` on `LiveSession` (with `clearAuthConfigCache()` and automatic eviction on `404` ticket failure) and parallelized `toolHost.list()` with `resolveAuthConfig()` via `Promise.all` to eliminate reconnect waterfall RTTs.
+
+### Security
+
+- **Loopback WebRTC Duplex DNS-Rebinding & Strict Same-Origin Hardening (`examples/05-duplex-webrtc/main.go`, `benchmarks/raw-duplex-webrtc/main.go`):**
+  - Wrapped `examples/05-duplex-webrtc` with `auth.NewHostGuardFromEnv().Middleware(...)` and added equivalent Host-header DNS-rebinding validation (`421 Misdirected Request`) to `benchmarks/raw-duplex-webrtc`.
+  - Tightened `benchmarks/raw-duplex-webrtc` `originAllowed` to require exact scheme + `host:port` (or explicit `ALLOWED_ORIGINS`), reject malformed origins with userinfo/path/query/fragment, and echo only canonicalized origins.
+
 ## [0.12.0] - 2026-12-23
 
 ### Added

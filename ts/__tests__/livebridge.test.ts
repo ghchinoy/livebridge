@@ -1463,7 +1463,28 @@ describe('LiveSocketClient termination lifecycle', () => {
         'sandbox_artifact',
       ]);
 
+      // sendVideoFrame sends discrete frames over the active transport once ready,
+      // and returns false when disconnected or empty.
+      ws.emitJson({
+        type: 'session_info',
+        mode: 'audio',
+        model: 'gemini-live-1',
+      });
+      expect(session.sendVideoFrame('')).toBe(false);
+      expect(session.sendVideoFrame('/9j/4AAQ')).toBe(true);
+      const lastSent = JSON.parse(ws.sent[ws.sent.length - 1]) as {
+        type: string;
+        mimeType: string;
+        data: string;
+      };
+      expect(lastSent).toEqual({
+        type: 'video',
+        mimeType: 'image/jpeg',
+        data: '/9j/4AAQ',
+      });
+
       session.disconnect();
+      expect(session.sendVideoFrame('/9j/4AAQ')).toBe(false);
     } finally {
       globalThis.WebSocket = RealWS;
     }

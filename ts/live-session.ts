@@ -17,6 +17,7 @@ import {
   DEFAULT_TICKET_QUERY_PARAM,
   fetchAuthConfig,
   fetchWebSocketTicket,
+  WebSocketTicketError,
   type AuthConfig,
 } from './auth.js';
 import { ChimeSynth, type ChimePreset } from './chime-synth.js';
@@ -221,6 +222,7 @@ export class LiveSession extends EventTarget {
   private connectGeneration = 0;
   private preConnectStatus = '';
   private ticketAbortController: AbortController | null = null;
+  private readonly authConfigCache = new Map<string, AuthConfig>();
 
   constructor(init: LiveSessionInit = {}) {
     super();
@@ -318,6 +320,22 @@ export class LiveSession extends EventTarget {
 
   get isConnected(): boolean {
     return this.activeTransport.isConnected;
+  }
+
+  /**
+   * True while an initial connection or reconnect handshake (including async
+   * page-tool enumeration, auth discovery, ticket acquisition, or WebSocket /
+   * WebRTC setup) is in progress.
+   */
+  get isConnecting(): boolean {
+    if (this.preConnectStatus) {
+      return true;
+    }
+    return (
+      !this.activeTransport.isConnected &&
+      !this.activeTransport.isTerminating &&
+      this.activeTransport.status === 'Connecting...'
+    );
   }
 
   get isTerminating(): boolean {
@@ -436,6 +454,11 @@ export class LiveSession extends EventTarget {
     this.micRms = rms;
     this.initOpts.onRmsLevel?.(rms);
     this.dispatchEvent(new CustomEvent<number>('rms', { detail: rms }));
+  }
+
+  /** Clears cached `authConfigEndpoint` responses so the next connect re-fetches. */
+  clearAuthConfigCache(): void {
+    this.authConfigCache.clear();
   }
 
   /** Clears `lastWarning` and notifies state listeners if non-empty. */
@@ -587,16 +610,6 @@ export class LiveSession extends EventTarget {
           ? { ...setupFields }
           : undefined
         : { ...(options.initialPayload ?? {}), ...setupFields };
-    if (options.advertisePageTools && this.toolHost) {
-      const tools = await this.toolHost.list();
-      if (gen !== this.connectGeneration) {
-        return;
-      }
-      initialPayload = {
-        ...(initialPayload ?? {}),
-        tools,
-      };
-    }
 
     const defaultEndpoint =
       this.activeTransport.kind === 'webrtc'
@@ -611,16 +624,42 @@ export class LiveSession extends EventTarget {
     let effectiveTicketEndpoint = options.ticketEndpoint;
     let effectiveTicketQueryParam = options.ticketQueryParam;
 
-    if (
+    const needPageTools = Boolean(options.advertisePageTools && this.toolHost);
+    const needAuthConfig =
       this.activeTransport.kind === 'websocket' &&
       options.getTicket === undefined &&
       effectiveTicketEndpoint === undefined &&
-      options.authConfigEndpoint !== undefined
-    ) {
-      const authCfg = await this.resolveAuthConfig(options, gen);
-      if (authCfg === null || gen !== this.connectGeneration) {
+      options.authConfigEndpoint !== undefined;
+
+    let tools: Awaited<ReturnType<WebmcpToolHost['list']>> | undefined;
+    let authCfg: AuthConfig | null | undefined;
+    if (needPageTools && needAuthConfig && this.toolHost) {
+      [tools, authCfg] = await Promise.all([
+        this.toolHost.list(),
+        this.resolveAuthConfig(options, gen),
+      ]);
+    } else if (needPageTools && this.toolHost) {
+      tools = await this.toolHost.list();
+    } else if (needAuthConfig) {
+      authCfg = await this.resolveAuthConfig(options, gen);
+    }
+    if (gen !== this.connectGeneration) {
+      return;
+    }
+
+    if (tools !== undefined) {
+      initialPayload = {
+        ...(initialPayload ?? {}),
+        tools,
+      };
+    }
+
+    let discoveredAuthKey: string | null = null;
+    if (needAuthConfig) {
+      if (authCfg === null || authCfg === undefined) {
         return;
       }
+      discoveredAuthKey = (options.authConfigEndpoint ?? '').trim();
       if (authCfg.ticketAuth) {
         if (authCfg.ticketEndpoint) {
           effectiveTicketEndpoint = authCfg.ticketEndpoint;
@@ -639,14 +678,26 @@ export class LiveSession extends EventTarget {
       this.activeTransport.kind === 'websocket' &&
       (options.getTicket !== undefined || effectiveTicketEndpoint !== undefined)
     ) {
-      const ticket = await this.acquireWebSocketTicket(
-        {
-          ...options,
-          ticketEndpoint: effectiveTicketEndpoint,
-          ticketQueryParam: effectiveTicketQueryParam,
-        },
-        gen,
-      );
+      let ticket: string | null;
+      try {
+        ticket = await this.acquireWebSocketTicket(
+          {
+            ...options,
+            ticketEndpoint: effectiveTicketEndpoint,
+            ticketQueryParam: effectiveTicketQueryParam,
+          },
+          gen,
+        );
+      } catch (err) {
+        if (
+          discoveredAuthKey &&
+          err instanceof WebSocketTicketError &&
+          err.status === 404
+        ) {
+          this.authConfigCache.delete(discoveredAuthKey);
+        }
+        throw err;
+      }
       if (ticket === null || gen !== this.connectGeneration) {
         return;
       }
@@ -941,6 +992,23 @@ export class LiveSession extends EventTarget {
     return this.activeTransport.sendText(text);
   }
 
+  /**
+   * Sends a discrete base64-encoded image frame (for example a `<canvas>`
+   * snapshot) over the active transport without bypassing `LiveSession`.
+   * Returns `false` when disconnected, terminating, or `base64Jpeg` is empty.
+   */
+  sendVideoFrame(
+    base64Jpeg: string,
+    mimeType = 'image/jpeg',
+    streamId?: string,
+  ): boolean {
+    if (!base64Jpeg || !this.isConnected || this.isTerminating) {
+      return false;
+    }
+    this.activeTransport.sendVideoFrame(base64Jpeg, mimeType, streamId);
+    return true;
+  }
+
   sendPayload(payload: Record<string, unknown>): void {
     this.activeTransport.sendPayload(payload);
   }
@@ -973,6 +1041,12 @@ export class LiveSession extends EventTarget {
     options: LiveSessionConnectOptions,
     gen: number,
   ): Promise<AuthConfig | null> {
+    const cacheKey = (options.authConfigEndpoint ?? '').trim();
+    const cached = cacheKey ? this.authConfigCache.get(cacheKey) : undefined;
+    if (cached) {
+      return cached;
+    }
+
     const ac = new AbortController();
     this.ticketAbortController = ac;
 
@@ -995,6 +1069,9 @@ export class LiveSession extends EventTarget {
       });
       if (gen !== this.connectGeneration || ac.signal.aborted) {
         return null;
+      }
+      if (cacheKey) {
+        this.authConfigCache.set(cacheKey, cfg);
       }
       return cfg;
     } catch (err) {
