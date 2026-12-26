@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-25
+
 ### Added
 
 - **Graceful HTTP Server Shutdown & GoDoc Examples (`security.go`, `example_test.go`):**
@@ -29,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Strict Canonical & TLS Scheme Validation in `OriginPolicy` (`security.go`):** Rejected malformed origins containing userinfo, paths, queries, or fragments, rejected `http://` origins on TLS / `X-Forwarded-Proto: https` requests, and echoed canonicalized `Access-Control-Allow-Origin` headers in `WithCORS`.
 - **Bounded Client Input Logging (`validation.go`, `security.go`):** Truncated rejected MIME types in `ParseImageDataURL` and rejected client values in `ResolveAllowed` to `MaxLoggedValueRunes`.
 - **Private Ephemeral Diagram Directory (`examples/03-code-assistant`):** Switched `generate_diagram` from a fixed world-readable `/tmp` path to `os.MkdirTemp` (`0o700`) with graceful-shutdown cleanup and explicit symlink rejection.
+- **Loopback-by-Default Local Dev Binding (`examples/01-minimal-voice`, `examples/02-avatar-desk`, `benchmarks/raw-minimal-voice`):** Defaulted local starter servers to `127.0.0.1` (`BIND_ADDR` overridable) with didactic comments pointing to `auth.ServerGuard` (`livebridge/auth`) for deployed/multi-user hardening.
 
 ## [0.13.0] - 2026-12-24
 
@@ -446,6 +449,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.14.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.14.0
 [0.13.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.13.0
 [0.12.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.12.0
 [0.11.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.11.0
