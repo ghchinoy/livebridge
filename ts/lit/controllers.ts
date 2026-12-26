@@ -33,6 +33,7 @@ import {
   type VisionCaptureCallbacks,
 } from '../vision-capture.js';
 
+/** Lit `ReactiveController` wrapping `LiveSocketClient` with automatic unmount cleanup. */
 export class LiveSocketController implements ReactiveController {
   readonly client = new LiveSocketClient();
   private readonly host: ReactiveControllerHost;
@@ -91,6 +92,7 @@ export class LiveSocketController implements ReactiveController {
   }
 }
 
+/** Lit `ReactiveController` wrapping `PcmMic` with automatic unmount teardown. */
 export class PcmMicController implements ReactiveController {
   readonly mic: PcmMic;
   private readonly host: ReactiveControllerHost;
@@ -118,6 +120,7 @@ export class PcmMicController implements ReactiveController {
   }
 }
 
+/** Lit `ReactiveController` wrapping `PcmPlayer` with automatic unmount cleanup. */
 export class PcmPlayerController implements ReactiveController {
   readonly player: PcmPlayer;
   private readonly host: ReactiveControllerHost;
@@ -142,6 +145,7 @@ export class PcmPlayerController implements ReactiveController {
   }
 }
 
+/** Lit `ReactiveController` wrapping `Fmp4Player` for MSE avatar video playback. */
 export class Fmp4PlayerController implements ReactiveController {
   readonly player: Fmp4Player;
   private readonly host: ReactiveControllerHost;
@@ -177,6 +181,7 @@ export class Fmp4PlayerController implements ReactiveController {
   }
 }
 
+/** Lit `ReactiveController` wrapping `VisionCapture` for 1 FPS camera and screen sampling. */
 export class VisionCaptureController implements ReactiveController {
   readonly vision: VisionCapture;
   private readonly host: ReactiveControllerHost;

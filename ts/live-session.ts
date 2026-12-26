@@ -59,12 +59,16 @@ import {
 import type { VisualHudChannel, VisualHudOptions } from './visual-hud.js';
 import type { WebmcpToolHost } from './webmcp-host.js';
 
+/** Session media mode: `'audio'` (24 kHz PCM) or `'avatar'` (muxed fMP4 video). */
 export type LiveSessionMode = 'audio' | 'avatar';
 
+/** Transport selector for `LiveSession.connect()`: WebSocket switchboard, WebRTC Interactions, or auto-detect. */
 export type LiveSessionTransportMode = 'websocket' | 'webrtc' | 'auto';
 
+/** Duplex backchannel/interruption steering level for `gemini-live-duplex-1`. */
 export type DuplexSteeringLevel = 'LOW' | 'HIGH' | '';
 
+/** Full-duplex steering and startup options forwarded to a WebRTC Live Interactions broker. */
 export interface LiveSessionDuplexOptions {
   backchannel?: DuplexSteeringLevel;
   interruption?: DuplexSteeringLevel;
@@ -74,6 +78,7 @@ export interface LiveSessionDuplexOptions {
   standbyIdleTimeoutSeconds?: number;
 }
 
+/** Constructor options for `LiveSession`. */
 export interface LiveSessionInit {
   mode?: LiveSessionMode;
   chimePreset?: ChimePreset;
@@ -93,6 +98,7 @@ export interface LiveSessionInit {
   ) => void;
 }
 
+/** Per-connection options passed to `LiveSession.connect()`. */
 export interface LiveSessionConnectOptions {
   mode?: LiveSessionMode;
   /**

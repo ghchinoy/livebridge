@@ -21,9 +21,13 @@ const PRESET_AVATAR_CDN_BASE =
  * Canonical Gemini Live model identifiers mirroring Go `livebridge.Model*`
  * constants across Vertex AI (`v1beta1`) and the Gemini Developer API (`v1beta`).
  */
+/** Canonical Gemini 3.8 Live model ID (Vertex AI default, supports `ModeAvatar`). */
 export const MODEL_GEMINI_3_8_LIVE = 'gemini-3.8-live';
+/** Canonical Gemini Live 1 model ID (Gemini Developer API default). */
 export const MODEL_GEMINI_LIVE_1 = 'gemini-live-1';
+/** Canonical full-duplex WebRTC Live Interactions model ID. */
 export const MODEL_GEMINI_LIVE_DUPLEX_1 = 'gemini-live-duplex-1';
+/** Canonical Gemini 4 Live model ID. */
 export const MODEL_GEMINI_4_LIVE = 'gemini-4-live';
 
 /** Default Bidi Live model on Vertex AI (`v1beta1`, supports `ModeAvatar`). */
@@ -51,6 +55,7 @@ export const PRESET_AVATARS = [
   'Vera',
 ] as const;
 
+/** Union of built-in Gemini Live talking avatar preset names. */
 export type PresetAvatarName = (typeof PRESET_AVATARS)[number];
 
 /**
@@ -89,6 +94,7 @@ export const PREBUILT_VOICES = [
   'Zubenelgenubi',
 ] as const;
 
+/** Union of Gemini Live prebuilt speech voice names. */
 export type PrebuiltVoiceName = (typeof PREBUILT_VOICES)[number];
 
 /**
@@ -110,14 +116,17 @@ export const PRESET_AVATAR_VOICES: Readonly<
   Vera: 'Erinome',
 };
 
+/** Type guard returning true when `name` matches a built-in `PRESET_AVATARS` entry. */
 export function isPresetAvatar(name: string): name is PresetAvatarName {
   return (PRESET_AVATARS as readonly string[]).includes(name.trim());
 }
 
+/** Type guard returning true when `name` matches a `PREBUILT_VOICES` entry. */
 export function isPrebuiltVoice(name: string): name is PrebuiltVoiceName {
   return (PREBUILT_VOICES as readonly string[]).includes(name.trim());
 }
 
+/** Returns the recommended prebuilt `voiceName` for a built-in preset avatar, or `""`. */
 export function defaultVoiceForAvatar(avatarName: string): string {
   return (
     (PRESET_AVATAR_VOICES as Readonly<Record<string, string>>)[
@@ -126,6 +135,7 @@ export function defaultVoiceForAvatar(avatarName: string): string {
   );
 }
 
+/** Returns the static portrait preview CDN URL for a built-in preset avatar name. */
 export function presetAvatarImageUrl(name: string): string {
   const key = name.trim().toLowerCase();
   const file = key === 'carmen' ? 'carmen_2.png' : `${key}.png`;
@@ -170,4 +180,5 @@ export const DUPLEX_PRESETS = Object.freeze({
   }),
 } as const satisfies Record<string, DuplexSteeringPreset>);
 
+/** Named key in `DUPLEX_PRESETS`. */
 export type DuplexPresetName = keyof typeof DUPLEX_PRESETS;

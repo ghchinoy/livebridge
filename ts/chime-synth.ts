@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+/** Procedural alert chime volume/tone preset (`'soft'`, `'subtle'`, or `'off'`). */
 export type ChimePreset = 'soft' | 'subtle' | 'off';
 
+/** Acoustic synthesis parameters for an enabled `ChimePreset`. */
 export interface ChimePresetParams {
   readonly cutoffHz: number;
   readonly peakGain: number;
@@ -21,6 +23,7 @@ export interface ChimePresetParams {
   readonly includeUpperFourth: boolean;
 }
 
+/** Built-in acoustic presets used by `ChimeSynth`. */
 export const CHIME_PRESETS: Record<
   Exclude<ChimePreset, 'off'>,
   ChimePresetParams
@@ -39,6 +42,7 @@ export const CHIME_PRESETS: Record<
   },
 };
 
+/** Normalizes arbitrary string input to a valid `ChimePreset`, falling back to `fallback`. */
 export function normalizeChimePreset(
   value: string | null | undefined,
   fallback: ChimePreset = 'soft',

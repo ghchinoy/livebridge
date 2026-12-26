@@ -58,6 +58,35 @@ For testing or custom dependency injection, `new WebmcpToolHost(makeContext, sur
 
 ---
 
+## Single-Call Registration & Lifecycle (`WebmcpToolHost.mount`)
+
+For zero-boilerplate page-tool registration with automatic `pagehide` / `beforeunload` teardown (and an explicit `unmount()` handle for SPA components), call `host.mount(tools)`:
+
+```ts
+import { LiveSession, WebmcpToolHost } from '@ghchinoy/livebridge';
+
+const host = new WebmcpToolHost();
+const { ready, unmount } = host.mount([
+  {
+    name: 'add_note',
+    title: 'Add Scratchpad Note',
+    description: 'Saves a concise note to the scratchpad.',
+    inputSchema: {
+      type: 'object',
+      properties: { text: { type: 'string' } },
+      required: ['text'],
+    },
+    execute: async ({ text }) => ({ result: { saved: true, text } }),
+  },
+]);
+
+await ready; // resolves once all tools are registered with waitForToolsUntil
+const session = new LiveSession({ mode: 'audio', toolHost: host });
+// On SPA unmount: unmount(); (pagehide/beforeunload cleanup is wired automatically)
+```
+
+---
+
 ## Lifecycle Events & Diagnostics
 
 `WebmcpToolHost` subscribes to `toolactivated` and `toolcancel` on the active event target (`window.toolManager` when present, else `document.modelContext`) and re-emits normalized `WebmcpLifecycleEvent` instances with caller attribution (`'live' | 'app' | 'external'`):
@@ -87,5 +116,5 @@ const { surface, execMethod, schemaType, argsForm, dropped, conflicts } =
   host.diagnostics;
 ```
 
-- `host.running` is automatically updated for registered tools on `toolactivated` / `toolcancel` (ignoring unknown foreign tool names so `host.running` never leaks).
+- `host.running` tracks active in-flight invocations via ref-counted `runSingle()` ownership (so delayed Chrome 159 `toolactivated` events arriving after fast tools resolve can never leak stale entries into `host.running`).
 - Pair `WebmcpToolHost` on the Go side with `livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux)` (`Permissions-Policy: tools=(self)` + `Origin-Trial` headers from `WEBMCP_OT_TOKEN`) and `PageToolPolicy{AllowedNames: ...}` on `DynamicHandlerConfig`.
