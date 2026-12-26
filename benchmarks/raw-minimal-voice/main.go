@@ -73,8 +73,11 @@ func main() {
 		return client.Live.Connect(ctx, m, cfg)
 	}
 
-	addr := ":" + port
-	slog.Info("Raw Minimal Voice listening", "url", "http://localhost"+addr, "model", model, "voice", voice)
+	// Bind to loopback by default so billable Gemini Live sessions are not exposed on
+	// your LAN during local dev; production servers should add authentication, rate
+	// limits, and session caps (e.g. auth.ServerGuard in livebridge/auth).
+	addr := envOr("BIND_ADDR", "127.0.0.1") + ":" + port
+	slog.Info("Raw Minimal Voice listening", "url", "http://"+addr, "model", model, "voice", voice)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           newMux(connect, model, voice, goodbyeBackstop),

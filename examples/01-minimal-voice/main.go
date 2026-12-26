@@ -40,8 +40,11 @@ func main() {
 	model := livebridge.DefaultModelFromEnvForBackend(clients.Backend())
 	voice := envOr("GEMINI_VOICE", "Puck")
 
-	addr := ":" + port
-	slog.Info("Minimal Voice listening", "url", "http://localhost"+addr, "model", model, "voice", voice)
+	// Bind to loopback by default so billable Gemini Live sessions are not exposed on
+	// your LAN during local dev; wrap with auth.ServerGuard (livebridge/auth) for
+	// deployed or multi-user servers (IAP/ticket auth, rate limits, and session caps).
+	addr := envOr("BIND_ADDR", "127.0.0.1") + ":" + port
+	slog.Info("Minimal Voice listening", "url", "http://"+addr, "model", model, "voice", voice)
 	srv := livebridge.NewHTTPServer(addr, newMux(clients, model, voice))
 	log.Fatal(srv.ListenAndServe())
 }
