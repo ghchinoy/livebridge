@@ -1733,13 +1733,22 @@ var W = class {
 				this.stopCamera();
 				return;
 			}
-			let a = document.createElement("canvas"), o = a.getContext("2d"), s = this.callbacks.intervalMs ?? 1e3, c = this.callbacks.jpegQuality ?? .7;
+			let a = document.createElement("canvas"), o = a.getContext("2d"), s = this.callbacks.intervalMs ?? 1e3, c = this.callbacks.jpegQuality ?? .7, l = !1;
 			this.cameraIntervalId = setInterval(async () => {
-				let n = await t?.() ?? i;
-				if (!n || !n.videoWidth || !n.videoHeight) return;
-				a.width = n.videoWidth, a.height = n.videoHeight, o?.drawImage(n, 0, 0, a.width, a.height);
-				let r = a.toDataURL("image/jpeg", c).split(",")[1];
-				r && e(r);
+				if (!(l || n !== this.cameraToken)) {
+					l = !0;
+					try {
+						let r = await t?.() ?? i;
+						if (n !== this.cameraToken || !r || !r.videoWidth || !r.videoHeight) return;
+						let s = r.videoWidth, l = r.videoHeight;
+						a.width !== s && (a.width = s), a.height !== l && (a.height = l), o?.drawImage(r, 0, 0, s, l);
+						let u = await this.encodeCanvasJpeg(a, c);
+						if (n !== this.cameraToken) return;
+						u && e(u);
+					} finally {
+						l = !1;
+					}
+				}
 			}, s);
 		} catch (e) {
 			this.stopCamera(), this.callbacks.onError?.("camera", e);
@@ -1776,14 +1785,22 @@ var W = class {
 				this.stopScreenShare();
 				return;
 			}
-			let o = document.createElement("canvas"), s = o.getContext("2d"), c = this.callbacks.intervalMs ?? 1e3, l = this.callbacks.jpegQuality ?? .7, u = this.callbacks.maxScreenDimension ?? 1280;
+			let o = document.createElement("canvas"), s = o.getContext("2d"), c = this.callbacks.intervalMs ?? 1e3, l = this.callbacks.jpegQuality ?? .7, u = this.callbacks.maxScreenDimension ?? 1280, d = !1;
 			this.screenIntervalId = setInterval(async () => {
-				let n = await t?.() ?? a;
-				if (!n || !n.videoWidth || !n.videoHeight) return;
-				let r = n.videoWidth, i = n.videoHeight;
-				(r > u || i > u) && (r > i ? (i = Math.round(i * u / r), r = u) : (r = Math.round(r * u / i), i = u)), o.width = r, o.height = i, s?.drawImage(n, 0, 0, r, i);
-				let c = o.toDataURL("image/jpeg", l).split(",")[1];
-				c && e(c);
+				if (!(d || n !== this.screenToken)) {
+					d = !0;
+					try {
+						let r = await t?.() ?? a;
+						if (n !== this.screenToken || !r || !r.videoWidth || !r.videoHeight) return;
+						let i = r.videoWidth, c = r.videoHeight;
+						(i > u || c > u) && (i > c ? (c = Math.round(c * u / i), i = u) : (i = Math.round(i * u / c), c = u)), o.width !== i && (o.width = i), o.height !== c && (o.height = c), s?.drawImage(r, 0, 0, i, c);
+						let d = await this.encodeCanvasJpeg(o, l);
+						if (n !== this.screenToken) return;
+						d && e(d);
+					} finally {
+						d = !1;
+					}
+				}
 			}, c);
 		} catch (e) {
 			this.stopScreenShare(), this.callbacks.onError?.("screen", e);
@@ -1793,6 +1810,20 @@ var W = class {
 		this.screenToken++, this.screenIntervalId &&= (clearInterval(this.screenIntervalId), null), this.screenInternalVideo &&= (this.screenInternalVideo.srcObject = null, null), this.screenStream &&= (this.screenStream.getTracks().forEach((e) => {
 			e.onended = null, e.stop();
 		}), null), this.isScreenShareActive && (this.isScreenShareActive = !1, this.callbacks.onStateChange?.());
+	}
+	async encodeCanvasJpeg(e, t) {
+		if (typeof e.toBlob == "function") {
+			let n = await new Promise((n) => {
+				e.toBlob((e) => n(e), "image/jpeg", t);
+			});
+			if (n) return new Promise((e) => {
+				let t = new FileReader();
+				t.onload = () => {
+					typeof t.result == "string" ? e(t.result.split(",")[1] ?? null) : e(null);
+				}, t.onerror = () => e(null), t.readAsDataURL(n);
+			});
+		}
+		return e.toDataURL("image/jpeg", t).split(",")[1] ?? null;
 	}
 	createHeadlessVideoElement(e) {
 		let t = document.createElement("video");

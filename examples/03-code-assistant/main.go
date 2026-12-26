@@ -17,15 +17,18 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"io"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"syscall"
 
 	"github.com/ghchinoy/livebridge"
 	"github.com/ghchinoy/livebridge/auth"
@@ -58,7 +61,12 @@ func main() {
 		log.Fatal(err)
 	}
 	rootDir := envOr("WORKSPACE_ROOT", ".")
-	diagramsDir := filepath.Join(os.TempDir(), "livebridge-code-assistant-diagrams")
+	diagramsDir, err := os.MkdirTemp("", "livebridge-code-assistant-diagrams-*")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(diagramsDir) }()
+
 	model := livebridge.DefaultModelFromEnvForBackend(clients.Backend())
 	addr, err := guard.ResolveBindAddr(envOr("PORT", "8083"))
 	if err != nil {
@@ -71,7 +79,11 @@ func main() {
 	}
 	guard.PrintStartupNotice(os.Stderr, "Code Assistant", addr)
 	slog.Info("Code Assistant listening", "url", auth.LocalBaseURL(addr), "auth", guard.Mode(), "root", rootDir)
-	log.Fatal(livebridge.NewHTTPServer(addr, handler).ListenAndServe())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := livebridge.RunHTTPServer(ctx, livebridge.NewHTTPServer(addr, handler)); err != nil {
+		log.Fatal(err)
+	}
 }
 
 var validDiagramFilename = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.png$`)

@@ -30,6 +30,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -185,6 +186,9 @@ type GenAIRunner struct {
 	maxBytes     int64
 	allowedMIMEs map[string]bool
 	logger       *slog.Logger
+
+	envSnapMu         sync.Mutex
+	envImageSnapshots map[string]map[string]string
 }
 
 // NewGenAIRunnerWithClient constructs a [GenAIRunner] around an existing
@@ -356,7 +360,11 @@ func (r *GenAIRunner) RunStream(ctx context.Context, req RunRequest, onStep Step
 
 	var beforeImages map[string]string
 	if envID != "" && r.apiKey != "" {
-		beforeImages = r.snapshotImageFiles(ctx, envID)
+		if cached, ok := r.cachedImageSnapshot(envID); ok {
+			beforeImages = cached
+		} else {
+			beforeImages = r.snapshotImageFiles(ctx, envID)
+		}
 	}
 
 	effectivePrompt := prompt
@@ -402,7 +410,7 @@ func (r *GenAIRunner) RunStream(ctx context.Context, req RunRequest, onStep Step
 		OutputText:    outputText,
 	}
 
-	if interactionID != "" {
+	if interactionID != "" && (out.EnvironmentID == "" || out.OutputText == "") {
 		full, getErr := r.client.Interactions.Get(ctx, operations.GetInteractionByIDRequest{
 			ID: interactionID,
 		})
@@ -575,6 +583,7 @@ func (r *GenAIRunner) resolveAndDownloadArtifact(
 	if err != nil {
 		r.logger.Debug("listing sandbox files for artifact auto-discovery failed", "environmentID", envID, "err", err)
 	} else {
+		r.storeImageSnapshot(envID, r.buildImageSnapshot(entries))
 		chosen := r.pickNewestArtifactPath(entries, beforeImages, reqCandidates)
 		if chosen != "" {
 			mimeType, data, dlErr := r.downloadSandboxFile(ctx, envID, chosen)
@@ -600,11 +609,39 @@ func (r *GenAIRunner) resolveAndDownloadArtifact(
 	return "", "", nil
 }
 
-func (r *GenAIRunner) snapshotImageFiles(ctx context.Context, envID string) map[string]string {
-	entries, err := r.listSandboxFilesRecursive(ctx, envID)
-	if err != nil {
-		return nil
+const maxCachedEnvSnapshots = 64
+
+func (r *GenAIRunner) cachedImageSnapshot(envID string) (map[string]string, bool) {
+	r.envSnapMu.Lock()
+	defer r.envSnapMu.Unlock()
+	snap, ok := r.envImageSnapshots[envID]
+	if !ok {
+		return nil, false
 	}
+	cloned := make(map[string]string, len(snap))
+	for k, v := range snap {
+		cloned[k] = v
+	}
+	return cloned, true
+}
+
+func (r *GenAIRunner) storeImageSnapshot(envID string, snap map[string]string) {
+	if envID == "" {
+		return
+	}
+	r.envSnapMu.Lock()
+	defer r.envSnapMu.Unlock()
+	if r.envImageSnapshots == nil {
+		r.envImageSnapshots = make(map[string]map[string]string)
+	} else if len(r.envImageSnapshots) >= maxCachedEnvSnapshots {
+		if _, exists := r.envImageSnapshots[envID]; !exists {
+			clear(r.envImageSnapshots)
+		}
+	}
+	r.envImageSnapshots[envID] = snap
+}
+
+func (r *GenAIRunner) buildImageSnapshot(entries []sandboxFileEntry) map[string]string {
 	snap := make(map[string]string)
 	for _, f := range entries {
 		if r.isCandidateArtifact(f) {
@@ -614,6 +651,14 @@ func (r *GenAIRunner) snapshotImageFiles(ctx context.Context, envID string) map[
 		}
 	}
 	return snap
+}
+
+func (r *GenAIRunner) snapshotImageFiles(ctx context.Context, envID string) map[string]string {
+	entries, err := r.listSandboxFilesRecursive(ctx, envID)
+	if err != nil {
+		return nil
+	}
+	return r.buildImageSnapshot(entries)
 }
 
 func (r *GenAIRunner) listSandboxFilesRecursive(ctx context.Context, envID string) ([]sandboxFileEntry, error) {

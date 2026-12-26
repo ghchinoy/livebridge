@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Graceful HTTP Server Shutdown & GoDoc Examples (`security.go`, `example_test.go`):**
+  - Exported `RunHTTPServer(ctx, srv)` and `DefaultShutdownTimeout` (`10s`) for clean context/signal-driven HTTP server shutdown.
+  - Added runnable GoDoc `ExampleOriginPolicy`, `ExampleNewFixedHandler`, `ExampleNewDynamicHandler`, and `ExampleRunHTTPServer` tests for `pkg.go.dev`.
+
+### Changed
+
+- **Core Performance & Non-Blocking Media Paths (`validation.go`, `conn.go`, `switchboard.go`, `managedagent/runner.go`, `ts/vision-capture.ts`):**
+  - Eliminated full-string `utf8.RuneCountInString` pre-scan in `TruncateRunes` so truncation runs in O(min(N, maxRunes)).
+  - Marshaled JSON outside `SafeConn.mu` in `SafeConn.WriteJSON` so large tool/artifact frames never block concurrent binary PCM or fMP4 writes.
+  - Offloaded `Bridge` browser `tool_response` / `tool_result` handling onto a FIFO `pageResultLoop` worker so slow upstream sends or snapshot decoding never stall inbound audio, pings, or shutdown.
+  - Cached per-environment image snapshots on `GenAIRunner` and skipped post-stream `Interactions.Get` when `EnvironmentID` and `OutputText` are already known.
+  - Switched `VisionCapture` to async `canvas.toBlob` JPEG encoding (with `toDataURL` fallback), added re-entrancy + post-stop token guards, and avoided reallocating unchanged canvas dimensions.
+- **Accessibility & npm README Polish (`README.md`, `examples/*`):**
+  - Converted `README.md` image and documentation links to absolute GitHub URLs so `@ghchinoy/livebridge` renders cleanly on npmjs.com, and added `tone-director` to the companion showcase list.
+  - Adopted `isConnecting`, `clearWarning()`, `PRESET_AVATARS`, and WCAG 2.2 accessibility fixes (320px reflow, dark-mode `::placeholder` contrast, `:focus-visible`, `<main>` landmarks, `role="meter"`, `role="status"`/`role="alert"`, `<video>`/`<canvas>` labels) across `examples/01..06`.
+
+### Security
+
+- **Strict Canonical & TLS Scheme Validation in `OriginPolicy` (`security.go`):** Rejected malformed origins containing userinfo, paths, queries, or fragments, rejected `http://` origins on TLS / `X-Forwarded-Proto: https` requests, and echoed canonicalized `Access-Control-Allow-Origin` headers in `WithCORS`.
+- **Bounded Client Input Logging (`validation.go`, `security.go`):** Truncated rejected MIME types in `ParseImageDataURL` and rejected client values in `ResolveAllowed` to `MaxLoggedValueRunes`.
+- **Private Ephemeral Diagram Directory (`examples/03-code-assistant`):** Switched `generate_diagram` from a fixed world-readable `/tmp` path to `os.MkdirTemp` (`0o700`) with graceful-shutdown cleanup and explicit symlink rejection.
+
 ## [0.13.0] - 2026-12-24
 
 ### Added

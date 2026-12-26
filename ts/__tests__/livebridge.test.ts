@@ -30,6 +30,7 @@ import {
   MODEL_GEMINI_LIVE_DUPLEX_1,
   PRESET_AVATARS,
   TranscriptAssembler,
+  VisionCapture,
   WebmcpToolHost,
   computeInt16Rms,
   defaultVoiceForAvatar,
@@ -1487,6 +1488,111 @@ describe('LiveSocketClient termination lifecycle', () => {
       expect(session.sendVideoFrame('/9j/4AAQ')).toBe(false);
     } finally {
       globalThis.WebSocket = RealWS;
+    }
+  });
+});
+
+describe('VisionCapture', () => {
+  it('guards overlapping async ticks, suppresses frames after stop, and avoids redundant canvas resizes', async () => {
+    const fakeTrack = { stop: vi.fn(), onended: null as (() => void) | null };
+    const fakeStream = {
+      getTracks: () => [fakeTrack],
+      getVideoTracks: () => [fakeTrack],
+    } as unknown as MediaStream;
+
+    const origMediaDevices = navigator.mediaDevices;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue(fakeStream),
+      },
+    });
+
+    const videoEl = document.createElement('video');
+    let assignedSrcObject: unknown = null;
+    Object.defineProperty(videoEl, 'srcObject', {
+      configurable: true,
+      get: () => assignedSrcObject,
+      set: (v: unknown) => {
+        assignedSrcObject = v;
+      },
+    });
+    Object.defineProperty(videoEl, 'videoWidth', {
+      configurable: true,
+      value: 320,
+    });
+    Object.defineProperty(videoEl, 'videoHeight', {
+      configurable: true,
+      value: 240,
+    });
+    videoEl.play = vi.fn().mockResolvedValue(undefined);
+
+    let widthSets = 0;
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi
+      .spyOn(document, 'createElement')
+      .mockImplementation((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName === 'canvas') {
+          const canvas = el as HTMLCanvasElement;
+          let w = 0;
+          Object.defineProperty(canvas, 'width', {
+            configurable: true,
+            get: () => w,
+            set: (val: number) => {
+              widthSets++;
+              w = val;
+            },
+          });
+          canvas.toBlob = (cb: BlobCallback) => {
+            setTimeout(() => {
+              cb(
+                new Blob([new Uint8Array([0xff, 0xd8])], {
+                  type: 'image/jpeg',
+                }),
+              );
+            }, 5);
+          };
+        }
+        return el;
+      });
+
+    try {
+      const frames: string[] = [];
+      const slowPreview: { resolve?: (v: HTMLVideoElement) => void } = {};
+      let calls = 0;
+      const getPreview = () => {
+        calls++;
+        if (calls <= 3) {
+          return videoEl;
+        }
+        return new Promise<HTMLVideoElement>((resolve) => {
+          slowPreview.resolve = resolve;
+        });
+      };
+
+      const vc = new VisionCapture({ intervalMs: 25 });
+      await vc.startCamera((b64) => frames.push(b64), getPreview);
+
+      await new Promise((r) => setTimeout(r, 110));
+      expect(frames.length).toBeGreaterThanOrEqual(2);
+      // Canvas width should be assigned only once while dimensions remain 320x240.
+      expect(widthSets).toBe(1);
+
+      // Stop capture while the slow preview promise is pending, then resolve it.
+      const countBeforeStop = frames.length;
+      vc.stopCamera();
+      slowPreview.resolve?.(videoEl);
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(frames.length).toBe(countBeforeStop);
+      expect(fakeTrack.stop).toHaveBeenCalled();
+    } finally {
+      createSpy.mockRestore();
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: origMediaDevices,
+      });
     }
   });
 });

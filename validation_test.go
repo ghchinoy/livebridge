@@ -15,6 +15,8 @@
 package livebridge
 
 import (
+	"bytes"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -179,5 +181,57 @@ func BenchmarkParsePCMSampleRate(b *testing.B) {
 			}
 			benchSampleHz = rate
 		})
+	}
+}
+
+func TestTruncateRunes(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{name: "empty", in: "", max: 10, want: ""},
+		{name: "zero_max", in: "hello", max: 0, want: ""},
+		{name: "negative_max", in: "hello", max: -5, want: ""},
+		{name: "short_ascii", in: "hello", max: 10, want: "hello"},
+		{name: "exact_ascii", in: "hello", max: 5, want: "hello"},
+		{name: "truncate_ascii", in: "hello world", max: 5, want: "hello"},
+		{name: "multibyte_utf8", in: "héllo🎉world", max: 6, want: "héllo🎉"},
+		{name: "huge_prefix_only", in: strings.Repeat("a", 1<<20), max: 12, want: strings.Repeat("a", 12)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := TruncateRunes(tc.in, tc.max); got != tc.want {
+				t.Errorf("TruncateRunes(%q, %d) = %q, want %q", TruncateRunes(tc.in, 20), tc.max, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseImageDataURL_TruncatesRejectedMIME(t *testing.T) {
+	hugeMIME := "image/" + strings.Repeat("x", 65536)
+	_, _, err := ParseImageDataURL("data:"+hugeMIME+";base64,AAAA", map[string]bool{"image/png": true})
+	if err == nil {
+		t.Fatal("ParseImageDataURL succeeded on disallowed MIME, want error")
+	}
+	if len(err.Error()) > MaxLoggedValueRunes+64 {
+		t.Errorf("error message length = %d, want bounded near MaxLoggedValueRunes (%d)", len(err.Error()), MaxLoggedValueRunes)
+	}
+}
+
+func TestResolveAllowed_TruncatesRejectedValue(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	huge := strings.Repeat("z", 65536)
+	got := ResolveAllowed("model", huge, DefaultModel, []string{DefaultModel})
+	if got != DefaultModel {
+		t.Fatalf("ResolveAllowed() = %q, want %q", got, DefaultModel)
+	}
+	if buf.Len() > MaxLoggedValueRunes+256 {
+		t.Errorf("warning log length = %d bytes, want bounded near MaxLoggedValueRunes (%d)", buf.Len(), MaxLoggedValueRunes)
 	}
 }

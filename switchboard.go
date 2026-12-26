@@ -220,6 +220,8 @@ type Bridge struct {
 	warnAudioMIME   sync.Once
 	warnVideoMIME   sync.Once
 
+	pageResults chan ClientMessage
+
 	// Single-goroutine (receiveLoop) audio telemetry and mid-session MIME drift tracking.
 	lastAudioMIME   string
 	turnAudioChunks int
@@ -485,7 +487,19 @@ func (b *Bridge) Run() {
 		}()
 	}
 
+	if b.cfg.Tools != nil {
+		b.pageResults = make(chan ClientMessage, 32)
+		loops.Add(1)
+		go func() {
+			defer loops.Done()
+			b.pageResultLoop()
+		}()
+	}
+
 	b.clientLoop()
+	if b.pageResults != nil {
+		close(b.pageResults)
+	}
 	b.Shutdown(0, "")
 	loops.Wait()
 	if b.cfg.Tools != nil {
@@ -951,21 +965,17 @@ func (b *Bridge) handleClientMessage(msg ClientMessage) {
 	case "video":
 		b.forwardVideoFrame(msg)
 	case "tool_response", "tool_result":
-		if b.cfg.Tools == nil {
+		if b.cfg.Tools == nil || b.gate.IsTerminating() {
 			return
 		}
-		payload := msg.Response
-		if payload == nil {
-			payload = msg.Result
+		if b.pageResults != nil {
+			select {
+			case b.pageResults <- msg:
+			case <-b.ctx.Done():
+			}
+			return
 		}
-		b.cfg.Tools.CompletePageCallWithOptions(
-			msg.ID, msg.Name, payload, msg.Image, msg.ExecMs,
-			b.WriteJSON, b.SendRealtime, b.SendToolResponses, b.onUpstreamSendErr,
-			PageCallOptions{
-				Scheduling:   msg.Scheduling,
-				WillContinue: msg.WillContinue,
-			},
-		)
+		b.completePageCall(msg)
 	case "context_update":
 		b.handleContextUpdate(msg)
 	case "":
@@ -977,6 +987,38 @@ func (b *Bridge) handleClientMessage(msg ClientMessage) {
 			b.cfg.OnCustomClientMessage(b, msg)
 		}
 	}
+}
+
+func (b *Bridge) pageResultLoop() {
+	for {
+		select {
+		case <-b.ctx.Done():
+			return
+		case msg, ok := <-b.pageResults:
+			if !ok {
+				return
+			}
+			b.completePageCall(msg)
+		}
+	}
+}
+
+func (b *Bridge) completePageCall(msg ClientMessage) {
+	if b.cfg.Tools == nil || b.gate.IsTerminating() {
+		return
+	}
+	payload := msg.Response
+	if payload == nil {
+		payload = msg.Result
+	}
+	b.cfg.Tools.CompletePageCallWithOptions(
+		msg.ID, msg.Name, payload, msg.Image, msg.ExecMs,
+		b.WriteJSON, b.SendRealtime, b.SendToolResponses, b.onUpstreamSendErr,
+		PageCallOptions{
+			Scheduling:   msg.Scheduling,
+			WillContinue: msg.WillContinue,
+		},
+	)
 }
 
 func (b *Bridge) handleContextUpdate(msg ClientMessage) {

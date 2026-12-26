@@ -78,11 +78,25 @@ export class OpsWatchtowerApp extends LitElement {
     button {
       padding: 0.5rem 0.9rem;
       border-radius: 999px;
-      border: 1px solid #334155;
+      border: 1px solid #64748b;
       background: #1e293b;
       color: #f8fafc;
       font-weight: 600;
       cursor: pointer;
+    }
+    button:focus-visible,
+    input:focus-visible {
+      outline: 2px solid #38bdf8;
+      outline-offset: 2px;
+    }
+    input::placeholder {
+      color: #cbd5e1;
+      opacity: 1;
+    }
+    h1,
+    h2 {
+      margin: 0;
+      font-size: 1rem;
     }
     button.primary {
       background: #38bdf8;
@@ -398,14 +412,24 @@ export class OpsWatchtowerApp extends LitElement {
 
   protected override render() {
     const active = this.live.isConnected && !this.live.isTerminating;
+    const topologySummary = this.nodes
+      .map((n) => `${n.label}: ${n.status}`)
+      .join(', ');
     return html`
-      <div class="grid">
+      <main class="grid">
         <section class="card">
           <div style="display:flex;justify-content:space-between;align-items:center">
-            <strong>Live Service Topology (WebMCP + SeeVisualResults)</strong>
+            <h2>Live Service Topology (WebMCP + SeeVisualResults)</h2>
             <span class="meta">Mode: ${this.toolHost.mode}</span>
           </div>
-          <canvas width="480" height="320"></canvas>
+          <canvas
+            width="480"
+            height="320"
+            role="img"
+            aria-label=${`Service topology: ${topologySummary}`}
+          >
+            ${topologySummary}
+          </canvas>
           <div class="row">
             <button class="warn" @click=${() => void this.simulateIncident()}>
               Simulate Incident Webhook
@@ -415,10 +439,12 @@ export class OpsWatchtowerApp extends LitElement {
             </button>
           </div>
           ${this.lastTiming
-            ? html`<div class="meta">Last page tool: ${this.lastTiming}</div>`
+            ? html`<div class="meta" role="status" aria-live="polite">
+                Last page tool: ${this.lastTiming}
+              </div>`
             : null}
           ${this.lastAlert
-            ? html`<div class="meta" style="color:#fcd34d">
+            ? html`<div class="meta" role="alert" style="color:#fcd34d">
                 Alert: ${this.lastAlert}
               </div>`
             : null}
@@ -426,8 +452,10 @@ export class OpsWatchtowerApp extends LitElement {
 
         <section class="card">
           <div style="display:flex;justify-content:space-between;align-items:center">
-            <strong>04 · Ops Watchtower</strong>
-            <span class="meta">${this.live.status}</span>
+            <h1>04 · Ops Watchtower</h1>
+            <span class="meta" role="status" aria-live="polite"
+              >${this.live.status}</span
+            >
           </div>
           ${this.live.lastWarning
             ? html`<div class="warning" role="alert">
@@ -437,7 +465,9 @@ export class OpsWatchtowerApp extends LitElement {
           <div class="row">
             <button
               class="primary"
-              ?disabled=${this.live.isConnected || this.live.isTerminating}
+              ?disabled=${this.live.isConnecting ||
+              this.live.isConnected ||
+              this.live.isTerminating}
               @click=${() => void this.startSession()}
             >
               Connect Copilot
@@ -470,11 +500,14 @@ export class OpsWatchtowerApp extends LitElement {
             )}
           </div>
           <form class="row" @submit=${(e: SubmitEvent) => this.handlePrompt(e)}>
-            <input placeholder="e.g. Mark payments-db degraded and inspect topology" />
+            <input
+              aria-label="Operations prompt"
+              placeholder="e.g. Mark payments-db degraded and inspect topology"
+            />
             <button type="submit" ?disabled=${!active}>Send</button>
           </form>
         </section>
-      </div>
+      </main>
     `;
   }
 }

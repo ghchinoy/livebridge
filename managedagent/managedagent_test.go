@@ -2290,3 +2290,133 @@ func TestCoordinator_CancelActiveNonBlockingAndBounded(t *testing.T) {
 		t.Fatal("Runner.Cancel was not invoked asynchronously on Close()")
 	}
 }
+
+func TestGenAIRunner_FollowUpTurnReusesCachedSnapshotAndSkipsRedundantGet(t *testing.T) {
+	pngBytes := mustEncodePNG(t, 4, 3)
+
+	var mu sync.Mutex
+	turn := 0
+	getCalls := 0
+	fileListCalls := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1beta/interactions":
+			mu.Lock()
+			turn++
+			curTurn := turn
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			writeSSE := func(evt interactions.InteractionSSEEvent) {
+				raw, _ := json.Marshal(evt)
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			id := fmt.Sprintf("int-turn-%d", curTurn)
+			writeSSE(interactions.NewInteractionSSEEvent(interactions.InteractionCreatedEvent{
+				Interaction: interactions.InteractionSseEventInteraction{ID: id, Status: "in_progress"},
+			}))
+			writeSSE(interactions.NewInteractionSSEEvent(interactions.StepDelta{
+				Index: 0,
+				Delta: interactions.NewStepDeltaData(interactions.TextDelta{Text: fmt.Sprintf("Done turn %d", curTurn)}),
+			}))
+			writeSSE(interactions.NewInteractionSSEEvent(interactions.InteractionCompletedEvent{
+				Interaction: interactions.InteractionSseEventInteraction{ID: id, Status: "completed"},
+			}))
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1beta/interactions/"):
+			mu.Lock()
+			getCalls++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"int-turn-1","status":"completed","environment_id":"env-cache-1"}`))
+
+		case r.Method == http.MethodGet && r.URL.Path == "/v1beta/environments/env-cache-1/files":
+			mu.Lock()
+			fileListCalls++
+			curTurn := turn
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if curTurn == 1 {
+				_, _ = w.Write([]byte(`{"files":[{"name":"chart1.png","path":"workspace/chart1.png","type":"FILE","mime_type":"image/png","modified":"2026-12-25T10:00:00Z"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"files":[
+				{"name":"chart1.png","path":"workspace/chart1.png","type":"FILE","mime_type":"image/png","modified":"2026-12-25T10:00:00Z"},
+				{"name":"chart2.png","path":"workspace/chart2.png","type":"FILE","mime_type":"image/png","modified":"2026-12-25T10:05:00Z"}
+			]}`))
+
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1beta/environments/env-cache-1/files/workspace/"):
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := genai.NewClient(t.Context(), &genai.ClientConfig{
+		Backend:     genai.BackendGeminiAPI,
+		APIKey:      "test-key",
+		HTTPClient:  srv.Client(),
+		HTTPOptions: genai.HTTPOptions{BaseURL: srv.URL, APIVersion: "v1beta"},
+	})
+	if err != nil {
+		t.Fatalf("genai.NewClient() failed: %v", err)
+	}
+	runner, err := NewGenAIRunnerWithClient(client, WithFilesBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatalf("NewGenAIRunnerWithClient() failed: %v", err)
+	}
+
+	// Turn 1 (fresh env): needs 1 post-stream Get (to discover env-cache-1) + 1 post-run file listing.
+	res1, err := runner.RunStream(t.Context(), RunRequest{Prompt: "Plot chart 1"}, nil)
+	if err != nil {
+		t.Fatalf("turn 1 RunStream() failed: %v", err)
+	}
+	if res1.EnvironmentID != "env-cache-1" || res1.ArtifactPath != "workspace/chart1.png" {
+		t.Fatalf("turn 1 result = (%q, %q), want (env-cache-1, workspace/chart1.png)", res1.EnvironmentID, res1.ArtifactPath)
+	}
+
+	mu.Lock()
+	getCallsAfterTurn1 := getCalls
+	fileListsAfterTurn1 := fileListCalls
+	mu.Unlock()
+	if getCallsAfterTurn1 != 1 || fileListsAfterTurn1 != 1 {
+		t.Fatalf("after turn 1: getCalls=%d fileListCalls=%d, want (1, 1)", getCallsAfterTurn1, fileListsAfterTurn1)
+	}
+
+	// Turn 2 (reused env): must skip pre-run file snapshot (cached) AND skip post-stream Interactions.Get
+	// (EnvironmentID + OutputText already known), performing only 1 post-run file listing!
+	res2, err := runner.RunStream(t.Context(), RunRequest{
+		Prompt:                "Plot chart 2",
+		EnvironmentID:         res1.EnvironmentID,
+		PreviousInteractionID: res1.InteractionID,
+	}, nil)
+	if err != nil {
+		t.Fatalf("turn 2 RunStream() failed: %v", err)
+	}
+	if res2.ArtifactPath != "workspace/chart2.png" {
+		t.Fatalf("turn 2 ArtifactPath = %q, want workspace/chart2.png", res2.ArtifactPath)
+	}
+
+	mu.Lock()
+	getCallsAfterTurn2 := getCalls
+	fileListsAfterTurn2 := fileListCalls
+	mu.Unlock()
+	if getCallsAfterTurn2 != 1 {
+		t.Errorf("turn 2 made redundant Interactions.Get calls: total=%d, want 1", getCallsAfterTurn2)
+	}
+	if fileListsAfterTurn2 != 2 {
+		t.Errorf("turn 2 fileListCalls total = %d, want 2 (0 pre-run + 1 post-run)", fileListsAfterTurn2)
+	}
+}

@@ -190,12 +190,17 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(absDiagramsDir, 0o755); err != nil {
+		if err := os.MkdirAll(absDiagramsDir, 0o700); err != nil {
 			return nil, err
 		}
 		dotPath := filepath.Join(absDiagramsDir, clean+".dot")
 		pngPath := filepath.Join(absDiagramsDir, clean+".png")
-		if err := os.WriteFile(dotPath, []byte(dotCode), 0o644); err != nil {
+		for _, p := range []string{dotPath, pngPath} {
+			if fi, statErr := os.Lstat(p); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("refusing to write through symlink %q", filepath.Base(p))
+			}
+		}
+		if err := os.WriteFile(dotPath, []byte(dotCode), 0o600); err != nil {
 			return nil, err
 		}
 		dotBin, err := exec.LookPath("dot")

@@ -21,7 +21,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"google.golang.org/genai"
 )
@@ -109,7 +108,7 @@ func ParseImageDataURL(s string, allowed map[string]bool) (mime string, data []b
 	}
 	mime = strings.ToLower(strings.TrimSpace(mediaType))
 	if !allowed[mime] {
-		return "", nil, fmt.Errorf("unsupported image type %q (use PNG or JPEG)", mime)
+		return "", nil, fmt.Errorf("unsupported image type %q (use PNG or JPEG)", TruncateRunes(mime, MaxLoggedValueRunes))
 	}
 	data, err = base64.StdEncoding.DecodeString(payload)
 	if err != nil {
@@ -124,7 +123,10 @@ func ParseImageDataURL(s string, allowed map[string]bool) (mime string, data []b
 // TruncateRunes caps s at maxRunes UTF-8 code points without splitting
 // multi-byte sequences.
 func TruncateRunes(s string, maxRunes int) string {
-	if utf8.RuneCountInString(s) <= maxRunes {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if len(s) <= maxRunes {
 		return s
 	}
 	n := 0

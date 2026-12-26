@@ -110,19 +110,29 @@ export class VisionCapture {
       const ctx = canvas.getContext('2d');
       const intervalMs = this.callbacks.intervalMs ?? 1000;
       const quality = this.callbacks.jpegQuality ?? 0.7;
+      let inFlight = false;
 
       this.cameraIntervalId = setInterval(async () => {
-        const videoEl = (await getPreviewEl?.()) ?? previewEl;
-        if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+        if (inFlight || token !== this.cameraToken) return;
+        inFlight = true;
+        try {
+          const videoEl = (await getPreviewEl?.()) ?? previewEl;
+          if (token !== this.cameraToken) return;
+          if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
 
-        canvas.width = videoEl.videoWidth;
-        canvas.height = videoEl.videoHeight;
-        ctx?.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          const w = videoEl.videoWidth;
+          const h = videoEl.videoHeight;
+          if (canvas.width !== w) canvas.width = w;
+          if (canvas.height !== h) canvas.height = h;
+          ctx?.drawImage(videoEl, 0, 0, w, h);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        const base64Data = dataUrl.split(',')[1];
-        if (base64Data) {
-          onJpegFrame(base64Data);
+          const base64Data = await this.encodeCanvasJpeg(canvas, quality);
+          if (token !== this.cameraToken) return;
+          if (base64Data) {
+            onJpegFrame(base64Data);
+          }
+        } finally {
+          inFlight = false;
         }
       }, intervalMs);
     } catch (err) {
@@ -211,31 +221,39 @@ export class VisionCapture {
       const intervalMs = this.callbacks.intervalMs ?? 1000;
       const quality = this.callbacks.jpegQuality ?? 0.7;
       const maxDim = this.callbacks.maxScreenDimension ?? 1280;
+      let inFlight = false;
 
       this.screenIntervalId = setInterval(async () => {
-        const videoEl = (await getPreviewEl?.()) ?? previewEl;
-        if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+        if (inFlight || token !== this.screenToken) return;
+        inFlight = true;
+        try {
+          const videoEl = (await getPreviewEl?.()) ?? previewEl;
+          if (token !== this.screenToken) return;
+          if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
 
-        let w = videoEl.videoWidth;
-        let h = videoEl.videoHeight;
-        if (w > maxDim || h > maxDim) {
-          if (w > h) {
-            h = Math.round((h * maxDim) / w);
-            w = maxDim;
-          } else {
-            w = Math.round((w * maxDim) / h);
-            h = maxDim;
+          let w = videoEl.videoWidth;
+          let h = videoEl.videoHeight;
+          if (w > maxDim || h > maxDim) {
+            if (w > h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
           }
-        }
 
-        canvas.width = w;
-        canvas.height = h;
-        ctx?.drawImage(videoEl, 0, 0, w, h);
+          if (canvas.width !== w) canvas.width = w;
+          if (canvas.height !== h) canvas.height = h;
+          ctx?.drawImage(videoEl, 0, 0, w, h);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        const base64Data = dataUrl.split(',')[1];
-        if (base64Data) {
-          onJpegFrame(base64Data);
+          const base64Data = await this.encodeCanvasJpeg(canvas, quality);
+          if (token !== this.screenToken) return;
+          if (base64Data) {
+            onJpegFrame(base64Data);
+          }
+        } finally {
+          inFlight = false;
         }
       }, intervalMs);
     } catch (err) {
@@ -265,6 +283,33 @@ export class VisionCapture {
       this.isScreenShareActive = false;
       this.callbacks.onStateChange?.();
     }
+  }
+
+  private async encodeCanvasJpeg(
+    canvas: HTMLCanvasElement,
+    quality: number,
+  ): Promise<string | null> {
+    if (typeof canvas.toBlob === 'function') {
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
+      });
+      if (blob) {
+        return new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result !== 'string') {
+              resolve(null);
+              return;
+            }
+            resolve(reader.result.split(',')[1] ?? null);
+          };
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        });
+      }
+    }
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    return dataUrl.split(',')[1] ?? null;
   }
 
   private createHeadlessVideoElement(

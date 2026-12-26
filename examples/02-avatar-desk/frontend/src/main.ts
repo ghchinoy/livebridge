@@ -14,6 +14,7 @@
 
 import {
   LiveSession,
+  PRESET_AVATARS,
   prepareAvatarImage,
   syncTranscriptLog,
   type LiveSessionMode,
@@ -26,6 +27,14 @@ const avatarVideo = $<HTMLVideoElement>('avatar-video');
 const pipVideo = $<HTMLVideoElement>('pip-video');
 const modeSelect = $<HTMLSelectElement>('mode-select');
 const avatarSelect = $<HTMLSelectElement>('avatar-select');
+avatarSelect.replaceChildren(
+  ...PRESET_AVATARS.map((name) => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    return opt;
+  }),
+);
 const customFile = $<HTMLInputElement>('custom-file');
 const cropStatus = $<HTMLDivElement>('crop-status');
 
@@ -56,7 +65,7 @@ session.addEventListener('change', () => {
     : session.status;
 
   $<HTMLButtonElement>('connect-btn').disabled =
-    session.isConnected || session.isTerminating;
+    session.isConnecting || session.isConnected || session.isTerminating;
   $<HTMLButtonElement>('mic-btn').disabled = !active;
   $<HTMLButtonElement>('mic-btn').textContent = session.isRecording
     ? 'Mute Mic'

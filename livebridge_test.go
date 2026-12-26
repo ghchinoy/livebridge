@@ -17,6 +17,7 @@ package livebridge
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -2055,5 +2056,214 @@ func TestHandlers_NewToolsPanicClosesUpstream(t *testing.T) {
 				t.Errorf("%s handler leaked upstream session when NewTools panicked", mode)
 			}
 		})
+	}
+}
+
+func TestOriginPolicy_CrossSchemeAndMalformedOrigins(t *testing.T) {
+	p := NewOriginPolicy("https://studio.example.com")
+
+	// Direct TLS server must reject http:// cross-scheme origin on same host.
+	tlsReq := httptest.NewRequest(http.MethodGet, "https://api.example.com/ws", nil)
+	tlsReq.Host = "api.example.com"
+	tlsReq.TLS = &tls.ConnectionState{}
+	tlsReq.Header.Set("Origin", "http://api.example.com")
+	if p.Allows(tlsReq) {
+		t.Error("OriginPolicy.Allows(http origin on TLS server) = true, want false")
+	}
+
+	// TLS-terminating proxy (X-Forwarded-Proto: https) must also reject http:// origin.
+	fwdReq := httptest.NewRequest(http.MethodGet, "http://api.example.com/ws", nil)
+	fwdReq.Host = "api.example.com"
+	fwdReq.Header.Set("X-Forwarded-Proto", "https")
+	fwdReq.Header.Set("Origin", "http://api.example.com")
+	if p.Allows(fwdReq) {
+		t.Error("OriginPolicy.Allows(http origin behind X-Forwarded-Proto: https) = true, want false")
+	}
+
+	// Same-scheme https origin on TLS server succeeds.
+	tlsOK := httptest.NewRequest(http.MethodGet, "https://api.example.com/ws", nil)
+	tlsOK.Host = "api.example.com"
+	tlsOK.TLS = &tls.ConnectionState{}
+	tlsOK.Header.Set("Origin", "https://api.example.com")
+	if !p.Allows(tlsOK) {
+		t.Error("OriginPolicy.Allows(https origin on TLS server) = false, want true")
+	}
+
+	// Malformed origins with userinfo, path, query, or fragment must be rejected.
+	for _, bad := range []string{
+		"https://user@api.example.com",
+		"https://api.example.com/path",
+		"https://api.example.com?q=1",
+		"https://api.example.com#frag",
+		"https://studio.example.com/extra",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "https://api.example.com/ws", nil)
+		req.Host = "api.example.com"
+		req.Header.Set("Origin", bad)
+		if p.Allows(req) {
+			t.Errorf("OriginPolicy.Allows(%q) = true, want false", bad)
+		}
+	}
+
+	// WithCORS must echo the canonical lowercase origin.
+	rec := httptest.NewRecorder()
+	corsReq := httptest.NewRequest(http.MethodOptions, "https://api.example.com/api/test", nil)
+	corsReq.Host = "api.example.com"
+	corsReq.Header.Set("Origin", "https://STUDIO.EXAMPLE.COM")
+	p.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})(rec, corsReq)
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://studio.example.com" {
+		t.Errorf("Access-Control-Allow-Origin = %q, want %q", got, "https://studio.example.com")
+	}
+}
+
+type concurrentBinaryMarshaler struct {
+	sc          *SafeConn
+	binaryWrote chan error
+}
+
+func (m concurrentBinaryMarshaler) MarshalJSON() ([]byte, error) {
+	// If SafeConn.WriteJSON held s.mu during json.Marshal, calling WriteMessage
+	// here would deadlock immediately.
+	done := make(chan error, 1)
+	go func() {
+		done <- m.sc.WriteMessage(websocket.BinaryMessage, []byte{1, 2, 3, 4})
+	}()
+	select {
+	case err := <-done:
+		m.binaryWrote <- err
+	case <-time.After(500 * time.Millisecond):
+		m.binaryWrote <- errors.New("deadlock: WriteMessage blocked while WriteJSON marshaled")
+	}
+	return []byte(`{"type":"large_ok"}`), nil
+}
+
+func TestSafeConn_WriteJSONDoesNotHoldLockAcrossMarshal(t *testing.T) {
+	binaryWrote := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		sc := NewSafeConn(c)
+		_ = sc.WriteJSON(concurrentBinaryMarshaler{sc: sc, binaryWrote: binaryWrote})
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := <-binaryWrote; err != nil {
+		t.Fatalf("concurrent binary write during WriteJSON marshal failed: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt1, _, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("ReadMessage(1) failed: %v", err)
+	}
+	mt2, _, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("ReadMessage(2) failed: %v", err)
+	}
+	if mt1 != websocket.BinaryMessage || mt2 != websocket.TextMessage {
+		t.Errorf("frame types = (%d, %d), want (Binary=%d, Text=%d)", mt1, mt2, websocket.BinaryMessage, websocket.TextMessage)
+	}
+}
+
+type slowToolResponseSession struct {
+	*fakeLiveSession
+	delay time.Duration
+}
+
+func (s *slowToolResponseSession) SendToolResponse(p genai.LiveSendToolResponseParameters) error {
+	time.Sleep(s.delay)
+	return s.fakeLiveSession.SendToolResponse(p)
+}
+
+func TestBridge_PageToolResultDoesNotBlockClientLoop(t *testing.T) {
+	base := newFakeLiveSession()
+	slow := &slowToolResponseSession{fakeLiveSession: base, delay: 180 * time.Millisecond}
+
+	tr := NewToolRunner(ToolRunnerConfig{
+		AllowPageRelay: true,
+	})
+	tr.mu.Lock()
+	tr.pendingPage["call-slow"] = &pendingPageCall{
+		name:    "render_card",
+		started: time.Now(),
+		timer:   time.NewTimer(time.Hour),
+	}
+	tr.mu.Unlock()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		b := NewBridge(r.Context(), NewSafeConn(c), slow, BridgeConfig{
+			Mode:  ModeAudio,
+			Tools: tr,
+		})
+		b.Run()
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := conn.WriteJSON(map[string]any{
+		"type":     "tool_response",
+		"id":       "call-slow",
+		"name":     "render_card",
+		"response": map[string]any{"ok": true},
+	}); err != nil {
+		t.Fatalf("WriteJSON(tool_response) failed: %v", err)
+	}
+	t0 := time.Now()
+	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+		t.Fatalf("WriteJSON(ping) failed: %v", err)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		var msg map[string]any
+		if err := conn.ReadJSON(&msg); err != nil {
+			t.Fatalf("ReadJSON failed: %v", err)
+		}
+		if msg["type"] == "pong" {
+			if elapsed := time.Since(t0); elapsed > 120*time.Millisecond {
+				t.Errorf("pong latency = %v while slow tool_response was in flight (delay 180ms), want < 120ms", elapsed)
+			}
+			break
+		}
+	}
+}
+
+func TestRunHTTPServer_GracefulShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	srv := NewHTTPServer("127.0.0.1:0", http.NewServeMux())
+	done := make(chan error, 1)
+	go func() {
+		done <- RunHTTPServer(ctx, srv)
+	}()
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunHTTPServer() returned %v on clean cancel, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunHTTPServer() did not return after context cancellation")
 	}
 }

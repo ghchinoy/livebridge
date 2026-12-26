@@ -79,15 +79,17 @@
       select, input[type='text'] {
         padding: 0.5rem 0.7rem;
         border-radius: 8px;
-        border: 1px solid var(--border);
+        border: 1px solid #64748b;
         background: #030712;
         color: var(--text);
       }
+      input::placeholder { color: #cbd5e1; opacity: 1; }
+      select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       .row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
       button {
         padding: 0.5rem 0.9rem;
         border-radius: 999px;
-        border: 1px solid var(--border);
+        border: 1px solid #64748b;
         background: #1f2937;
         color: var(--text);
         font-weight: 600;
@@ -122,11 +124,11 @@
     </style>
   </head>
   <body>
-    <div class="layout">
+    <main class="layout">
       <section class="card">
         <div class="stage">
-          <video id="avatar-video" playsinline></video>
-          <video id="pip-video" playsinline autoplay muted></video>
+          <video id="avatar-video" playsinline aria-label="Live talking avatar video"></video>
+          <video id="pip-video" playsinline autoplay muted aria-label="Local camera or screen share preview"></video>
         </div>
         <div class="row">
           <label style="flex: 1">
@@ -157,8 +159,8 @@
 
       <section class="card">
         <div style="display: flex; justify-content: space-between; align-items: center">
-          <strong>02 · Avatar Desk</strong>
-          <span id="status" class="hint">Idle</span>
+          <h1 style="margin: 0; font-size: 1rem">02 · Avatar Desk</h1>
+          <span id="status" class="hint" role="status" aria-live="polite">Idle</span>
         </div>
         <div class="row">
           <button id="connect-btn" class="primary">Start Session</button>
@@ -167,14 +169,14 @@
           <button id="screen-btn" disabled>1 FPS Screen</button>
           <button id="end-btn" disabled>End Session</button>
         </div>
-        <div id="warning" class="hint" style="color: #fca5a5"></div>
+        <div id="warning" class="hint" role="alert" style="color: #fca5a5"></div>
         <div id="transcript" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation transcript" tabindex="0"></div>
         <form id="chat-form" class="row">
-          <input id="chat-input" type="text" style="flex: 1" placeholder="Ask about what your camera/screen shows..." />
+          <input id="chat-input" type="text" aria-label="Message about camera or screen" style="flex: 1" placeholder="Ask about what your camera/screen shows..." />
           <button type="submit" id="send-btn" disabled>Send</button>
         </form>
       </section>
-    </div>
+    </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

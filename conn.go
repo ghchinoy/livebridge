@@ -15,6 +15,7 @@
 package livebridge
 
 import (
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,11 +51,14 @@ func (s *SafeConn) SetReadLimit(limit int64) {
 	s.conn.SetReadLimit(limit)
 }
 
-// WriteJSON serializes v as a JSON text frame under the write lock.
+// WriteJSON serializes v to JSON before acquiring the write lock so CPU-bound
+// marshaling of large payloads does not stall concurrent binary media frames.
 func (s *SafeConn) WriteJSON(v any) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn.WriteJSON(v)
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return s.WriteMessage(websocket.TextMessage, data)
 }
 
 // WriteMessage writes a raw text or binary frame under the write lock.

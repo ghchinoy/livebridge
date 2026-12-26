@@ -41,11 +41,12 @@
         max-width: 1180px;
         margin: 0 auto;
         display: grid;
-        grid-template-columns: 1fr 440px;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 440px);
         gap: 1.1rem;
       }
-      @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+      @media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } }
       .card {
+        min-width: 0;
         background: var(--panel);
         border: 1px solid var(--border);
         border-radius: 14px;
@@ -54,15 +55,18 @@
         flex-direction: column;
         gap: 0.8rem;
       }
+      h1, h2 { margin: 0; font-size: 1rem; }
       .toolbar { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
       select, input, button {
         padding: 0.48rem 0.85rem;
         border-radius: 8px;
-        border: 1px solid var(--border);
+        border: 1px solid #64748b;
         background: #020617;
         color: var(--text);
         font-size: 0.88rem;
       }
+      input::placeholder { color: #cbd5e1; opacity: 1; }
+      select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       button { cursor: pointer; font-weight: 600; border-radius: 999px; }
       button.primary { background: var(--accent); color: #082f49; border-color: transparent; }
       button:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -105,14 +109,14 @@
     </style>
   </head>
   <body>
-    <div class="grid">
+    <main class="grid">
       <section class="card">
         <div style="display: flex; justify-content: space-between; align-items: center">
-          <strong>03 · Code Assistant</strong>
-          <span id="status" style="font-size: 0.8rem; color: var(--muted)">Idle</span>
+          <h1>03 · Code Assistant</h1>
+          <span id="status" role="status" aria-live="polite" style="font-size: 0.8rem; color: var(--muted)">Idle</span>
         </div>
         <div class="toolbar">
-          <select id="avatar-mode">
+          <select id="avatar-mode" aria-label="Session mode and avatar">
             <option value="">Voice Only (24 kHz PCM)</option>
             <option value="Kira">Avatar: Kira (fMP4 Video)</option>
             <option value="Jay">Avatar: Jay (fMP4 Video)</option>
@@ -124,18 +128,18 @@
         </div>
         <div id="transcript" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation transcript" tabindex="0"></div>
         <form id="prompt-form" class="toolbar">
-          <input id="prompt-input" style="flex: 1" placeholder="e.g. List files in the root directory and diagram the architecture" />
+          <input id="prompt-input" aria-label="Prompt for codebase assistant" style="flex: 1; min-width: 0" placeholder="e.g. List files in the root directory and diagram the architecture" />
           <button type="submit" id="send" disabled>Send</button>
         </form>
       </section>
 
       <aside class="card">
-        <strong>Workspace &amp; Diagram Inspector</strong>
-        <video id="avatar" playsinline autoplay></video>
+        <h2>Workspace &amp; Diagram Inspector</h2>
+        <video id="avatar" playsinline aria-label="Live talking avatar video"></video>
         <img id="diagram" alt="Generated architecture diagram" />
         <pre id="inspector" tabindex="0" aria-label="Workspace and diagram inspector">// Tool outputs (list_directory, read_file, generate_diagram) appear here.</pre>
       </aside>
-    </div>
+    </main>
 
     <script type="module">
       import { LiveSession, syncTranscriptLog } from '/livebridge.js';
@@ -148,7 +152,7 @@
         el('status').textContent = session.sessionModel
           ? `${session.status} · ${session.mode} · ${session.sessionModel}`
           : session.status;
-        el('start').disabled = session.isConnected || session.isTerminating;
+        el('start').disabled = session.isConnecting || session.isConnected || session.isTerminating;
         el('mic').disabled = !active;
         el('mic').textContent = session.isRecording ? 'Mute Mic' : 'Unmute Mic';
         el('end').disabled = !active;

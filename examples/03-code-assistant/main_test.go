@@ -969,3 +969,34 @@ func TestCodeAssistant_AuthLoopbackHostGuardAndScopedSessionCap(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateDiagram_RejectsSymlinkTarget(t *testing.T) {
+	root := t.TempDir()
+	diagrams := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "canary.txt")
+	if err := os.WriteFile(outside, []byte("untouched"), 0o600); err != nil {
+		t.Fatalf("write canary: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(diagrams, "escape.dot")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	reg, err := buildCodebaseRegistry(root, diagrams)
+	if err != nil {
+		t.Fatalf("buildCodebaseRegistry: %v", err)
+	}
+	res := reg.Execute(t.Context(), "generate_diagram", map[string]any{
+		"dot_code": "digraph G { a -> b; }",
+		"filename": "escape",
+	})
+	if errMsg, _ := res["error"].(string); !strings.Contains(errMsg, "symlink") {
+		t.Fatalf("generate_diagram symlink result = %+v, want symlink rejection error", res)
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatalf("read canary: %v", err)
+	}
+	if string(got) != "untouched" {
+		t.Fatalf("canary file overwritten: got %q, want %q", string(got), "untouched")
+	}
+}

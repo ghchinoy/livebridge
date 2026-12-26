@@ -112,18 +112,20 @@
       select, input, textarea {
         background: var(--surface);
         color: var(--text);
-        border: 1px solid var(--border);
+        border: 1px solid #64748b;
         border-radius: 8px;
         padding: 0.48rem 0.65rem;
         font: inherit;
         font-size: 0.88rem;
       }
+      input::placeholder, textarea::placeholder { color: #cbd5e1; opacity: 1; }
+      select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible, #captions:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       textarea { resize: vertical; min-height: 54px; }
       .row { display: flex; gap: 0.55rem; flex-wrap: wrap; align-items: center; }
       button {
         padding: 0.52rem 0.95rem;
         border-radius: 999px;
-        border: 1px solid var(--border);
+        border: 1px solid #64748b;
         background: var(--surface);
         color: var(--text);
         cursor: pointer;
@@ -211,7 +213,7 @@
         </div>
         <div class="row">
           <span id="caps" class="badge">transport: webrtc</span>
-          <span id="status" class="badge">Idle</span>
+          <span id="status" class="badge" role="status" aria-live="polite">Idle</span>
         </div>
       </header>
 
@@ -290,7 +292,7 @@
           <button id="cam" disabled>Camera 1 FPS</button>
           <button id="screen" disabled>Screen 1 FPS</button>
           <button id="end" class="danger" disabled>End Session</button>
-          <div class="meter" aria-label="Microphone level"><div id="rms"></div></div>
+          <div id="meter" class="meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="rms"></div></div>
         </div>
 
         <div class="row">
@@ -305,7 +307,7 @@
         <section class="card">
           <h2>Rolling Captions (3-Row Full-Duplex Window)</h2>
           <div id="captions" class="captions" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Live captions" tabindex="0"></div>
-          <video id="preview" playsinline muted></video>
+          <video id="preview" playsinline muted aria-label="Local camera or screen share preview"></video>
         </section>
 
         <section class="card">
@@ -442,7 +444,7 @@
       }
 
       el('warning-dismiss').onclick = () => {
-        session.lastWarning = '';
+        session.clearWarning();
         renderWarning('');
       };
 
@@ -451,7 +453,9 @@
       });
 
       session.addEventListener('rms', (e) => {
-        el('rms').style.width = `${Math.min(100, Math.round(e.detail * 260))}%`;
+        const pct = Math.min(100, Math.round(e.detail * 260));
+        el('rms').style.width = `${pct}%`;
+        el('meter').setAttribute('aria-valuenow', String(pct));
       });
 
       session.addEventListener('change', () => {
@@ -462,7 +466,7 @@
           ? `${session.status} · ${session.sessionModel}`
           : session.status;
 
-        el('start').disabled = session.isConnected || session.isTerminating;
+        el('start').disabled = session.isConnecting || session.isConnected || session.isTerminating;
         el('mic').disabled = !active;
         el('mic').textContent = session.isRecording ? 'Mute Mic' : 'Unmute Mic';
         el('speaker').disabled = !active;
@@ -493,7 +497,7 @@
         const authToken = el('auth-token').value.trim();
         const googleSearch = el('gsearch').checked;
 
-        session.lastWarning = '';
+        session.clearWarning();
         renderWarning('');
 
         try {

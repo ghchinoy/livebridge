@@ -15,6 +15,8 @@
 package livebridge
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -75,18 +77,42 @@ func (p *OriginPolicy) AllowedCount() int {
 	return len(p.allowed)
 }
 
+// parseCanonicalOrigin validates that raw is a well-formed HTTP(S) origin
+// containing only scheme and host[:port] (no userinfo, path, query, or fragment)
+// and returns its canonical lowercase scheme://host[:port] representation.
+func parseCanonicalOrigin(raw string) (string, *url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", nil, false
+	}
+	if u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", nil, false
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), u, true
+}
+
+func requestIsTLS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
 // Allows reports whether r is permitted by this policy.
 func (p *OriginPolicy) Allows(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return !strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site")
 	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	canonical, u, ok := parseCanonicalOrigin(origin)
+	if !ok {
 		return false
 	}
-	if p != nil && p.allowed[strings.ToLower(u.Scheme+"://"+u.Host)] {
+	if p != nil && p.allowed[canonical] {
 		return true
+	}
+	if requestIsTLS(r) && !strings.EqualFold(u.Scheme, "https") {
+		return false
 	}
 	if strings.EqualFold(u.Host, r.Host) {
 		return true
@@ -95,8 +121,8 @@ func (p *OriginPolicy) Allows(r *http.Request) bool {
 }
 
 // WithCORS wraps next with strict origin validation, rejecting disallowed
-// origins with 403 Forbidden and echoing Access-Control-Allow-Origin only for
-// permitted origins.
+// origins with 403 Forbidden and echoing canonical Access-Control-Allow-Origin
+// only for permitted origins.
 func (p *OriginPolicy) WithCORS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Origin")
@@ -105,9 +131,11 @@ func (p *OriginPolicy) WithCORS(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Accept-Encoding, Authorization")
+			if canonical, _, ok := parseCanonicalOrigin(origin); ok {
+				w.Header().Set("Access-Control-Allow-Origin", canonical)
+				w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Accept-Encoding, Authorization")
+			}
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -158,6 +186,42 @@ func NewHTTPServer(addr string, h http.Handler) *http.Server {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+	}
+}
+
+// DefaultShutdownTimeout bounds graceful HTTP server shutdown in RunHTTPServer.
+const DefaultShutdownTimeout = 10 * time.Second
+
+// RunHTTPServer starts srv.ListenAndServe and gracefully shuts srv down with
+// DefaultShutdownTimeout when ctx is canceled (for example via
+// signal.NotifyContext). It returns nil on clean context-triggered shutdown.
+func RunHTTPServer(ctx context.Context, srv *http.Server) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), DefaultShutdownTimeout)
+		defer cancel()
+		shutdownErr := srv.Shutdown(shutdownCtx)
+		serveErr := <-errCh
+		if shutdownErr != nil {
+			return shutdownErr
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			return serveErr
+		}
+		return nil
 	}
 }
 
@@ -268,6 +332,10 @@ func ResolveAllowed(kind, requested, def string, registry []string) string {
 	if slices.Contains(registry, requested) {
 		return requested
 	}
-	slog.Warn("rejected client-requested value not in allowlist; using default", "kind", kind, "requested", requested, "default", def)
+	slog.Warn("rejected client-requested value not in allowlist; using default",
+		"kind", kind,
+		"requested", TruncateRunes(requested, MaxLoggedValueRunes),
+		"default", def,
+	)
 	return def
 }

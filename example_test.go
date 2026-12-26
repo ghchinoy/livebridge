@@ -17,6 +17,8 @@ package livebridge_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 
 	"github.com/ghchinoy/livebridge"
@@ -89,4 +91,68 @@ func ExampleAlertBus() {
 	// Output:
 	// received: alert-1 Elevated 5xx rate
 	// has delimiter: true
+}
+
+func ExampleOriginPolicy() {
+	policy := livebridge.NewOriginPolicy("https://studio.example.com")
+
+	allowed := httptest.NewRequest(http.MethodGet, "https://api.example.com/ws", nil)
+	allowed.Host = "api.example.com"
+	allowed.Header.Set("Origin", "https://studio.example.com")
+
+	blocked := httptest.NewRequest(http.MethodGet, "https://api.example.com/ws", nil)
+	blocked.Host = "api.example.com"
+	blocked.Header.Set("Origin", "https://evil.example.net")
+
+	fmt.Println("allowed:", policy.Allows(allowed), "blocked:", policy.Allows(blocked))
+	// Output:
+	// allowed: true blocked: false
+}
+
+func ExampleNewFixedHandler() {
+	// Pass a real *livebridge.ClientPool from livebridge.NewClientPoolFromEnv() in production.
+	h := livebridge.NewFixedHandler(livebridge.FixedHandlerConfig{
+		Spec: livebridge.SessionSpec{
+			Mode:              livebridge.ModeAudio,
+			Model:             livebridge.DefaultGeminiAPIModel,
+			VoiceName:         "Puck",
+			SystemInstruction: "You are a concise voice assistant.",
+		},
+	})
+	mux := http.NewServeMux()
+	mux.Handle("GET /ws", h)
+	fmt.Println("handler ready:", h != nil)
+	// Output:
+	// handler ready: true
+}
+
+func ExampleNewDynamicHandler() {
+	h := livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
+		AllowedModels: []string{
+			livebridge.ModelGeminiLive1,
+			livebridge.ModelGemini38Live,
+		},
+		ClientOverridePolicy: livebridge.ClientOverridePolicy{
+			AllowVoiceAndLanguage: true,
+		},
+		Defaults: livebridge.SessionSpec{
+			Mode:      livebridge.ModeAudio,
+			Model:     livebridge.ModelGeminiLive1,
+			VoiceName: "Kore",
+		},
+	})
+	fmt.Println("dynamic handler ready:", h != nil)
+	// Output:
+	// dynamic handler ready: true
+}
+
+func ExampleRunHTTPServer() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Cancel immediately in this runnable doc example.
+
+	srv := livebridge.NewHTTPServer("127.0.0.1:0", http.NewServeMux())
+	err := livebridge.RunHTTPServer(ctx, srv)
+	fmt.Println("shutdown err:", err)
+	// Output:
+	// shutdown err: <nil>
 }
