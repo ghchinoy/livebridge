@@ -58,18 +58,142 @@ function a(t, n, r = e) {
 	let o = new URL(t, "http://livebridge.invalid");
 	return o.searchParams.set(a, i), `${o.pathname}${o.search}${o.hash}`;
 }
-// ts/avatar-image.ts
-var o = {
+// ts/vision-capture.ts
+async function o(e, t = .7) {
+	if (typeof e.toBlob == "function") {
+		let n = await new Promise((n) => {
+			e.toBlob((e) => n(e), "image/jpeg", t);
+		});
+		if (n) return new Promise((e) => {
+			let t = new FileReader();
+			t.onload = () => {
+				typeof t.result == "string" ? e(t.result.split(",")[1] ?? null) : e(null);
+			}, t.onerror = () => e(null), t.readAsDataURL(n);
+		});
+	}
+	return e.toDataURL("image/jpeg", t).split(",")[1] ?? null;
+}
+var s = class {
+	constructor(e = {}) {
+		this.isCameraActive = !1, this.isScreenShareActive = !1, this.cameraStream = null, this.cameraIntervalId = null, this.cameraInternalVideo = null, this.screenStream = null, this.screenIntervalId = null, this.screenInternalVideo = null, this.cameraToken = 0, this.screenToken = 0, this.callbacks = e;
+	}
+	stopAll() {
+		this.stopCamera(), this.stopScreenShare();
+	}
+	async toggleCamera(e, t) {
+		this.isCameraActive ? this.stopCamera() : await this.startCamera(e, t);
+	}
+	async startCamera(e, t) {
+		this.isScreenShareActive && this.stopScreenShare();
+		let n = ++this.cameraToken;
+		try {
+			let r = await navigator.mediaDevices.getUserMedia({ video: {
+				width: { ideal: 640 },
+				height: { ideal: 480 }
+			} });
+			if (n !== this.cameraToken) {
+				r.getTracks().forEach((e) => e.stop());
+				return;
+			}
+			this.cameraStream && this.cameraStream.getTracks().forEach((e) => e.stop()), this.cameraStream = r, this.isCameraActive = !0, this.callbacks.onStateChange?.();
+			let i = await t?.() ?? this.createHeadlessVideoElement("camera");
+			if (n !== this.cameraToken || (i.srcObject = this.cameraStream, await i.play().catch(() => {}), n !== this.cameraToken)) {
+				this.stopCamera();
+				return;
+			}
+			let a = document.createElement("canvas"), s = a.getContext("2d"), c = this.callbacks.intervalMs ?? 1e3, l = this.callbacks.jpegQuality ?? .7, u = !1;
+			this.cameraIntervalId = setInterval(async () => {
+				if (!(u || n !== this.cameraToken)) {
+					u = !0;
+					try {
+						let r = await t?.() ?? i;
+						if (n !== this.cameraToken || !r || !r.videoWidth || !r.videoHeight) return;
+						let c = r.videoWidth, u = r.videoHeight;
+						a.width !== c && (a.width = c), a.height !== u && (a.height = u), s?.drawImage(r, 0, 0, c, u);
+						let d = await o(a, l);
+						if (n !== this.cameraToken) return;
+						d && e(d);
+					} finally {
+						u = !1;
+					}
+				}
+			}, c);
+		} catch (e) {
+			this.stopCamera(), this.callbacks.onError?.("camera", e);
+		}
+	}
+	stopCamera() {
+		this.cameraToken++, this.cameraIntervalId &&= (clearInterval(this.cameraIntervalId), null), this.cameraInternalVideo &&= (this.cameraInternalVideo.srcObject = null, null), this.cameraStream &&= (this.cameraStream.getTracks().forEach((e) => e.stop()), null), this.isCameraActive && (this.isCameraActive = !1, this.callbacks.onStateChange?.());
+	}
+	async toggleScreenShare(e, t) {
+		this.isScreenShareActive ? this.stopScreenShare() : await this.startScreenShare(e, t);
+	}
+	async startScreenShare(e, t) {
+		this.isCameraActive && this.stopCamera();
+		let n = ++this.screenToken;
+		try {
+			let r = await navigator.mediaDevices.getDisplayMedia({
+				video: {
+					width: { ideal: 1280 },
+					height: { ideal: 720 }
+				},
+				audio: !1
+			});
+			if (n !== this.screenToken) {
+				r.getTracks().forEach((e) => e.stop());
+				return;
+			}
+			this.screenStream && this.screenStream.getTracks().forEach((e) => e.stop()), this.screenStream = r, this.isScreenShareActive = !0, this.callbacks.onStateChange?.();
+			let i = this.screenStream.getVideoTracks()[0];
+			i && (i.onended = () => {
+				this.stopScreenShare();
+			});
+			let a = await t?.() ?? this.createHeadlessVideoElement("screen");
+			if (n !== this.screenToken || (a.srcObject = this.screenStream, await a.play().catch(() => {}), n !== this.screenToken)) {
+				this.stopScreenShare();
+				return;
+			}
+			let s = document.createElement("canvas"), c = s.getContext("2d"), l = this.callbacks.intervalMs ?? 1e3, u = this.callbacks.jpegQuality ?? .7, d = this.callbacks.maxScreenDimension ?? 1280, f = !1;
+			this.screenIntervalId = setInterval(async () => {
+				if (!(f || n !== this.screenToken)) {
+					f = !0;
+					try {
+						let r = await t?.() ?? a;
+						if (n !== this.screenToken || !r || !r.videoWidth || !r.videoHeight) return;
+						let i = r.videoWidth, l = r.videoHeight;
+						(i > d || l > d) && (i > l ? (l = Math.round(l * d / i), i = d) : (i = Math.round(i * d / l), l = d)), s.width !== i && (s.width = i), s.height !== l && (s.height = l), c?.drawImage(r, 0, 0, i, l);
+						let f = await o(s, u);
+						if (n !== this.screenToken) return;
+						f && e(f);
+					} finally {
+						f = !1;
+					}
+				}
+			}, l);
+		} catch (e) {
+			this.stopScreenShare(), this.callbacks.onError?.("screen", e);
+		}
+	}
+	stopScreenShare() {
+		this.screenToken++, this.screenIntervalId &&= (clearInterval(this.screenIntervalId), null), this.screenInternalVideo &&= (this.screenInternalVideo.srcObject = null, null), this.screenStream &&= (this.screenStream.getTracks().forEach((e) => {
+			e.onended = null, e.stop();
+		}), null), this.isScreenShareActive && (this.isScreenShareActive = !1, this.callbacks.onStateChange?.());
+	}
+	createHeadlessVideoElement(e) {
+		let t = document.createElement("video");
+		return t.muted = !0, t.playsInline = !0, e === "camera" ? this.cameraInternalVideo = t : this.screenInternalVideo = t, t;
+	}
+}, c = {
 	width: 704,
 	height: 1280
-}, s = {
+}, l = {
 	width: 1280,
 	height: 704
 };
-function c(e, t) {
-	return e > t ? s : o;
+function u(e, t) {
+	return e > t ? l : c;
 }
-function l(e, t) {
+function d(e, t) {
 	return new Promise((n, r) => {
 		let i = typeof Blob < "u" && e instanceof Blob ? URL.createObjectURL(e) : null, a = new Image();
 		a.onload = () => n({
@@ -80,40 +204,44 @@ function l(e, t) {
 		}, a.src = i ?? e;
 	});
 }
-async function u(e, t, n, r = .9) {
-	let { img: i, objectUrl: a } = await l(e, "Failed to load avatar image");
+async function f(e, t, n, r = .9) {
+	let { img: i, objectUrl: a } = await d(e, "Failed to load avatar image");
 	try {
 		let e = t && n ? {
 			width: t,
 			height: n
-		} : c(i.width, i.height), a = document.createElement("canvas");
+		} : u(i.width, i.height), a = document.createElement("canvas");
 		a.width = e.width, a.height = e.height;
-		let o = a.getContext("2d");
-		if (!o) throw Error("Failed to get 2D canvas context");
-		let s = i.width / i.height, l = e.width / e.height, u = i.width, d = i.height, f = 0, p = 0;
-		return s > l ? (u = i.height * l, f = (i.width - u) / 2) : (d = i.width / l, p = (i.height - d) / 2), o.drawImage(i, f, p, u, d, 0, 0, e.width, e.height), a.toDataURL("image/jpeg", r);
+		let s = a.getContext("2d");
+		if (!s) throw Error("Failed to get 2D canvas context");
+		let c = i.width / i.height, l = e.width / e.height, d = i.width, f = i.height, p = 0, m = 0;
+		c > l ? (d = i.height * l, p = (i.width - d) / 2) : (f = i.width / l, m = (i.height - f) / 2), s.drawImage(i, p, m, d, f, 0, 0, e.width, e.height);
+		let h = await o(a, r);
+		return h === null ? a.toDataURL("image/jpeg", r) : `data:image/jpeg;base64,${h}`;
 	} finally {
 		a && URL.revokeObjectURL(a);
 	}
 }
-var d = u;
-async function f(e, t = 1024, n = .85) {
-	let { img: r, objectUrl: i } = await l(e, "Failed to load image for resize");
+var p = f;
+async function m(e, t = 1024, n = .85) {
+	let { img: r, objectUrl: i } = await d(e, "Failed to load image for resize");
 	try {
 		let i = r.width, a = r.height;
 		if (i <= t && a <= t && typeof e == "string") return e;
 		(i > t || a > t) && (i > a ? (a = Math.round(a * t / i), i = t) : (i = Math.round(i * t / a), a = t));
-		let o = document.createElement("canvas");
-		o.width = i, o.height = a;
-		let s = o.getContext("2d");
-		if (!s) throw Error("Failed to get 2D canvas context");
-		return s.drawImage(r, 0, 0, i, a), o.toDataURL("image/jpeg", n);
+		let s = document.createElement("canvas");
+		s.width = i, s.height = a;
+		let c = s.getContext("2d");
+		if (!c) throw Error("Failed to get 2D canvas context");
+		c.drawImage(r, 0, 0, i, a);
+		let l = await o(s, n);
+		return l === null ? s.toDataURL("image/jpeg", n) : `data:image/jpeg;base64,${l}`;
 	} finally {
 		i && URL.revokeObjectURL(i);
 	}
 }
 // ts/chime-synth.ts
-var p = {
+var h = {
 	soft: {
 		cutoffHz: 780,
 		peakGain: .032,
@@ -127,11 +255,11 @@ var p = {
 		includeUpperFourth: !1
 	}
 };
-function m(e, t = "soft") {
+function g(e, t = "soft") {
 	let n = (e ?? "").trim().toLowerCase();
 	return n === "soft" || n === "subtle" || n === "off" ? n : t;
 }
-var h = class {
+var _ = class {
 	constructor(e = "soft") {
 		this.mode = e;
 	}
@@ -148,7 +276,7 @@ var h = class {
 	}
 	playAmbientCue(e) {
 		if (this.mode === "off") return 0;
-		let t = p[this.mode], n = e.currentTime, r = e.createBiquadFilter();
+		let t = h[this.mode], n = e.currentTime, r = e.createBiquadFilter();
 		r.type = "lowpass", r.frequency.setValueAtTime(t.cutoffHz, n), r.Q.setValueAtTime(.7, n);
 		let i = e.createGain();
 		i.gain.setValueAtTime(1e-4, n), i.gain.exponentialRampToValueAtTime(t.peakGain, n + .06), i.gain.exponentialRampToValueAtTime(1e-4, n + t.durationSec);
@@ -169,7 +297,7 @@ var h = class {
 		let a = this.mode === "subtle" ? .01 : .02;
 		return i.gain.setValueAtTime(1e-4, t), i.gain.exponentialRampToValueAtTime(a, t + .05), i.gain.exponentialRampToValueAtTime(1e-4, t + .4), n.connect(r), r.connect(i), i.connect(e.destination), n.start(t), n.stop(t + .45), .4;
 	}
-}, g = 220, _ = 180, v = .045, y = .14, b = .05, ee = 2e3, x = "ga_debug_fmp4", S = class {
+}, v = 220, y = 180, b = .045, x = .14, S = .05, ee = 2e3, C = "ga_debug_fmp4", w = class {
 	constructor(e = {}) {
 		this.hasReceivedVideo = !1, this.configuredCodec = "avc1.42C020, mp4a.40.2", this.videoEl = null, this.mediaSource = null, this.sourceBuffer = null, this.bufferQueue = [], this.objectUrl = null, this.pendingTrimFuture = !1, this.preRollTimer = null, this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.isWaitingForData = !1, this.playInFlight = !1, this.autoplayWarningSurfaced = !1, this.chunksAppended = 0, this.waitingCount = 0, this.stalledCount = 0, this.seekingCount = 0, this.gapJumpCount = 0, this.preRollHoldCount = 0, this.lastChunkAtMs = null, this.lastInterArrivalMs = 0, this.maxInterArrivalMs = 0, this.maxQueueDepth = 0, this.debugTelemetryEnabled = !1, this.handleSourceOpen = () => {
 			this.initSourceBuffer();
@@ -194,8 +322,8 @@ var h = class {
 		}, this.handleVideoTimeUpdate = () => {
 			this.syncPlayheadAndPlayback();
 		}, this.handleStorage = (e) => {
-			this.callbacks.debugTelemetry || e.key !== x && e.key !== null || (this.debugTelemetryEnabled = e.key === x ? e.newValue === "1" : this.readDebugTelemetryEnabled());
-		}, this.callbacks = e, this.preRollMs = Math.max(0, e.preRollMs ?? g), this.maxPreRollWaitMs = Math.max(20, e.maxPreRollWaitMs ?? _), this.debugTelemetryEnabled = this.readDebugTelemetryEnabled();
+			this.callbacks.debugTelemetry || e.key !== C && e.key !== null || (this.debugTelemetryEnabled = e.key === C ? e.newValue === "1" : this.readDebugTelemetryEnabled());
+		}, this.callbacks = e, this.preRollMs = Math.max(0, e.preRollMs ?? v), this.maxPreRollWaitMs = Math.max(20, e.maxPreRollWaitMs ?? y), this.debugTelemetryEnabled = this.readDebugTelemetryEnabled();
 	}
 	get isAttached() {
 		return this.videoEl !== null;
@@ -290,7 +418,7 @@ var h = class {
 	readDebugTelemetryEnabled() {
 		if (this.callbacks.debugTelemetry) return !0;
 		try {
-			return typeof localStorage < "u" && localStorage.getItem(x) === "1";
+			return typeof localStorage < "u" && localStorage.getItem(C) === "1";
 		} catch {
 			return !1;
 		}
@@ -304,13 +432,13 @@ var h = class {
 	computeContiguousAheadFromRange(e, t, n) {
 		if (t < 0 || t >= e.length) return 0;
 		let r = Math.max(n, e.start(t)), i = e.end(t);
-		for (let n = t + 1; n < e.length && e.start(n) - i <= b; n++) i = e.end(n);
+		for (let n = t + 1; n < e.length && e.start(n) - i <= S; n++) i = e.end(n);
 		return Math.max(0, i - r);
 	}
 	computeBufferedAheadAt(e, t) {
 		for (let n = 0; n < e.length; n++) {
 			let r = e.start(n), i = e.end(n);
-			if (t >= r - b && t <= i) return this.computeContiguousAheadFromRange(e, n, t);
+			if (t >= r - S && t <= i) return this.computeContiguousAheadFromRange(e, n, t);
 		}
 		return 0;
 	}
@@ -360,18 +488,18 @@ var h = class {
 		let e = this.sourceBuffer.buffered, t = this.videoEl.currentTime, n = this.videoEl.paused, r = this.preRollMs / 1e3, i = -1, a = -1;
 		for (let r = 0; r < e.length; r++) {
 			let o = e.start(r), s = e.end(r);
-			if (t < o - b) {
+			if (t < o - S) {
 				a = r;
 				break;
 			}
-			if (t <= s + v) {
-				!(s - t <= .02 || !n && s - t <= y && (this.isWaitingForData || this.videoEl.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)) && s - t > .005 ? i = r : r + 1 < e.length && (a = r + 1);
+			if (t <= s + b) {
+				!(s - t <= .02 || !n && s - t <= x && (this.isWaitingForData || this.videoEl.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)) && s - t > .005 ? i = r : r + 1 < e.length && (a = r + 1);
 				break;
 			}
 		}
 		if (i !== -1) {
 			let a = this.computeContiguousAheadFromRange(e, i, t);
-			n ? a >= r || this.preRollBypassed || r <= 0 ? (this.clearPreRollTimer(), this.preRollHoldActive = !1, this.turnEnded || (this.preRollBypassed = !1), this.safePlay()) : this.armPreRollTimer() : (this.clearPreRollTimer(), this.preRollHoldActive = !1, this.turnEnded && this.isWaitingForData && this.videoEl.readyState <= HTMLMediaElement.HAVE_CURRENT_DATA && a > y && (this.isWaitingForData = !1, this.videoEl.currentTime = t));
+			n ? a >= r || this.preRollBypassed || r <= 0 ? (this.clearPreRollTimer(), this.preRollHoldActive = !1, this.turnEnded || (this.preRollBypassed = !1), this.safePlay()) : this.armPreRollTimer() : (this.clearPreRollTimer(), this.preRollHoldActive = !1, this.turnEnded && this.isWaitingForData && this.videoEl.readyState <= HTMLMediaElement.HAVE_CURRENT_DATA && a > x && (this.isWaitingForData = !1, this.videoEl.currentTime = t));
 		} else if (a !== -1) {
 			let n = e.start(a);
 			if (this.computeContiguousAheadFromRange(e, a, n) < r && !this.preRollBypassed && r > 0) {
@@ -392,10 +520,10 @@ var h = class {
 		}
 	}
 }, te = /[\p{L}\p{N}]-$/u, ne = /^[ \t]+[\p{L}\p{N}]/u;
-function C(e, t) {
+function T(e, t) {
 	return e ? t ? te.test(e) && ne.test(t) ? e + t.replace(/^[ \t]+/, "") : e + t : e : t;
 }
-function w(e) {
+function re(e) {
 	let t = typeof e.name == "string" ? e.name : "tool", n = typeof e.id == "string" ? e.id : void 0, r = e.args && typeof e.args == "object" ? e.args : {}, i = e.result && typeof e.result == "object" && !Array.isArray(e.result) ? e.result : void 0, a = typeof r.title == "string" && r.title.trim() ? r.title.trim() : t, o = typeof r.summary == "string" && r.summary.trim() ? r.summary.trim() : JSON.stringify(r), s = typeof r.category == "string" && r.category.trim() ? r.category.trim() : void 0, c = Array.isArray(r.items) ? r.items.filter((e) => typeof e == "string" && e.trim() !== "").map((e) => e.trim()) : void 0;
 	return {
 		type: "tool",
@@ -411,7 +539,7 @@ function w(e) {
 		}
 	};
 }
-var T = class {
+var E = class {
 	constructor() {
 		this.entries = [], this.activeStreams = /* @__PURE__ */ new Map();
 	}
@@ -451,7 +579,7 @@ var T = class {
 			else {
 				let i = {
 					type: n.type,
-					text: C(n.text, t),
+					text: T(n.text, t),
 					isPartial: !0,
 					streamId: e
 				};
@@ -497,7 +625,16 @@ var T = class {
 		return this.entries;
 	}
 	addToolCall(e) {
-		return this.entries = [...this.entries, w(e)], this.entries;
+		return this.entries = [...this.entries, re(e)], this.entries;
+	}
+	setToolCallResult(e, t) {
+		return e && (this.entries = this.entries.map((n) => n.type === "tool" && n.toolCard?.id === e ? {
+			...n,
+			toolCard: {
+				...n.toolCard,
+				result: t
+			}
+		} : n)), this.entries;
 	}
 	cancelToolCalls(e) {
 		let t = new Set(e);
@@ -538,7 +675,7 @@ var T = class {
 	}
 };
 // ts/live-socket.ts
-function re(e, t, n) {
+function ie(e, t, n) {
 	let r = t?.trim() || "";
 	return n.limitReachedAlreadySurfaced || r === "Session limit reached" ? n.limitReachedAlreadySurfaced ? null : {
 		kind: "limit",
@@ -554,14 +691,14 @@ function re(e, t, n) {
 		message: r ? `Session closed: ${r}` : "Connection to Gemini Live failed or was lost."
 	} : null;
 }
-function ie(e) {
+function ae(e) {
 	let t = atob(e), n = new Uint8Array(t.length);
 	for (let e = 0; e < t.length; e++) n[e] = t.charCodeAt(e);
 	return n.buffer;
 }
-var E = class {
+var D = class {
 	constructor() {
-		this.status = "Idle", this.isTerminating = !1, this.sessionMode = "", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.transcriptAssembler = new T(), this.ws = null, this.options = null, this.terminateTimeoutId = null, this.hasNotifiedDisconnect = !1, this.limitReached = !1, this.hadErrorEvent = !1, this.upstreamReady = !1;
+		this.status = "Idle", this.isTerminating = !1, this.sessionMode = "", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.transcriptAssembler = new E(), this.ws = null, this.options = null, this.terminateTimeoutId = null, this.hasNotifiedDisconnect = !1, this.limitReached = !1, this.hadErrorEvent = !1, this.upstreamReady = !1;
 	}
 	get isConnected() {
 		return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
@@ -589,7 +726,7 @@ var E = class {
 		}, n.onclose = (e) => {
 			if (this.ws !== n) return;
 			this.status = "Disconnected";
-			let t = re(e.code, e.reason, {
+			let t = ie(e.code, e.reason, {
 				limitReachedAlreadySurfaced: this.limitReached,
 				isTerminating: this.isTerminating,
 				hadErrorEvent: this.hadErrorEvent
@@ -681,7 +818,7 @@ var E = class {
 			let t = e.fields.filter((e) => typeof e == "string" && e.length > 0);
 			t.length > 0 && this.options?.onWarning?.(`Ignored disallowed session overrides: ${t.join(", ")}`);
 		} else if (t === "media_config" || t === "audio_config") this.options?.onMediaConfig?.(e);
-		else if (t === "audio" && typeof e.data == "string") this.options?.onBinaryFrame?.(ie(e.data));
+		else if (t === "audio" && typeof e.data == "string") this.options?.onBinaryFrame?.(ae(e.data));
 		else if (t === "transcript" || t === "output_transcript") {
 			let n = e.finished === !0 || e.finished === "true" || t === "transcript", r = typeof e.text == "string" ? e.text : "";
 			this.transcriptAssembler.appendTurn("assistant", r, n, !0), this.options?.onStateChange?.();
@@ -741,24 +878,32 @@ var E = class {
 				...typeof e.environmentId == "string" && e.environmentId ? { environmentId: e.environmentId } : {}
 			};
 			this.options?.onSandboxArtifact ? this.options.onSandboxArtifact(t, e) : this.options?.onCustomMessage?.(e);
+		} else if (t === "grounding_metadata") {
+			let t = {
+				...Array.isArray(e.webSearchQueries) ? { webSearchQueries: e.webSearchQueries.filter((e) => typeof e == "string") } : {},
+				...Array.isArray(e.imageSearchQueries) ? { imageSearchQueries: e.imageSearchQueries.filter((e) => typeof e == "string") } : {},
+				...Array.isArray(e.groundingChunks) ? { groundingChunks: e.groundingChunks.filter((e) => !!e && typeof e == "object" && !Array.isArray(e)) } : {},
+				...e.searchEntryPoint && typeof e.searchEntryPoint == "object" && !Array.isArray(e.searchEntryPoint) ? { searchEntryPoint: e.searchEntryPoint } : {}
+			};
+			this.options?.onGroundingMetadata ? this.options.onGroundingMetadata(t, e) : this.options?.onCustomMessage?.(e);
 		} else t === "pong" ? this.options?.onPong?.() : t === "status" && (e.error === "session_limit_reached" || e.message === "session_limit_reached") ? (this.limitReached = !0, this.status = "10m Session Limit Reached", this.options?.onWarning?.("10-minute session limit reached."), this.options?.onStateChange?.()) : this.options?.onCustomMessage?.(e);
 	}
 	notifyDisconnect() {
 		this.hasNotifiedDisconnect || (this.hasNotifiedDisconnect = !0, this.options?.onDisconnected?.());
 	}
-}, ae = Object.freeze({
+}, oe = Object.freeze({
 	transport: "websocket",
 	fullDuplex: !1,
 	supportsTextInput: !0,
 	supportsAvatar: !0,
 	supportsContextUpdate: !0,
 	supportsVisualHud: !1
-}), D = class {
-	constructor(e = new E()) {
+}), O = class {
+	constructor(e = new D()) {
 		this.kind = "websocket", this.client = e;
 	}
 	get capabilities() {
-		return ae;
+		return oe;
 	}
 	get status() {
 		return this.client.status;
@@ -826,10 +971,10 @@ var E = class {
 	}
 };
 // ts/rolling-captions.ts
-function O(e) {
+function se(e) {
 	return e === "user" ? "user" : "model";
 }
-var oe = class {
+var k = class {
 	constructor(e = {}) {
 		this.openStreams = /* @__PURE__ */ new Map(), this.lastBySpeaker = /* @__PURE__ */ new Map(), this.rowList = [], this.historyList = [], this.nextRowId = 1, this.maxRows = Math.max(1, e.maxRows ?? 3), this.silenceSplitMs = Math.max(0, e.silenceSplitMs ?? 900), this.maxWordsPerRow = Math.max(1, e.maxWordsPerRow ?? 13), this.now = e.now ?? (() => Date.now());
 	}
@@ -846,19 +991,19 @@ var oe = class {
 		let t = e?.event_type, n = e?.transcript_id;
 		if (!t || !n) return this.rows;
 		if (t === "output.transcript.start") this.openStreams.set(n, {
-			source: O(e.source),
+			source: se(e.source),
 			parts: []
 		});
 		else if (t === "output.transcript.delta" && e.text) {
 			let t = this.openStreams.get(n);
 			t || (t = {
-				source: O(e.source),
+				source: se(e.source),
 				parts: []
 			}, this.openStreams.set(n, t)), e.transcription_type === "interim" ? this.setInterim(t.source, e.text) : (t.parts.push(e.text), this.appendFinal(t.source, e.text));
 		} else if (t === "output.transcript.stop") {
 			let e = this.openStreams.get(n);
 			if (e) {
-				let t = e.parts.reduce(C, "").trim();
+				let t = e.parts.reduce(T, "").trim();
 				t && this.historyList.push({
 					timestampMs: this.now(),
 					source: e.source,
@@ -870,7 +1015,7 @@ var oe = class {
 	}
 	appendFinal(e, t) {
 		let n = this.now(), r = this.lastBySpeaker.get(e), i = r ? this.rowList.find((e) => e.id === r.rowId) : void 0, a = i ? i.text.trim().split(/\s+/).filter(Boolean).length : 0;
-		if (i && r && n - r.timestampMs < this.silenceSplitMs && a < this.maxWordsPerRow) return i.text = C(i.text, t), i.interim = "", this.lastBySpeaker.set(e, {
+		if (i && r && n - r.timestampMs < this.silenceSplitMs && a < this.maxWordsPerRow) return i.text = T(i.text, t), i.interim = "", this.lastBySpeaker.set(e, {
 			rowId: i.id,
 			timestampMs: n
 		}), i.id;
@@ -903,15 +1048,15 @@ var oe = class {
 			});
 		}
 	}
-}, se = "hud", ce = 46e3;
-function k(e) {
+}, ce = "hud", le = 46e3;
+function A(e) {
 	let t = e.endsWith("==") ? 2 : +!!e.endsWith("=");
 	return Math.floor(e.length * 3 / 4) - t;
 }
-function le(e) {
+function ue(e) {
 	return e.urgent === !0 || e.kind === "alert";
 }
-function ue(e, t, n, r) {
+function de(e, t, n, r) {
 	let i = t.split(/\s+/).filter(Boolean), a = [], o = "";
 	for (let t of i) {
 		let r = o ? `${o} ${t}` : t;
@@ -923,7 +1068,7 @@ function ue(e, t, n, r) {
 	}
 	return a;
 }
-var de = class {
+var et = class {
 	constructor(e, t = {}) {
 		this.lastQuality = 0, this.lastBytes = 0, this.canvas = null, this.intervalId = null, this.burstToken = 0, this.burstTimer = null, this.burstResolve = null, this.continuousCue = null, this.continuousFrame = null, this.sender = e, this.streamId = t.streamId ?? "hud", this.width = t.width ?? 640, this.height = t.height ?? 360, this.maxBytes = t.maxBytes ?? 46e3, this.intervalMs = t.intervalMs ?? 1e3, this.qualities = t.jpegQualities && t.jpegQualities.length > 0 ? [...t.jpegQualities] : [.72, .5], this.onWarning = t.onWarning;
 	}
@@ -936,17 +1081,17 @@ var de = class {
 		n.width = Math.max(1, Math.round(this.width * t)), n.height = Math.max(1, Math.round(this.height * t));
 		let r = n.getContext("2d");
 		if (!r) return n;
-		let i = le(e);
+		let i = ue(e);
 		r.save(), r.scale(t, t);
 		let a = this.width, o = this.height;
 		r.fillStyle = i ? "#b3001b" : "#0b1220", r.fillRect(0, 0, a, o), r.lineWidth = 16, r.strokeStyle = i ? "#ffd7dc" : "#4cc9f0", r.strokeRect(8, 8, a - 16, o - 16), r.textBaseline = "top", r.fillStyle = i ? "#ffffff" : "#9fe7ff", r.font = "bold 28px sans-serif";
 		let s = (e.title ?? (i ? "ALERT" : "CUE")).toUpperCase();
 		r.fillText(s, 40, 36), r.fillStyle = "#ffffff", r.font = "bold 44px sans-serif";
-		let c = ue(r, e.text, a - 80, 4), l = 86;
+		let c = de(r, e.text, a - 80, 4), l = 86;
 		for (let e of c) r.fillText(e, 40, l), l += 54;
 		if (e.detail) {
 			r.fillStyle = i ? "#ffe3e6" : "#b8c4d8", r.font = "26px sans-serif";
-			let t = ue(r, e.detail, a - 80, 1);
+			let t = de(r, e.detail, a - 80, 1);
 			r.fillText(t[0] ?? "", 40, o - 70);
 		}
 		return r.restore(), n;
@@ -956,7 +1101,7 @@ var de = class {
 		for (let n of [1, .5]) {
 			let r = this.renderCanvas(e, n), i = n === 1 ? this.qualities : [this.qualities.at(-1)];
 			for (let e of i) {
-				let n = r.toDataURL("image/jpeg", e), i = n.slice(n.indexOf(",") + 1), a = k(i);
+				let n = r.toDataURL("image/jpeg", e), i = n.slice(n.indexOf(",") + 1), a = A(i);
 				if (t = {
 					base64: i,
 					bytes: a,
@@ -1001,8 +1146,8 @@ var de = class {
 			this.burstResolve = null, e();
 		}
 	}
-}, et = new TextDecoder("utf-8");
-function tt(e) {
+}, j = new TextDecoder("utf-8");
+function M(e) {
 	let t = e.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n"), n = [];
 	for (let e = 0; e < t.length; e++) {
 		let r = t[e];
@@ -1017,30 +1162,30 @@ function tt(e) {
 	}
 	return n.length > 0 ? n.join("\r\n") + "\r\n" : "";
 }
-async function nt(e) {
-	return typeof e == "string" ? e : e instanceof ArrayBuffer ? et.decode(e) : ArrayBuffer.isView(e) ? et.decode(new Uint8Array(e.buffer, e.byteOffset, e.byteLength)) : typeof Blob < "u" && e instanceof Blob ? await e.text() : String(e);
+async function N(e) {
+	return typeof e == "string" ? e : e instanceof ArrayBuffer ? j.decode(e) : ArrayBuffer.isView(e) ? j.decode(new Uint8Array(e.buffer, e.byteOffset, e.byteLength)) : typeof Blob < "u" && e instanceof Blob ? await e.text() : String(e);
 }
-function A(e) {
+function P(e) {
 	let t = JSON.parse(e);
 	if (!t || typeof t != "object" || Array.isArray(t)) return [];
 	let n = t;
 	return Array.isArray(n.events) ? n.events.filter((e) => !!e && typeof e == "object" && !Array.isArray(e)) : [n];
 }
 // ts/live-webrtc.ts
-var j = "gemini-live-duplex-1", M = "X-Livebridge-Session", rt = 65536, it = .72, at = 1 << 20;
-function N(e) {
+var tt = "gemini-live-duplex-1", F = "X-Livebridge-Session", nt = 65536, rt = .72, it = 1 << 20;
+function I(e) {
 	return e !== null && (typeof e == "object" || typeof e == "function") && typeof e.then == "function";
 }
-function P(e) {
+function L(e) {
 	return typeof e == "string" ? e : "";
 }
-function ot(e) {
+function at(e) {
 	return typeof e == "number" && Number.isFinite(e) ? e : 0;
 }
-function F(e) {
+function R(e) {
 	return e && typeof e == "object" && !Array.isArray(e) ? e : null;
 }
-function I() {
+function z() {
 	return {
 		audioSeconds: 0,
 		audioVideoSeconds: 0,
@@ -1051,15 +1196,15 @@ function I() {
 		legs: 0
 	};
 }
-function L(e) {
+function B(e) {
 	return e instanceof Error ? e.message : String(e);
 }
-var R = class {
+var V = class {
 	constructor(e = {}) {
-		this.kind = "webrtc", this.transcriptAssembler = new T(), this.rollingCaptions = new oe(), this.status = "Idle", this.isTerminating = !1, this.sessionMode = "voice", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.options = {}, this.session = null, this.pc = null, this.clientDC = null, this.generation = 0, this.connectToken = 0, this.inbox = Promise.resolve(), this.micStream = null, this.micTrack = null, this.micMuted = !1, this.audioContext = null, this.rmsTimer = null, this.audioEl = null, this.muted = !1, this.videoSender = null, this.videoTrack = null, this.committedUsage = I(), this.legUsage = I(), this.legCount = 0, this.reconnecting = !1, this.tokenRevoked = !1, this.finalized = !1, this.notifiedDisconnect = !1, this.completionWaiter = null, this.terminateTimer = null, this.seenCalls = /* @__PURE__ */ new Set(), this.settings = e, e.audioElement && (this.audioEl = e.audioElement);
+		this.kind = "webrtc", this.transcriptAssembler = new E(), this.rollingCaptions = new k(), this.status = "Idle", this.isTerminating = !1, this.sessionMode = "voice", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.options = {}, this.session = null, this.pc = null, this.clientDC = null, this.generation = 0, this.connectToken = 0, this.inbox = Promise.resolve(), this.micStream = null, this.micTrack = null, this.micMuted = !1, this.audioContext = null, this.rmsTimer = null, this.audioEl = null, this.muted = !1, this.videoSender = null, this.videoTrack = null, this.committedUsage = z(), this.legUsage = z(), this.legCount = 0, this.reconnecting = !1, this.tokenRevoked = !1, this.finalized = !1, this.notifiedDisconnect = !1, this.completionWaiter = null, this.terminateTimer = null, this.seenCalls = /* @__PURE__ */ new Set(), this.settings = e, e.audioElement && (this.audioEl = e.audioElement);
 	}
 	get capabilities() {
-		let e = this.sessionModel === j;
+		let e = this.sessionModel.trim().startsWith("gemini-live-duplex");
 		return {
 			transport: "webrtc",
 			fullDuplex: e,
@@ -1099,27 +1244,35 @@ var R = class {
 	async connect(e) {
 		this.release(!1);
 		let t = ++this.connectToken;
-		this.options = e, this.finalized = !1, this.notifiedDisconnect = !1, this.tokenRevoked = !1, this.isTerminating = !1, this.status = "Connecting...", this.sessionModel = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.session = null, this.committedUsage = I(), this.legUsage = I(), this.legCount = 0, this.seenCalls.clear(), this.transcriptAssembler.reset(), this.rollingCaptions.reset(), this.options.onStateChange?.();
+		this.options = e, this.finalized = !1, this.notifiedDisconnect = !1, this.tokenRevoked = !1, this.isTerminating = !1, this.status = "Connecting...", this.sessionModel = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.session = null, this.committedUsage = z(), this.legUsage = z(), this.legCount = 0, this.seenCalls.clear(), this.transcriptAssembler.reset(), this.rollingCaptions.reset(), this.options.onStateChange?.();
 		try {
 			let n = e.endpoint ?? e.url;
 			if (!n) throw Error("LiveWebRTCTransport requires an endpoint.");
 			if (await this.openPeer(async (t) => {
-				let r = F(e.initialPayload) ?? {}, i = await this.resolveHeaders(), a = await this.postJson(n, {
+				let r = R(e.initialPayload) ?? {}, i = await this.resolveHeaders(), a = await this.postJson(n, {
 					...r,
 					offerSdp: t
 				}, i), o = {
-					interactionId: P(a.interactionId),
-					model: P(a.model),
-					sessionToken: P(a.sessionToken),
-					toolEndpoint: P(a.toolEndpoint),
-					reconnectEndpoint: P(a.reconnectEndpoint),
-					closeEndpoint: P(a.closeEndpoint),
+					interactionId: L(a.interactionId),
+					model: L(a.model),
+					sessionToken: L(a.sessionToken),
+					toolEndpoint: L(a.toolEndpoint),
+					reconnectEndpoint: L(a.reconnectEndpoint),
+					closeEndpoint: L(a.closeEndpoint),
 					serverTools: new Set(Array.isArray(a.serverTools) ? a.serverTools.filter((e) => typeof e == "string") : []),
-					authToken: P(a.authToken),
-					webrtcUrl: P(a.webrtcUrl)
+					authToken: L(a.authToken),
+					webrtcUrl: L(a.webrtcUrl)
 				};
-				if (this.session = o, this.sessionModel = o.model, this.resumptionHandle = o.interactionId, this.resumable = !!(o.reconnectEndpoint || o.authToken && o.webrtcUrl), Array.isArray(a.warnings)) for (let e of a.warnings) typeof e == "string" && e && this.options.onWarning?.(e);
-				let s = P(a.answerSdp);
+				if (this.session = o, this.sessionModel = o.model, this.resumptionHandle = o.interactionId, this.resumable = !!(o.reconnectEndpoint || o.authToken && o.webrtcUrl), Array.isArray(a.rejectedOverrides)) {
+					let e = a.rejectedOverrides.filter((e) => typeof e == "string" && e.length > 0);
+					e.length > 0 && this.options.onWarning?.(`Ignored disallowed session overrides: ${e.join(", ")}`);
+				}
+				if (Array.isArray(a.toolsRejected)) {
+					let e = a.toolsRejected.filter((e) => typeof e == "string" && e.length > 0);
+					e.length > 0 && this.options.onToolsRejected?.(e);
+				}
+				if (Array.isArray(a.warnings)) for (let e of a.warnings) typeof e == "string" && e && this.options.onWarning?.(e);
+				let s = L(a.answerSdp);
 				if (s) return s;
 				if (o.authToken && o.webrtcUrl) return this.directAnswer(t, o);
 				throw Error("Broker response had no answerSdp or authToken.");
@@ -1127,7 +1280,7 @@ var R = class {
 			this.legCount = 1, this.status = this.isConnected ? "Connected" : "Negotiating...", this.options.onStateChange?.();
 		} catch (e) {
 			if (t !== this.connectToken) return;
-			this.status = "Error connecting", this.options.onWarning?.(`WebRTC connection failed: ${L(e)}`), this.finalize("Error connecting");
+			this.status = "Error connecting", this.options.onWarning?.(`WebRTC connection failed: ${B(e)}`), this.finalize("Error connecting");
 		}
 	}
 	async openPeer(e, t) {
@@ -1151,13 +1304,13 @@ var R = class {
 		let o = await e(n.localDescription?.sdp ?? a.sdp ?? "");
 		t === this.connectToken && r === this.generation && await n.setRemoteDescription({
 			type: "answer",
-			sdp: tt(o)
+			sdp: M(o)
 		});
 	}
 	async directAnswer(e, t) {
 		let n = new URL(t.webrtcUrl, globalThis.location?.href);
 		n.searchParams.has("auth_token") || n.searchParams.set("auth_token", t.authToken);
-		let r = await this.postJson(n.toString(), { offer_sdp: e }), i = P(r.answer_sdp) || P(r.answerSdp);
+		let r = await this.postJson(n.toString(), { offer_sdp: e }), i = L(r.answer_sdp) || L(r.answerSdp);
 		if (!i) throw Error(":webrtc response had no answer_sdp.");
 		return i;
 	}
@@ -1166,7 +1319,7 @@ var R = class {
 	}
 	resolveHeaders(e = this.settings.headers, t = this.options.headers) {
 		let n = typeof e == "function" ? e() : e, r = typeof t == "function" ? t() : t;
-		return N(n) || N(r) ? Promise.all([n, r]).then(([e, t]) => ({
+		return I(n) || I(r) ? Promise.all([n, r]).then(([e, t]) => ({
 			...e ?? {},
 			...t ?? {}
 		})) : {
@@ -1190,7 +1343,7 @@ var R = class {
 			} catch {}
 			throw Error(`HTTP ${r.status}${e ? `: ${e}` : ""}`);
 		}
-		return F(await r.json()) ?? {};
+		return R(await r.json()) ?? {};
 	}
 	waitForIce(e) {
 		return e.iceGatheringState === "complete" ? Promise.resolve() : new Promise((t) => {
@@ -1221,15 +1374,15 @@ var R = class {
 	enqueue(e) {
 		this.inbox = this.inbox.then(async () => {
 			try {
-				let t = await nt(e);
-				for (let e of A(t)) this.handleEvent(e);
+				let t = await N(e);
+				for (let e of P(t)) this.handleEvent(e);
 			} catch (e) {
 				console.error("Error handling WebRTC event", e);
 			}
 		});
 	}
 	handleEvent(e) {
-		let t = P(e.event_type);
+		let t = L(e.event_type);
 		switch (t) {
 			case "output.transcript.start":
 			case "output.transcript.delta":
@@ -1252,7 +1405,7 @@ var R = class {
 				this.completionWaiter?.();
 				break;
 			case "interaction.status_update": {
-				let t = P(e.status);
+				let t = L(e.status);
 				t && (this.interactionStatus = t, this.options.onInteractionStatus?.(t), this.options.onStateChange?.());
 				break;
 			}
@@ -1260,8 +1413,8 @@ var R = class {
 				this.options.onProactiveAlert?.(e);
 				break;
 			case "error": {
-				let t = F(e.error);
-				this.options.onWarning?.(P(t?.message) || P(e.message) || "Live interaction error.");
+				let t = R(e.error);
+				this.options.onWarning?.(L(t?.message) || L(e.message) || "Live interaction error.");
 				break;
 			}
 			case "step.start":
@@ -1272,15 +1425,15 @@ var R = class {
 		}
 	}
 	handleTranscript(e, t) {
-		let n = P(t.transcript_id), r = t.source === "user" ? "user" : "assistant";
-		n && (e === "output.transcript.start" ? this.transcriptAssembler.startStreamTurn(n, r) : e === "output.transcript.delta" ? this.transcriptAssembler.appendStreamDelta(n, P(t.text), {
+		let n = L(t.transcript_id), r = t.source === "user" ? "user" : "assistant";
+		n && (e === "output.transcript.start" ? this.transcriptAssembler.startStreamTurn(n, r) : e === "output.transcript.delta" ? this.transcriptAssembler.appendStreamDelta(n, L(t.text), {
 			isInterim: t.transcription_type === "interim",
 			role: r
 		}) : this.transcriptAssembler.stopStreamTurn(n)), this.rollingCaptions.handleEvent(t), this.options.onStateChange?.();
 	}
 	handleUsage(e) {
-		let t = F(e.usage) ?? e, n = (...e) => {
-			for (let n of e) if (typeof t[n] == "number") return ot(t[n]);
+		let t = R(e.usage) ?? e, n = (...e) => {
+			for (let n of e) if (typeof t[n] == "number") return at(t[n]);
 			return 0;
 		};
 		this.legUsage = {
@@ -1296,12 +1449,12 @@ var R = class {
 		(this.options.onUsage ?? this.settings.onUsage)?.(r);
 	}
 	handleFunctionCall(e) {
-		let t = P(e.call_id) || P(e.id), n = P(e.name);
+		let t = L(e.call_id) || L(e.id), n = L(e.name);
 		if (!t || !n || this.seenCalls.has(t)) return;
 		this.seenCalls.add(t);
-		let r = F(e.arguments);
+		let r = R(e.arguments);
 		if (!r && typeof e.arguments == "string") try {
-			r = F(JSON.parse(e.arguments));
+			r = R(JSON.parse(e.arguments));
 		} catch {
 			r = null;
 		}
@@ -1318,21 +1471,27 @@ var R = class {
 		});
 	}
 	async relayServerTool(e, t, n, r) {
-		let i;
+		let i = performance.now(), a, o;
 		try {
-			let a = { ...await this.resolveHeaders() };
-			e.sessionToken && (a[M] = e.sessionToken);
-			let o = await this.postJson(e.toolEndpoint, {
+			let i = { ...await this.resolveHeaders() };
+			e.sessionToken && (i[F] = e.sessionToken);
+			let s = await this.postJson(e.toolEndpoint, {
 				interactionId: e.interactionId,
 				callId: t,
 				name: n,
 				args: r
-			}, a);
-			i = F(o.result) ?? o;
+			}, i);
+			typeof s.execMs == "number" && Number.isFinite(s.execMs) && (o = s.execMs), a = R(s.result) ?? s;
 		} catch (e) {
-			i = { error: L(e) };
+			a = { error: B(e) };
 		}
-		this.sendToolResult(t, n, i);
+		let s = Math.max(0, Math.round(performance.now() - i));
+		this.transcriptAssembler.setToolCallResult(t, a), this.options.onStateChange?.(), this.options.onToolTiming?.({
+			id: t,
+			name: n,
+			roundTripMs: s,
+			...o === void 0 ? {} : { execMs: o }
+		}), this.sendToolResult(t, n, a);
 	}
 	sendToolResult(e, t, n, r) {
 		this.sendPayload({
@@ -1357,14 +1516,14 @@ var R = class {
 		this.trySendVideoFrame(e, t, n);
 	}
 	get maxVideoFrameBytes() {
-		let e = this.pc?.sctp?.maxMessageSize ?? rt;
-		return Math.floor(e * it);
+		let e = this.pc?.sctp?.maxMessageSize ?? nt;
+		return Math.floor(e * rt);
 	}
 	trySendVideoFrame(e, t, n) {
 		let r = this.clientDC;
 		if (!r || r.readyState !== "open") return !1;
-		let i = k(e), a = this.maxVideoFrameBytes;
-		return i > a ? (this.options.onWarning?.(`Dropped ${n} video frame: ${i} bytes exceeds the ${a} byte DataChannel ceiling.`), !1) : r.bufferedAmount > at ? !1 : this.sendJson({
+		let i = A(e), a = this.maxVideoFrameBytes;
+		return i > a ? (this.options.onWarning?.(`Dropped ${n} video frame: ${i} bytes exceeds the ${a} byte DataChannel ceiling.`), !1) : r.bufferedAmount > it ? !1 : this.sendJson({
 			event_type: "input.video.append",
 			stream_id: n,
 			mime_type: t,
@@ -1373,7 +1532,7 @@ var R = class {
 	}
 	createHudChannel(e = {}) {
 		let t = e.streamId ?? "hud";
-		return new de((e, n) => this.trySendVideoFrame(e, "image/jpeg", n || t), {
+		return new et((e, n) => this.trySendVideoFrame(e, "image/jpeg", n || t), {
 			...e,
 			streamId: t
 		});
@@ -1402,7 +1561,7 @@ var R = class {
 			if (!this.micTrack) throw Error("no audio track");
 			e.addTrack(this.micTrack, this.micStream);
 		} catch (t) {
-			this.options.onWarning?.(`Microphone unavailable: ${L(t)}`), e.addTransceiver("audio", { direction: "recvonly" });
+			this.options.onWarning?.(`Microphone unavailable: ${B(t)}`), e.addTransceiver("audio", { direction: "recvonly" });
 		}
 	}
 	startMeter() {
@@ -1423,7 +1582,7 @@ var R = class {
 				this.emitRms(e);
 			}, this.settings.rmsIntervalMs ?? 50);
 		} catch (e) {
-			this.options.onWarning?.(`Mic metering unavailable: ${L(e)}`);
+			this.options.onWarning?.(`Mic metering unavailable: ${B(e)}`);
 		}
 	}
 	setMicMuted(e) {
@@ -1455,13 +1614,13 @@ var R = class {
 			if (this.sendJson({ event_type: "interaction.disconnect" }), this.commitLegUsage(), this.status = "Reconnecting...", this.options.onStateChange?.(), this.closePeer(), await this.openPeer(async (t) => {
 				if (e.reconnectEndpoint) {
 					let n = { ...await this.resolveHeaders() };
-					e.sessionToken && (n[M] = e.sessionToken);
+					e.sessionToken && (n[F] = e.sessionToken);
 					let r = await this.postJson(e.reconnectEndpoint, {
 						interactionId: e.interactionId,
 						offerSdp: t
-					}, n), i = P(r.sessionToken);
+					}, n), i = L(r.sessionToken);
 					i && (e.sessionToken = i);
-					let a = P(r.answerSdp);
+					let a = L(r.answerSdp);
 					if (!a) throw Error("Reconnect response had no answerSdp.");
 					return a;
 				}
@@ -1471,7 +1630,7 @@ var R = class {
 			this.legCount++, this.status = this.isConnected ? "Connected" : "Negotiating...", this.options.onStateChange?.();
 		} catch (e) {
 			if (t !== this.connectToken) return;
-			this.options.onWarning?.(`WebRTC reconnect failed: ${L(e)}`), this.finalize();
+			this.options.onWarning?.(`WebRTC reconnect failed: ${B(e)}`), this.finalize();
 		} finally {
 			this.reconnecting = !1;
 		}
@@ -1486,7 +1645,7 @@ var R = class {
 			thoughtTokens: e.thoughtTokens + t.thoughtTokens,
 			googleSearches: e.googleSearches + t.googleSearches,
 			legs: 0
-		}, this.legUsage = I();
+		}, this.legUsage = z();
 	}
 	terminate() {
 		if (this.isTerminating || this.finalized) return;
@@ -1517,7 +1676,7 @@ var R = class {
 		this.tokenRevoked = !0;
 		let t = this.fetcher(), n = e.closeEndpoint, r = e.sessionToken, i = (e) => {
 			let i = { ...e };
-			r && (i[M] = r);
+			r && (i[F] = r);
 			try {
 				Promise.resolve(t(n, {
 					method: "DELETE",
@@ -1528,7 +1687,7 @@ var R = class {
 		};
 		try {
 			let e = this.resolveHeaders();
-			N(e) ? e.then(i, () => {}) : i(e);
+			I(e) ? e.then(i, () => {}) : i(e);
 		} catch {}
 	}
 	detachVideo() {
@@ -1545,41 +1704,40 @@ var R = class {
 	releaseMic() {
 		this.rmsTimer !== null && (clearInterval(this.rmsTimer), this.rmsTimer = null, this.emitRms(0)), this.audioContext &&= (this.audioContext.close().catch(() => {}), null), this.micStream && this.micStream.getTracks().forEach((e) => e.stop()), this.micStream = null, this.micTrack = null;
 	}
-};
-// ts/pcm-mic.ts
-async function z() {
-	let e = new AudioContext({ sampleRate: 16e3 }), t = URL.createObjectURL(new Blob(["\n      class PcmProcessor extends AudioWorkletProcessor {\n        constructor() {\n          super();\n          this.bufferSize = 2048;\n          this.buffer = new Int16Array(this.bufferSize);\n          this.offset = 0;\n        }\n\n        process(inputs) {\n          const input = inputs[0];\n          if (input && input.length > 0) {\n            const channel = input[0];\n            for (let i = 0; i < channel.length; i++) {\n              const s = Math.max(-1, Math.min(1, channel[i]));\n              this.buffer[this.offset] = s < 0 ? s * 0x8000 : s * 0x7FFF;\n              this.offset++;\n\n              if (this.offset >= this.bufferSize) {\n                this.port.postMessage(this.buffer);\n                this.offset = 0;\n              }\n            }\n          }\n          return true;\n        }\n      }\n      registerProcessor('pcm-processor', PcmProcessor);\n    "], { type: "application/javascript" }));
+}, ot = "\n      class PcmProcessor extends AudioWorkletProcessor {\n        constructor() {\n          super();\n          this.bufferSize = 2048;\n          this.buffer = new Int16Array(this.bufferSize);\n          this.offset = 0;\n        }\n\n        process(inputs) {\n          const input = inputs[0];\n          if (input && input.length > 0) {\n            const channel = input[0];\n            for (let i = 0; i < channel.length; i++) {\n              const s = Math.max(-1, Math.min(1, channel[i]));\n              this.buffer[this.offset] = s < 0 ? s * 0x8000 : s * 0x7FFF;\n              this.offset++;\n\n              if (this.offset >= this.bufferSize) {\n                this.port.postMessage(this.buffer);\n                this.offset = 0;\n              }\n            }\n          }\n          return true;\n        }\n      }\n      registerProcessor('pcm-processor', PcmProcessor);\n    ";
+async function H(e = {}) {
+	let t = new AudioContext({ sampleRate: 16e3 }), n = e.workletUrl?.trim(), r = n || URL.createObjectURL(new Blob(["\n      class PcmProcessor extends AudioWorkletProcessor {\n        constructor() {\n          super();\n          this.bufferSize = 2048;\n          this.buffer = new Int16Array(this.bufferSize);\n          this.offset = 0;\n        }\n\n        process(inputs) {\n          const input = inputs[0];\n          if (input && input.length > 0) {\n            const channel = input[0];\n            for (let i = 0; i < channel.length; i++) {\n              const s = Math.max(-1, Math.min(1, channel[i]));\n              this.buffer[this.offset] = s < 0 ? s * 0x8000 : s * 0x7FFF;\n              this.offset++;\n\n              if (this.offset >= this.bufferSize) {\n                this.port.postMessage(this.buffer);\n                this.offset = 0;\n              }\n            }\n          }\n          return true;\n        }\n      }\n      registerProcessor('pcm-processor', PcmProcessor);\n    "], { type: "application/javascript" }));
 	try {
-		await e.audioWorklet.addModule(t);
-	} catch (t) {
-		throw e.close().catch(() => {}), t;
+		await t.audioWorklet.addModule(r);
+	} catch (e) {
+		throw t.close().catch(() => {}), e;
 	} finally {
-		URL.revokeObjectURL(t);
+		n || URL.revokeObjectURL(r);
 	}
-	return e;
+	return t;
 }
-var st = new Uint8Array(new Uint16Array([258]).buffer)[0] === 2, B = 8192;
-function V(e) {
+var st = new Uint8Array(new Uint16Array([258]).buffer)[0] === 2, U = 8192;
+function W(e) {
 	if (st) return new Uint8Array(e.buffer, e.byteOffset, e.byteLength);
 	let t = new ArrayBuffer(e.byteLength), n = new DataView(t);
 	for (let t = 0; t < e.length; t++) n.setInt16(t * 2, e[t], !0);
 	return new Uint8Array(t);
 }
-function H(e) {
+function G(e) {
 	let t = e.byteLength;
 	if (t === 0) return "";
 	if (function(e) {
 		return typeof e.toBase64 == "function";
 	}(e)) return e.toBase64();
-	if (t <= B) return btoa(String.fromCharCode.apply(null, e));
+	if (t <= U) return btoa(String.fromCharCode.apply(null, e));
 	let n = [];
-	for (let r = 0; r < t; r += B) {
-		let i = Math.min(r + B, t);
+	for (let r = 0; r < t; r += U) {
+		let i = Math.min(r + U, t);
 		n.push(String.fromCharCode.apply(null, e.subarray(r, i)));
 	}
 	return btoa(n.join(""));
 }
-function U(e) {
+function K(e) {
 	if (e.length === 0) return 0;
 	let t = 0;
 	for (let n = 0; n < e.length; n++) {
@@ -1588,7 +1746,7 @@ function U(e) {
 	}
 	return Math.min(1, Math.sqrt(t / e.length));
 }
-var W = class {
+var ct = class {
 	constructor(e = {}) {
 		this.isRecording = !1, this.isSoftMuted = !1, this.audioContext = null, this.audioWorkletNode = null, this.mediaStream = null, this.startToken = 0, this.callbacks = e;
 	}
@@ -1611,7 +1769,7 @@ var W = class {
 				return;
 			}
 			if (this.mediaStream && this.mediaStream.getTracks().forEach((e) => e.stop()), this.mediaStream = n, !this.audioContext) {
-				let e = await z();
+				let e = await H({ workletUrl: this.callbacks.workletUrl });
 				if (t !== this.startToken) {
 					e.close().catch(() => {}), this.stop({ emitAudioStreamEnd: !1 });
 					return;
@@ -1629,7 +1787,7 @@ var W = class {
 					return;
 				}
 				let n = t.data;
-				this.callbacks.onRmsLevel?.(U(n)), e(H(V(n)));
+				this.callbacks.onRmsLevel?.(K(n)), e(G(W(n)));
 			}, r.connect(this.audioWorkletNode), this.isRecording = !0, this.callbacks.onStateChange?.(!0);
 		} catch (e) {
 			this.stop({ emitAudioStreamEnd: !1 }), this.callbacks.onError?.(e);
@@ -1639,7 +1797,7 @@ var W = class {
 		let t = this.isRecording && !this.isSoftMuted;
 		this.startToken++, this.audioWorkletNode &&= (this.audioWorkletNode.port.onmessage = null, this.audioWorkletNode.disconnect(), null), this.mediaStream &&= (this.mediaStream.getTracks().forEach((e) => e.stop()), null), this.audioContext &&= (this.audioContext.close().catch(() => {}), null), this.isRecording && (this.isRecording = !1, this.callbacks.onStateChange?.(!1)), t && e?.emitAudioStreamEnd !== !1 && this.callbacks.onAudioStreamEnd?.();
 	}
-}, G = class {
+}, lt = class {
 	constructor(e = {}) {
 		this.hasReceivedAudio = !1, this.isMuted = !1, this.sampleRate = 24e3, this.audioContext = null, this.analyserNode = null, this.outputGainNode = null, this.audioQueue = [], this.activeSources = /* @__PURE__ */ new Set(), this.nextPlayTime = 0, this.callbacks = e;
 	}
@@ -1705,133 +1863,10 @@ var W = class {
 		}
 		e && this.activeSources.size > 0 && this.callbacks.onPlayingChange?.(!0);
 	}
-}, K = class {
+}, ut = class extends EventTarget {
 	constructor(e = {}) {
-		this.isCameraActive = !1, this.isScreenShareActive = !1, this.cameraStream = null, this.cameraIntervalId = null, this.cameraInternalVideo = null, this.screenStream = null, this.screenIntervalId = null, this.screenInternalVideo = null, this.cameraToken = 0, this.screenToken = 0, this.callbacks = e;
-	}
-	stopAll() {
-		this.stopCamera(), this.stopScreenShare();
-	}
-	async toggleCamera(e, t) {
-		this.isCameraActive ? this.stopCamera() : await this.startCamera(e, t);
-	}
-	async startCamera(e, t) {
-		this.isScreenShareActive && this.stopScreenShare();
-		let n = ++this.cameraToken;
-		try {
-			let r = await navigator.mediaDevices.getUserMedia({ video: {
-				width: { ideal: 640 },
-				height: { ideal: 480 }
-			} });
-			if (n !== this.cameraToken) {
-				r.getTracks().forEach((e) => e.stop());
-				return;
-			}
-			this.cameraStream && this.cameraStream.getTracks().forEach((e) => e.stop()), this.cameraStream = r, this.isCameraActive = !0, this.callbacks.onStateChange?.();
-			let i = await t?.() ?? this.createHeadlessVideoElement("camera");
-			if (n !== this.cameraToken || (i.srcObject = this.cameraStream, await i.play().catch(() => {}), n !== this.cameraToken)) {
-				this.stopCamera();
-				return;
-			}
-			let a = document.createElement("canvas"), o = a.getContext("2d"), s = this.callbacks.intervalMs ?? 1e3, c = this.callbacks.jpegQuality ?? .7, l = !1;
-			this.cameraIntervalId = setInterval(async () => {
-				if (!(l || n !== this.cameraToken)) {
-					l = !0;
-					try {
-						let r = await t?.() ?? i;
-						if (n !== this.cameraToken || !r || !r.videoWidth || !r.videoHeight) return;
-						let s = r.videoWidth, l = r.videoHeight;
-						a.width !== s && (a.width = s), a.height !== l && (a.height = l), o?.drawImage(r, 0, 0, s, l);
-						let u = await this.encodeCanvasJpeg(a, c);
-						if (n !== this.cameraToken) return;
-						u && e(u);
-					} finally {
-						l = !1;
-					}
-				}
-			}, s);
-		} catch (e) {
-			this.stopCamera(), this.callbacks.onError?.("camera", e);
-		}
-	}
-	stopCamera() {
-		this.cameraToken++, this.cameraIntervalId &&= (clearInterval(this.cameraIntervalId), null), this.cameraInternalVideo &&= (this.cameraInternalVideo.srcObject = null, null), this.cameraStream &&= (this.cameraStream.getTracks().forEach((e) => e.stop()), null), this.isCameraActive && (this.isCameraActive = !1, this.callbacks.onStateChange?.());
-	}
-	async toggleScreenShare(e, t) {
-		this.isScreenShareActive ? this.stopScreenShare() : await this.startScreenShare(e, t);
-	}
-	async startScreenShare(e, t) {
-		this.isCameraActive && this.stopCamera();
-		let n = ++this.screenToken;
-		try {
-			let r = await navigator.mediaDevices.getDisplayMedia({
-				video: {
-					width: { ideal: 1280 },
-					height: { ideal: 720 }
-				},
-				audio: !1
-			});
-			if (n !== this.screenToken) {
-				r.getTracks().forEach((e) => e.stop());
-				return;
-			}
-			this.screenStream && this.screenStream.getTracks().forEach((e) => e.stop()), this.screenStream = r, this.isScreenShareActive = !0, this.callbacks.onStateChange?.();
-			let i = this.screenStream.getVideoTracks()[0];
-			i && (i.onended = () => {
-				this.stopScreenShare();
-			});
-			let a = await t?.() ?? this.createHeadlessVideoElement("screen");
-			if (n !== this.screenToken || (a.srcObject = this.screenStream, await a.play().catch(() => {}), n !== this.screenToken)) {
-				this.stopScreenShare();
-				return;
-			}
-			let o = document.createElement("canvas"), s = o.getContext("2d"), c = this.callbacks.intervalMs ?? 1e3, l = this.callbacks.jpegQuality ?? .7, u = this.callbacks.maxScreenDimension ?? 1280, d = !1;
-			this.screenIntervalId = setInterval(async () => {
-				if (!(d || n !== this.screenToken)) {
-					d = !0;
-					try {
-						let r = await t?.() ?? a;
-						if (n !== this.screenToken || !r || !r.videoWidth || !r.videoHeight) return;
-						let i = r.videoWidth, c = r.videoHeight;
-						(i > u || c > u) && (i > c ? (c = Math.round(c * u / i), i = u) : (i = Math.round(i * u / c), c = u)), o.width !== i && (o.width = i), o.height !== c && (o.height = c), s?.drawImage(r, 0, 0, i, c);
-						let d = await this.encodeCanvasJpeg(o, l);
-						if (n !== this.screenToken) return;
-						d && e(d);
-					} finally {
-						d = !1;
-					}
-				}
-			}, c);
-		} catch (e) {
-			this.stopScreenShare(), this.callbacks.onError?.("screen", e);
-		}
-	}
-	stopScreenShare() {
-		this.screenToken++, this.screenIntervalId &&= (clearInterval(this.screenIntervalId), null), this.screenInternalVideo &&= (this.screenInternalVideo.srcObject = null, null), this.screenStream &&= (this.screenStream.getTracks().forEach((e) => {
-			e.onended = null, e.stop();
-		}), null), this.isScreenShareActive && (this.isScreenShareActive = !1, this.callbacks.onStateChange?.());
-	}
-	async encodeCanvasJpeg(e, t) {
-		if (typeof e.toBlob == "function") {
-			let n = await new Promise((n) => {
-				e.toBlob((e) => n(e), "image/jpeg", t);
-			});
-			if (n) return new Promise((e) => {
-				let t = new FileReader();
-				t.onload = () => {
-					typeof t.result == "string" ? e(t.result.split(",")[1] ?? null) : e(null);
-				}, t.onerror = () => e(null), t.readAsDataURL(n);
-			});
-		}
-		return e.toDataURL("image/jpeg", t).split(",")[1] ?? null;
-	}
-	createHeadlessVideoElement(e) {
-		let t = document.createElement("video");
-		return t.muted = !0, t.playsInline = !0, e === "camera" ? this.cameraInternalVideo = t : this.screenInternalVideo = t, t;
-	}
-}, ct = class extends EventTarget {
-	constructor(e = {}) {
-		super(), this.micRms = 0, this.lastWarning = "", this.attachedVideoEl = null, this.inFlightPageTools = /* @__PURE__ */ new Map(), this.hudChannels = /* @__PURE__ */ new Set(), this.connectGeneration = 0, this.preConnectStatus = "", this.ticketAbortController = null, this.authConfigCache = /* @__PURE__ */ new Map(), this.initOpts = e, this.mode = e.mode ?? "audio", e.transport ? (this.activeTransport = e.transport, e.transport instanceof D ? (this.socket = e.transport.client, this.socketTransport = e.transport) : (this.socket = new E(), this.socketTransport = new D(this.socket))) : (this.socket = new E(), this.socketTransport = new D(this.socket), this.activeTransport = this.socketTransport), this.chime = new h(e.chimePreset ?? "soft"), this.toolHost = e.toolHost ?? null, this.mic = new W({
+		super(), this.micRms = 0, this.lastWarning = "", this.attachedVideoEl = null, this.inFlightPageTools = /* @__PURE__ */ new Map(), this.hudChannels = /* @__PURE__ */ new Set(), this.connectGeneration = 0, this.preConnectStatus = "", this.ticketAbortController = null, this.authConfigCache = /* @__PURE__ */ new Map(), this.initOpts = e, this.mode = e.mode ?? "audio", e.transport ? (this.activeTransport = e.transport, e.transport instanceof O ? (this.socket = e.transport.client, this.socketTransport = e.transport) : (this.socket = new D(), this.socketTransport = new O(this.socket))) : (this.socket = new D(), this.socketTransport = new O(this.socket), this.activeTransport = this.socketTransport), this.chime = new _(e.chimePreset ?? "soft"), this.toolHost = e.toolHost ?? null, this.mic = new ct({
+			workletUrl: e.workletUrl,
 			onStateChange: () => {
 				this.mic.isRecording || (this.micRms = 0), this.emitChange();
 			},
@@ -1845,10 +1880,10 @@ var W = class {
 			onAudioStreamEnd: () => {
 				this.activeTransport.isConnected && !this.activeTransport.isTerminating && this.activeTransport.sendAudioStreamEnd();
 			}
-		}), this.pcmPlayer = new G({
+		}), this.pcmPlayer = new lt({
 			onStateChange: () => this.emitChange(),
 			onPlayingChange: () => this.emitChange()
-		}), this.fmp4Player = new S({
+		}), this.fmp4Player = new w({
 			onFirstChunk: () => {
 				this.onFirstVideoChunkCb?.(), this.emitChange();
 			},
@@ -1858,7 +1893,7 @@ var W = class {
 			onError: (e) => {
 				this.initOpts.onError?.("video", e);
 			}
-		}), this.vision = new K({
+		}), this.vision = new s({
 			intervalMs: e.visionIntervalMs ?? 1e3,
 			onStateChange: () => this.emitChange(),
 			onError: (e, t) => {
@@ -1889,10 +1924,10 @@ var W = class {
 		return this.activeTransport.transcript;
 	}
 	get rollingCaptions() {
-		return this.activeTransport instanceof R ? this.activeTransport.rollingCaptions : null;
+		return this.activeTransport instanceof V ? this.activeTransport.rollingCaptions : null;
 	}
 	get usage() {
-		return this.activeTransport instanceof R ? this.activeTransport.usage : null;
+		return this.activeTransport instanceof V ? this.activeTransport.usage : null;
 	}
 	get sessionModel() {
 		return this.activeTransport.sessionModel;
@@ -1910,10 +1945,10 @@ var W = class {
 		return this.activeTransport.resumable;
 	}
 	get isRecording() {
-		return this.activeTransport instanceof R ? this.activeTransport.isConnected && !this.activeTransport.isMicMuted : this.mic.isRecording;
+		return this.activeTransport instanceof V ? this.activeTransport.isConnected && !this.activeTransport.isMicMuted : this.mic.isRecording;
 	}
 	get isMuted() {
-		return this.activeTransport instanceof R ? this.activeTransport.isMuted : this.mode === "avatar" ? this.attachedVideoEl?.muted ?? !1 : this.pcmPlayer.isMuted;
+		return this.activeTransport instanceof V ? this.activeTransport.isMuted : this.mode === "avatar" ? this.attachedVideoEl?.muted ?? !1 : this.pcmPlayer.isMuted;
 	}
 	get isCameraActive() {
 		return this.vision.isCameraActive;
@@ -1925,17 +1960,17 @@ var W = class {
 		this.attachedVideoEl = e, e ? this.fmp4Player.attach(e) : this.fmp4Player.destroy();
 	}
 	createHudChannel(e) {
-		if (this.activeTransport instanceof R) {
+		if (this.activeTransport instanceof V) {
 			let t = this.activeTransport.createHudChannel(e);
 			return this.hudChannels.add(t), t;
 		}
 		return null;
 	}
 	async setVideoTrack(e) {
-		this.activeTransport instanceof R && (await this.activeTransport.setVideoTrack(e), this.emitChange());
+		this.activeTransport instanceof V && (await this.activeTransport.setVideoTrack(e), this.emitChange());
 	}
 	resolveTransportKind(e) {
-		return e.transport === "webrtc" || e.transport === "websocket" ? e.transport : e.transport === "auto" ? e.duplex !== void 0 || e.webrtc !== void 0 || typeof e.endpoint == "string" && e.endpoint.startsWith("/api/") || e.initialPayload?.liveModel === "gemini-live-duplex-1" ? "webrtc" : "websocket" : this.initOpts.transport?.kind === "webrtc" ? "webrtc" : "websocket";
+		return e.transport === "webrtc" || e.transport === "websocket" ? e.transport : e.transport === "auto" ? e.duplex !== void 0 || e.webrtc !== void 0 || typeof e.endpoint == "string" && e.endpoint.startsWith("/api/") || typeof e.initialPayload?.liveModel == "string" && e.initialPayload.liveModel.trim().startsWith("gemini-live-duplex") ? "webrtc" : "websocket" : this.initOpts.transport?.kind === "webrtc" ? "webrtc" : "websocket";
 	}
 	handleRmsLevel(e) {
 		this.micRms = e, this.initOpts.onRmsLevel?.(e), this.dispatchEvent(new CustomEvent("rms", { detail: e }));
@@ -1963,13 +1998,13 @@ var W = class {
 		}, o = (t) => {
 			e.webrtc?.onStep?.(t), e.onStep?.(t), this.dispatchEvent(new CustomEvent("step", { detail: t }));
 		};
-		this.resolveTransportKind(e) === "webrtc" ? (this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new R({
+		this.resolveTransportKind(e) === "webrtc" ? (this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new V({
 			...e.webrtc,
 			onRmsLevel: n,
 			onUsage: i,
 			onStep: o
 		})) : this.activeTransport.kind !== "websocket" && (this.activeTransport.cleanup(), this.activeTransport = this.socketTransport);
-		let s = this.activeTransport instanceof R ? this.activeTransport : null;
+		let s = this.activeTransport instanceof V ? this.activeTransport : null;
 		s && (this.mic.stop({ emitAudioStreamEnd: !1 }), s.setMicMuted(e.autoStartMic === !1)), e.videoElement === void 0 ? !s && this.mode === "avatar" && this.attachedVideoEl && this.fmp4Player.attach(this.attachedVideoEl) : this.attachVideoElement(e.videoElement), !s && this.mode === "audio" && this.pcmPlayer.init(24e3);
 		let c = {};
 		e.thinkingBudget !== void 0 && (c.thinkingBudget = e.thinkingBudget), e.thinkingLevel !== void 0 && (c.thinkingLevel = e.thinkingLevel), e.includeThoughts !== void 0 && (c.includeThoughts = e.includeThoughts), e.sessionResumption !== void 0 && (c.sessionResumption = e.sessionResumption), e.resumptionHandle !== void 0 && (c.resumptionHandle = e.resumptionHandle), e.resumptionTransparent !== void 0 && (c.resumptionTransparent = e.resumptionTransparent), e.turnCoverage !== void 0 && (c.turnCoverage = e.turnCoverage), e.mediaResolution !== void 0 && (c.mediaResolution = e.mediaResolution), e.duplex && (e.duplex.backchannel && (c.backchannel = e.duplex.backchannel), e.duplex.interruption && (c.interruption = e.duplex.interruption), e.duplex.silentSeedInput !== void 0 && (c.silentSeedInput = e.duplex.silentSeedInput), e.duplex.enableVisualHud !== void 0 && (c.enableVisualHud = e.duplex.enableVisualHud), e.duplex.greetFirst !== void 0 && (c.greetFirst = e.duplex.greetFirst), e.duplex.standbyIdleTimeoutSeconds !== void 0 && (c.standbyIdleTimeoutSeconds = e.duplex.standbyIdleTimeoutSeconds));
@@ -2048,6 +2083,9 @@ var W = class {
 			onSandboxArtifact: (t, n) => {
 				e.onSandboxArtifact ? e.onSandboxArtifact(t) : n && e.onCustomMessage?.(n), this.dispatchEvent(new CustomEvent("sandboxartifact", { detail: t }));
 			},
+			onGroundingMetadata: (t, n) => {
+				e.onGroundingMetadata ? e.onGroundingMetadata(t) : n && e.onCustomMessage?.(n), this.dispatchEvent(new CustomEvent("grounding", { detail: t }));
+			},
 			onPong: e.onPong,
 			onInterrupted: () => {
 				this.mode === "avatar" ? this.fmp4Player.flushAndAbort() : this.pcmPlayer.flushAndInterrupt();
@@ -2071,7 +2109,7 @@ var W = class {
 				e.onGoAway?.(t), this.dispatchEvent(new CustomEvent("goaway", { detail: t }));
 			},
 			onProactiveAlert: (t) => {
-				if (this.mode === "audio" && !(this.activeTransport instanceof R) && (this.pcmPlayer.init(24e3), this.pcmPlayer.context)) {
+				if (this.mode === "audio" && !(this.activeTransport instanceof V) && (this.pcmPlayer.init(24e3), this.pcmPlayer.context)) {
 					let e = this.chime.playAmbientCue(this.pcmPlayer.context);
 					this.pcmPlayer.deferPlayback(e);
 				}
@@ -2104,16 +2142,16 @@ var W = class {
 		t === this.connectGeneration && !s && e.autoStartMic !== !1 && await this.startMic();
 	}
 	async startMic() {
-		this.activeTransport instanceof R ? (this.activeTransport.setMicMuted(!1), this.emitChange()) : await this.mic.start((e) => this.activeTransport.sendAudioChunk(e));
+		this.activeTransport instanceof V ? (this.activeTransport.setMicMuted(!1), this.emitChange()) : await this.mic.start((e) => this.activeTransport.sendAudioChunk(e));
 	}
 	stopMic() {
-		this.activeTransport instanceof R ? (this.activeTransport.setMicMuted(!0), this.emitChange()) : this.mic.stop();
+		this.activeTransport instanceof V ? (this.activeTransport.setMicMuted(!0), this.emitChange()) : this.mic.stop();
 	}
 	async toggleMic() {
-		this.activeTransport instanceof R ? (this.activeTransport.setMicMuted(!this.activeTransport.isMicMuted), this.emitChange()) : await this.mic.toggle((e) => this.activeTransport.sendAudioChunk(e));
+		this.activeTransport instanceof V ? (this.activeTransport.setMicMuted(!this.activeTransport.isMicMuted), this.emitChange()) : await this.mic.toggle((e) => this.activeTransport.sendAudioChunk(e));
 	}
 	setMuted(e) {
-		this.activeTransport instanceof R && this.activeTransport.setMuted(e), this.pcmPlayer.setMuted(e), this.attachedVideoEl && (this.attachedVideoEl.muted = e), this.emitChange();
+		this.activeTransport instanceof V && this.activeTransport.setMuted(e), this.pcmPlayer.setMuted(e), this.attachedVideoEl && (this.attachedVideoEl.muted = e), this.emitChange();
 	}
 	toggleMute() {
 		this.setMuted(!this.isMuted);
@@ -2226,7 +2264,7 @@ var W = class {
 	emitChange() {
 		this.initOpts.onStateChange?.(), this.dispatchEvent(new Event("change"));
 	}
-}, lt = "https://www.gstatic.com/pantheon/images/aiplatform/vertex_ai_studio/avatars", ut = "gemini-3.8-live", dt = "gemini-live-1", en = "gemini-live-duplex-1", tn = "gemini-4-live", nn = ut, rn = dt, an = nn, on = [
+}, dt = "https://www.gstatic.com/pantheon/images/aiplatform/vertex_ai_studio/avatars", en = "gemini-3.8-live", tn = "gemini-live-1", nn = "gemini-live-duplex-1", rn = "gemini-4-live", an = en, on = tn, sn = an, cn = [
 	"Ben",
 	"Carmen",
 	"Ingrid",
@@ -2238,7 +2276,7 @@ var W = class {
 	"Piper",
 	"Sam",
 	"Vera"
-], sn = /* @__PURE__ */ "Achernar.Achird.Algenib.Algieba.Alnilam.Aoede.Autonoe.Callirrhoe.Charon.Despina.Enceladus.Erinome.Fenrir.Gacrux.Iapetus.Kore.Laomedeia.Leda.Orus.Puck.Pulcherrima.Rasalgethi.Sadachbia.Sadaltager.Schedar.Sulafat.Umbriel.Vindemiatrix.Zephyr.Zubenelgenubi".split("."), cn = {
+], ln = /* @__PURE__ */ "Achernar.Achird.Algenib.Algieba.Alnilam.Aoede.Autonoe.Callirrhoe.Charon.Despina.Enceladus.Erinome.Fenrir.Gacrux.Iapetus.Kore.Laomedeia.Leda.Orus.Puck.Pulcherrima.Rasalgethi.Sadachbia.Sadaltager.Schedar.Sulafat.Umbriel.Vindemiatrix.Zephyr.Zubenelgenubi".split("."), un = {
 	Ben: "Puck",
 	Carmen: "Laomedeia",
 	Ingrid: "Kore",
@@ -2251,20 +2289,20 @@ var W = class {
 	Sam: "Schedar",
 	Vera: "Erinome"
 };
-function ln(e) {
-	return on.includes(e.trim());
-}
-function un(e) {
-	return sn.includes(e.trim());
-}
 function dn(e) {
-	return cn[e.trim()] ?? "";
+	return cn.includes(e.trim());
 }
 function er(e) {
-	let t = e.trim().toLowerCase();
-	return `${lt}/${t === "carmen" ? "carmen_2.png" : `${t}.png`}`;
+	return ln.includes(e.trim());
 }
-var tr = Object.freeze({
+function tr(e) {
+	return un[e.trim()] ?? "";
+}
+function nr(e) {
+	let t = e.trim().toLowerCase();
+	return `${dt}/${t === "carmen" ? "carmen_2.png" : `${t}.png`}`;
+}
+var rr = Object.freeze({
 	responsiveAssistant: Object.freeze({
 		backchannel: "LOW",
 		interruption: "HIGH"
@@ -2281,24 +2319,24 @@ var tr = Object.freeze({
 		backchannel: "HIGH",
 		interruption: "HIGH"
 	})
-}), nr = Object.freeze({
+}), ir = Object.freeze({
 	user: "You",
 	assistant: "Assistant",
 	tool: "Tool"
 });
 function q(e, t) {
-	return t?.[e]?.trim() || (nr[e] ?? "Assistant");
+	return t?.[e]?.trim() || (ir[e] ?? "Assistant");
 }
-var rr = /* @__PURE__ */ new WeakMap();
-function ir(e) {
+var ar = /* @__PURE__ */ new WeakMap();
+function or(e) {
 	return e.interimText ? e.text ? `${e.text} ${e.interimText}` : e.interimText : e.text;
 }
-function ar(e, t) {
+function sr(e, t) {
 	e.getAttribute("role") !== "log" && e.setAttribute("role", "log"), e.getAttribute("aria-live") !== "polite" && e.setAttribute("aria-live", "polite"), e.getAttribute("aria-relevant") !== "additions text" && e.setAttribute("aria-relevant", "additions text"), e.hasAttribute("aria-atomic") && e.removeAttribute("aria-atomic");
 	let n = t.ariaLabel ?? "Conversation transcript";
 	t.ariaLabel === void 0 && e.hasAttribute("aria-label") || e.setAttribute("aria-label", n), t.focusable !== !1 && !e.hasAttribute("tabindex") && e.setAttribute("tabindex", "0");
 }
-function or(e, t, n, r) {
+function cr(e, t, n, r) {
 	let i = r.turnClassName ?? "turn", a = r.speakerClassName ?? "turn-speaker", o = r.textClassName ?? "turn-text", s = e.createElement("div");
 	s.className = `${i} ${t.type}`, s.dataset.speaker = t.type, t.isPartial && (s.dataset.partial = "true");
 	let c = e.createElement("div");
@@ -2309,7 +2347,7 @@ function or(e, t, n, r) {
 		textElement: l
 	};
 }
-function sr(e) {
+function lr(e) {
 	return e instanceof HTMLElement ? {
 		element: e,
 		textElement: e.querySelector("[data-transcript-text]") ?? e
@@ -2318,10 +2356,10 @@ function sr(e) {
 		textElement: e.textElement ?? e.element.querySelector("[data-transcript-text]") ?? e.element
 	};
 }
-function cr(e, t, n = {}) {
-	ar(e, n);
-	let r = rr.get(e);
-	r || (r = { rendered: [] }, rr.set(e, r));
+function ur(e, t, n = {}) {
+	sr(e, n);
+	let r = ar.get(e);
+	r || (r = { rendered: [] }, ar.set(e, r));
 	let i = t.length < r.rendered.length || r.rendered.some((e, n) => e.type !== t[n]?.type);
 	if (i) {
 		for (let e of r.rendered) e.element.remove();
@@ -2329,7 +2367,7 @@ function cr(e, t, n = {}) {
 	}
 	let a = i && t.length > 0;
 	for (let e = 0; e < r.rendered.length; e++) {
-		let i = t[e], o = r.rendered[e], s = ir(i), c = !!i.isPartial;
+		let i = t[e], o = r.rendered[e], s = or(i), c = !!i.isPartial;
 		if (o.text !== s || o.isPartial !== c) {
 			let t = {
 				index: e,
@@ -2340,11 +2378,11 @@ function cr(e, t, n = {}) {
 		}
 	}
 	for (let i = r.rendered.length; i < t.length; i++) {
-		let o = t[i], s = ir(o), c = {
+		let o = t[i], s = or(o), c = {
 			index: i,
 			speakerLabel: q(o.type, n.labels),
 			text: s
-		}, l = n.renderItem ? sr(n.renderItem(o, c)) : or(e.ownerDocument, o, c, n);
+		}, l = n.renderItem ? lr(n.renderItem(o, c)) : cr(e.ownerDocument, o, c, n);
 		o.isPartial ? l.element.dataset.partial = "true" : delete l.element.dataset.partial, e.appendChild(l.element), r.rendered.push({
 			element: l.element,
 			textElement: l.textElement ?? null,
@@ -2358,14 +2396,14 @@ function cr(e, t, n = {}) {
 		t.scrollTop = t.scrollHeight;
 	}
 }
-var lr = /* @__PURE__ */ new WeakMap();
-function ur(e, t, n = {}) {
-	ar(e, {
+var dr = /* @__PURE__ */ new WeakMap();
+function ei(e, t, n = {}) {
+	sr(e, {
 		ariaLabel: n.ariaLabel ?? "Live captions",
 		focusable: n.focusable
 	});
-	let r = lr.get(e);
-	r || (r = /* @__PURE__ */ new Map(), lr.set(e, r));
+	let r = dr.get(e);
+	r || (r = /* @__PURE__ */ new Map(), dr.set(e, r));
 	let i = n.rowClassName ?? "cap-row", a = n.speakerClassName ?? "who", o = n.interimClassName ?? "interim", s = e.ownerDocument, c = new Set(t.map((e) => e.id));
 	for (let [e, t] of r) c.has(e) || (t.element.remove(), r.delete(e));
 	for (let c of t) {
@@ -2395,32 +2433,35 @@ function ur(e, t, n = {}) {
 }
 // ts/webmcp-host.ts
 function J(e = typeof document < "u" ? document : void 0, t = typeof window < "u" ? window : void 0) {
-	let n = t ? t.toolManager : void 0, r = n && typeof n.registerTool == "function" ? n : void 0, i = e ? e.modelContext : void 0, a = i && typeof i.getTools == "function" ? i : void 0;
+	let n = t ? t.toolManager : void 0, r = n && typeof n.registerTool == "function" ? n : void 0, i = t ? t.ToolSource : void 0, a = typeof i == "function" ? i : null, o = e ? e.modelContext : void 0, s = o && typeof o.getTools == "function" ? o : void 0;
 	return r ? {
 		surface: "window.toolManager",
 		toolManager: r,
-		modelContext: typeof r.getTools == "function" ? r : a ?? null,
+		modelContext: typeof r.getTools == "function" ? r : s ?? null,
+		toolSourceCtor: a,
 		host: r
-	} : a && typeof a.registerTool == "function" ? {
+	} : s && typeof s.registerTool == "function" ? {
 		surface: "document.modelContext",
 		toolManager: null,
-		modelContext: a,
-		host: a
+		modelContext: s,
+		toolSourceCtor: a,
+		host: s
 	} : {
 		surface: "fallback",
 		toolManager: null,
 		modelContext: null,
+		toolSourceCtor: null,
 		host: null
 	};
 }
-function dr(e = typeof document < "u" ? document : void 0, t = typeof window < "u" ? window : void 0) {
+function ti(e = typeof document < "u" ? document : void 0, t = typeof window < "u" ? window : void 0) {
 	return J(e, t).modelContext;
 }
 var Y = class extends Error {
 	constructor(e) {
 		super(e), this.name = "WebmcpToolError";
 	}
-}, ei = class extends Event {
+}, ni = class extends Event {
 	constructor(e, t, n, r, i, a) {
 		super("call"), this.caller = e, this.name = t, this.args = n, this.result = r, this.ms = i, this.imageDataUrl = a;
 	}
@@ -2432,7 +2473,7 @@ var Y = class extends Error {
 function Z(e) {
 	return JSON.stringify(e, (e, t) => t && typeof t == "object" && !Array.isArray(t) ? Object.fromEntries(Object.entries(t).sort(([e], [t]) => e < t ? -1 : +(e > t))) : t);
 }
-function ti(e) {
+function ri(e) {
 	let t = {
 		...e.readOnly ? { readOnlyHint: !0 } : {},
 		...e.consequential ? { consequentialHint: !0 } : {},
@@ -2450,8 +2491,8 @@ function Q(e) {
 	}
 	return t && typeof t == "object" && !Array.isArray(t) ? t : null;
 }
-var ni = /parse input arguments|not of type 'object'/i;
-function ri(e, t) {
+var ii = /parse input arguments|not of type 'object'/i;
+function ai(e, t) {
 	return e.source === void 0 ? e.window === void 0 || e.window === t : e.source === t;
 }
 function $(e) {
@@ -2470,10 +2511,10 @@ function $(e) {
 		annotations: t.annotations
 	};
 }
-function ii(e) {
-	return typeof e == "object" && !!e && typeof e.registerTool != "function" && typeof e.getTools != "function" && ("toolManager" in e || "modelContext" in e || "surface" in e);
+function oi(e) {
+	return typeof e == "object" && !!e && typeof e.registerTool != "function" && typeof e.getTools != "function" && ("toolManager" in e || "modelContext" in e || "toolSource" in e || "toolSourceCtor" in e || "surface" in e);
 }
-function ai(e, t) {
+function si(e, t) {
 	if (t) return t;
 	if (typeof window < "u") {
 		let t = window.toolManager;
@@ -2485,43 +2526,58 @@ function ai(e, t) {
 	}
 	return typeof e.executeTool == "function" ? "document.modelContext" : "window.toolManager";
 }
-var oi = class extends EventTarget {
-	constructor(e = (e) => ({ signal: e }), t, n) {
-		super(), this.running = /* @__PURE__ */ new Set(), this.externalCalls = 0, this.defs = /* @__PURE__ */ new Map(), this.activeCounts = /* @__PURE__ */ new Map(), this.registrations = /* @__PURE__ */ new Map(), this.pendingOwn = /* @__PURE__ */ new Map(), this.activeOwn = /* @__PURE__ */ new Map(), this.inFlight = /* @__PURE__ */ new Map(), this.lastOutputMetaByTool = /* @__PURE__ */ new Map(), this.makeContext = e;
-		let r, i = null, a = null;
+var ci = class extends EventTarget {
+	constructor(e = (e, t) => ({
+		signal: e,
+		...t ? { requestUserInteraction: t } : {}
+	}), t, n) {
+		super(), this.running = /* @__PURE__ */ new Set(), this.externalCalls = 0, this.defs = /* @__PURE__ */ new Map(), this.activeCounts = /* @__PURE__ */ new Map(), this.registrations = /* @__PURE__ */ new Map(), this.pendingOwn = /* @__PURE__ */ new Map(), this.activeOwn = /* @__PURE__ */ new Map(), this.inFlight = /* @__PURE__ */ new Map(), this.makeContext = e;
+		let r, i = null, a = null, o = null, s = null, c = (e) => {
+			if (!e || typeof window > "u") return null;
+			try {
+				return s = new AbortController(), new e(window, { signal: s.signal });
+			} catch (e) {
+				return s = null, console.warn("new ToolSource(window) failed", e), null;
+			}
+		};
 		if (t === void 0) {
 			let e = J();
-			r = n ?? e.surface, i = e.toolManager ?? e.modelContext, a = e.modelContext;
+			r = n ?? e.surface, i = e.toolManager ?? e.modelContext, a = e.modelContext, r === "window.toolManager" && e.toolSourceCtor && (o = c(e.toolSourceCtor));
 		} else if (t === null) r = n ?? "fallback";
-		else if (ii(t)) {
-			let e = t.toolManager && typeof t.toolManager.registerTool == "function" ? t.toolManager : null, o = t.modelContext && typeof t.modelContext.getTools == "function" ? t.modelContext : null;
-			e ? (r = n ?? t.surface ?? "window.toolManager", i = e, a = o ?? (typeof e.getTools == "function" ? e : null)) : o ? (r = n ?? t.surface ?? "document.modelContext", i = typeof o.registerTool == "function" ? o : null, a = o) : r = n ?? t.surface ?? "fallback";
-		} else r = ai(t, n), i = typeof t.registerTool == "function" ? t : null, a = typeof t.getTools == "function" ? t : null;
-		this.registrar = i, this.reader = a, this.mode = i || a ? "webmcp" : "fallback";
-		let o = a ? r === "window.toolManager" || typeof a.executeTool != "function" ? "Tool.execute()" : "executeTool()" : null;
-		this.diagnostics = {
+		else if (oi(t)) {
+			let e = t.toolManager && typeof t.toolManager.registerTool == "function" ? t.toolManager : null, s = t.modelContext && typeof t.modelContext.getTools == "function" ? t.modelContext : null;
+			t.toolSource ? o = t.toolSource : t.toolSourceCtor && (o = c(t.toolSourceCtor)), e ? (r = n ?? t.surface ?? "window.toolManager", i = e, a = s ?? (typeof e.getTools == "function" ? e : null)) : o ? (r = n ?? t.surface ?? "window.toolManager", i = null, a = s) : s ? (r = n ?? t.surface ?? "document.modelContext", i = typeof s.registerTool == "function" ? s : null, a = s) : r = n ?? t.surface ?? "fallback";
+		} else r = si(t, n), i = typeof t.registerTool == "function" ? t : null, a = typeof t.getTools == "function" ? t : null;
+		this.registrar = i, this.reader = a, this.toolSource = o, this.toolSourceAbort = s, this.mode = i || a || o ? "webmcp" : "fallback";
+		let l = o || a ? o || r === "window.toolManager" || typeof a?.executeTool != "function" ? "Tool.execute()" : "executeTool()" : null;
+		if (this.diagnostics = {
 			surface: r,
-			execMethod: o,
+			execMethod: l,
 			schemaType: "",
 			argsForm: null,
 			firstError: "",
 			dropped: [],
 			conflicts: []
-		};
-		let s = a ?? i;
-		s && s.addEventListener("toolchange", () => this.dispatchEvent(new Event("change")));
-		let c = i ?? a;
-		c && (c.addEventListener("toolactivated", (e) => {
+		}, o && typeof o.addEventListener == "function") o.addEventListener("change", () => this.dispatchEvent(new Event("change")));
+		else {
+			let e = a ?? i;
+			e && typeof e.addEventListener == "function" && e.addEventListener("toolchange", () => this.dispatchEvent(new Event("change")));
+		}
+		let u = i ?? a;
+		u && typeof u.addEventListener == "function" && (u.addEventListener("toolactivated", (e) => {
 			let t = e.toolName;
 			if (!t) return;
 			let n = this.callerForLifecycle(t);
 			this.dispatchEvent(new X("toolactivated", t, n));
-		}), c.addEventListener("toolcancel", (e) => {
+		}), u.addEventListener("toolcancel", (e) => {
 			let t = e.toolName;
 			if (!t) return;
 			let n = this.callerForLifecycle(t);
 			this.dispatchEvent(new X("toolcancel", t, n));
 		}));
+	}
+	close() {
+		this.unregisterAll(), this.toolSourceAbort?.abort();
 	}
 	callerForLifecycle(e) {
 		let t = this.activeOwn.get(e);
@@ -2553,16 +2609,17 @@ var oi = class extends EventTarget {
 			if (this.registrations.has(n.name)) continue;
 			let e = new AbortController();
 			if (this.defs.set(n.name, n), this.registrations.set(n.name, e), this.registrar?.registerTool) try {
-				let r = ti(n), i = async (e, t) => {
-					let r = await this.run(n, e == null ? {} : Q(e) ?? e, t?.signal ?? new AbortController().signal, this.pendingOwn.get(n.name)?.shift()?.caller ?? "external");
-					return (r.imageDataUrl !== void 0 || r.scheduling !== void 0 || r.willContinue !== void 0) && this.lastOutputMetaByTool.set(n.name, {
-						...r.imageDataUrl === void 0 ? {} : { imageDataUrl: r.imageDataUrl },
-						...r.scheduling === void 0 ? {} : { scheduling: r.scheduling },
-						...r.willContinue === void 0 ? {} : { willContinue: r.willContinue }
-					}), r.result;
-				}, a = {
+				let r = ri(n), i = async (e, t) => {
+					let r = this.pendingOwn.get(n.name)?.shift(), i = typeof t?.requestUserInteraction == "function" ? t.requestUserInteraction.bind(t) : void 0, a = await this.run(n, e == null ? {} : Q(e) ?? e, t?.signal ?? new AbortController().signal, r?.caller ?? "external", i);
+					return r && (a.imageDataUrl !== void 0 || a.scheduling !== void 0 || a.willContinue !== void 0) && (r.outputMeta = {
+						...a.imageDataUrl === void 0 ? {} : { imageDataUrl: a.imageDataUrl },
+						...a.scheduling === void 0 ? {} : { scheduling: a.scheduling },
+						...a.willContinue === void 0 ? {} : { willContinue: a.willContinue }
+					}), a.result;
+				}, a = n.exposedToOrigins ?? n.exposedTo, o = {
 					signal: e.signal,
-					...n.exposedTo?.length ? { exposedTo: n.exposedTo } : {}
+					...a?.length ? t ? { exposedToOrigins: a } : { exposedTo: a } : {},
+					...t && n.composedUnderAncestorOrigins?.length ? { composedUnderAncestorOrigins: n.composedUnderAncestorOrigins } : {}
 				};
 				if (t) {
 					let e = {
@@ -2576,7 +2633,7 @@ var oi = class extends EventTarget {
 						},
 						execute: i
 					};
-					await this.registrar.registerTool(e, a);
+					await this.registrar.registerTool(e, o);
 				} else {
 					let e = {
 						name: n.name,
@@ -2587,7 +2644,7 @@ var oi = class extends EventTarget {
 						annotations: r,
 						execute: i
 					};
-					await this.registrar.registerTool(e, a);
+					await this.registrar.registerTool(e, o);
 				}
 				this.diagnostics.conflicts = this.diagnostics.conflicts.filter((e) => !e.startsWith(`${n.name}:`));
 			} catch (e) {
@@ -2596,11 +2653,11 @@ var oi = class extends EventTarget {
 				this.diagnostics.conflicts.push(`${n.name}: ${t}`), console.error(`registerTool(${n.name}) failed`, e);
 			}
 		}
-		(!this.reader || this.diagnostics.conflicts.length > 0) && this.dispatchEvent(new Event("change"));
+		(!this.toolSource && !this.reader || this.diagnostics.conflicts.length > 0) && this.dispatchEvent(new Event("change"));
 	}
 	unregister(e) {
 		for (let t of e) this.registrations.get(t)?.abort(), this.registrations.delete(t), this.defs.delete(t);
-		this.reader || this.dispatchEvent(new Event("change"));
+		!this.toolSource && !this.reader && this.dispatchEvent(new Event("change"));
 	}
 	unregisterAll() {
 		this.unregister([...this.registrations.keys()]);
@@ -2608,36 +2665,40 @@ var oi = class extends EventTarget {
 	isRegistered(e) {
 		return this.registrations.has(e);
 	}
+	async discoverNativeTools() {
+		return this.toolSource ? this.toolSource.tools : this.reader ? await this.reader.getTools() : null;
+	}
 	async list() {
-		if (this.reader) {
-			let e = typeof window < "u" ? window : void 0, t = (await this.reader.getTools()).filter((t) => ri(t, e));
-			if (t.length) {
-				let e = t.map((e) => $(e).inputSchema).find((e) => e != null) ?? $(t[0]).inputSchema;
+		let e = await this.discoverNativeTools();
+		if (e !== null) {
+			let t = typeof window < "u" ? window : void 0, n = e.filter((e) => ai(e, t));
+			if (n.length) {
+				let e = n.map((e) => $(e).inputSchema).find((e) => e != null) ?? $(n[0]).inputSchema;
 				this.diagnostics.schemaType = e === null ? "null" : typeof e;
 			}
-			let n = [];
+			let r = [];
 			this.diagnostics.dropped = [];
-			for (let e of t) {
-				let t = $(e), r = {
+			for (let e of n) {
+				let t = $(e), n = {
 					name: e.name,
 					description: t.description
 				};
 				if (t.inputSchema !== void 0 && t.inputSchema !== null && t.inputSchema !== "") {
-					let n = Q(t.inputSchema);
-					if (!n) {
+					let r = Q(t.inputSchema);
+					if (!r) {
 						this.diagnostics.dropped.push(`${e.name}: unparseable inputSchema`);
 						continue;
 					}
-					r.inputSchema = n;
+					n.inputSchema = r;
 				}
-				if (!this.isOurs(e, r.inputSchema)) {
+				if (!this.isOurs(e, n.inputSchema)) {
 					this.diagnostics.dropped.push(`${e.name}: not registered by this app${this.defs.has(e.name) ? " (description or schema differs)" : ""}`);
 					continue;
 				}
 				let i = this.defs.get(e.name);
-				i?.behavior !== void 0 && (r.behavior = i.behavior), n.push(r);
+				i?.behavior !== void 0 && (n.behavior = i.behavior), r.push(n);
 			}
-			return n;
+			return r;
 		}
 		return [...this.defs.values()].map((e) => ({
 			name: e.name,
@@ -2652,26 +2713,24 @@ var oi = class extends EventTarget {
 	async callWithOutput(e, t, n, r = "app") {
 		let i = { caller: r };
 		try {
-			if (this.reader) {
-				let r = typeof window < "u" ? window : void 0, a = (await this.reader.getTools()).find((t) => t.name === e && ri(t, r));
-				if (!a) return { result: { error: `Tool ${e} is not available right now.` } };
-				let o = $(a), s = o.inputSchema === void 0 || o.inputSchema === null || o.inputSchema === "" ? void 0 : Q(o.inputSchema) ?? void 0;
-				if (!this.isOurs(a, s)) return { result: { error: `Tool ${e} on this page was not registered by this app; refusing to run it.` } };
-				this.lastOutputMetaByTool.delete(e);
-				let c = this.pendingOwn.get(e) ?? [];
-				c.push(i), this.pendingOwn.set(e, c);
-				let l = this.activeOwn.get(e) ?? [];
-				l.push(i), this.activeOwn.set(e, l);
-				let u = await this.executeViaNative(a, t, n), d = this.lastOutputMetaByTool.get(e);
-				return this.lastOutputMetaByTool.delete(e), {
-					result: si(u),
-					...d
+			let a = this.toolSource || this.reader ? await this.discoverNativeTools() : null;
+			if (a !== null) {
+				let r = typeof window < "u" ? window : void 0, o = a.find((t) => t.name === e && ai(t, r));
+				if (!o) return { result: { error: `Tool ${e} is not available right now.` } };
+				let s = $(o), c = s.inputSchema === void 0 || s.inputSchema === null || s.inputSchema === "" ? void 0 : Q(s.inputSchema) ?? void 0;
+				if (!this.isOurs(o, c)) return { result: { error: `Tool ${e} on this page was not registered by this app; refusing to run it.` } };
+				let l = this.pendingOwn.get(e) ?? [];
+				l.push(i), this.pendingOwn.set(e, l);
+				let u = this.activeOwn.get(e) ?? [];
+				return u.push(i), this.activeOwn.set(e, u), {
+					result: ui(await this.executeViaNative(o, t, n)),
+					...i.outputMeta
 				};
 			}
-			let a = this.defs.get(e);
-			return a ? await this.run(a, t, n, r) : { result: { error: `Tool ${e} is not available right now.` } };
+			let o = this.defs.get(e);
+			return o ? await this.run(o, t, n, r) : { result: { error: `Tool ${e} is not available right now.` } };
 		} catch (e) {
-			return n.aborted ? { result: { error: "cancelled" } } : { result: { error: `Tool failed: ${e.message || String(e)}` } };
+			return n.aborted ? { result: { error: "cancelled" } } : { result: { error: `Tool failed: ${li(e)}` } };
 		} finally {
 			let t = this.pendingOwn.get(e), n = t?.indexOf(i) ?? -1;
 			t && n >= 0 && t.splice(n, 1);
@@ -2694,7 +2753,7 @@ var oi = class extends EventTarget {
 		let c = (i) => {
 			let a = i === "string" ? JSON.stringify(t) : t;
 			if (s) return e.execute(a, { signal: n });
-			if (typeof r.executeTool == "function") return r.executeTool(e, a, { signal: n });
+			if (r && typeof r.executeTool == "function") return r.executeTool(e, a, { signal: n });
 			throw TypeError("Neither Tool.execute() nor ModelContext.executeTool() is available.");
 		};
 		try {
@@ -2702,46 +2761,54 @@ var oi = class extends EventTarget {
 			return i.argsForm = o, e;
 		} catch (e) {
 			let t = e?.message || String(e);
-			if (i.argsForm !== null || n.aborted || !ni.test(t)) throw e;
+			if (i.argsForm !== null || n.aborted || !ii.test(t)) throw e;
 			i.firstError = `${o}: ${t}`;
 			let r = o === "string" ? "object" : "string", a = await c(r);
 			return i.argsForm = r, a;
 		}
 	}
-	async run(e, t, n, r) {
-		let i = typeof t == "object" && t && !Array.isArray(t) && e.coalesceInFlight ? `${e.name}:${Z(t)}` : null;
-		if (i) {
-			let e = this.inFlight.get(i);
+	async run(e, t, n, r, i) {
+		let a = typeof t == "object" && t && !Array.isArray(t) && e.coalesceInFlight ? `${e.name}:${Z(t)}` : null;
+		if (a) {
+			let e = this.inFlight.get(a);
 			if (e) return e;
 		}
-		let a = this.runSingle(e, t, n, r);
-		return i && (this.inFlight.set(i, a), a.finally(() => {
-			this.inFlight.get(i) === a && this.inFlight.delete(i);
-		})), a;
+		let o = this.runSingle(e, t, n, r, i);
+		return a && (this.inFlight.set(a, o), o.finally(() => {
+			this.inFlight.get(a) === o && this.inFlight.delete(a);
+		})), o;
 	}
-	async runSingle(e, t, n, r) {
-		let i = this.activeCounts.get(e.name) ?? 0;
-		this.activeCounts.set(e.name, i + 1), i === 0 && (this.running.add(e.name), this.dispatchEvent(new Event("running"))), r === "external" && this.externalCalls++;
-		let a = performance.now(), o, s, c, l;
+	async runSingle(e, t, n, r, i) {
+		let a = this.activeCounts.get(e.name) ?? 0;
+		this.activeCounts.set(e.name, a + 1), a === 0 && (this.running.add(e.name), this.dispatchEvent(new Event("running"))), r === "external" && this.externalCalls++;
+		let o = performance.now(), s, c, l, u;
 		try {
 			if (typeof t != "object" || !t || Array.isArray(t)) throw new Y("Arguments must be a JSON object.");
-			let r = await e.execute(t, this.makeContext(n));
-			n.aborted ? o = { error: "cancelled" } : (o = r.result, s = r.imageDataUrl, c = r.scheduling, l = r.willContinue);
+			let r = await e.execute(t, this.makeContext(n, i));
+			n.aborted ? s = { error: "cancelled" } : (s = r.result, c = r.imageDataUrl, l = r.scheduling, u = r.willContinue);
 		} catch (t) {
-			n.aborted ? o = { error: "cancelled" } : t instanceof Y ? o = { error: t.message } : (console.error(`tool ${e.name}`, t), o = { error: `Internal error in ${e.name}: ${t.message}` });
+			n.aborted ? s = { error: "cancelled" } : t instanceof Y ? s = { error: t.message } : (console.error(`tool ${e.name}`, t), s = { error: `Internal error in ${e.name}: ${li(t)}` });
 		} finally {
 			let t = (this.activeCounts.get(e.name) ?? 1) - 1;
 			t <= 0 ? (this.activeCounts.delete(e.name), this.running.delete(e.name) && this.dispatchEvent(new Event("running"))) : this.activeCounts.set(e.name, t);
 		}
-		return this.dispatchEvent(new ei(r, e.name, t, o, Math.round(performance.now() - a), s)), {
-			result: o,
-			imageDataUrl: s,
-			...c === void 0 ? {} : { scheduling: c },
-			...l === void 0 ? {} : { willContinue: l }
+		return this.dispatchEvent(new ni(r, e.name, t, s, Math.round(performance.now() - o), c)), {
+			result: s,
+			imageDataUrl: c,
+			...l === void 0 ? {} : { scheduling: l },
+			...u === void 0 ? {} : { willContinue: u }
 		};
 	}
 };
-function si(e) {
+function li(e) {
+	if (e && typeof e == "object" && e.name === "ToolExecutionError" && "cause" in e && e.cause !== void 0) {
+		let t = e.cause;
+		if (t instanceof Error && t.message) return t.message;
+		if (typeof t == "string" && t) return t;
+	}
+	return e instanceof Error && e.message ? e.message : String(e);
+}
+function ui(e) {
 	if (e == null || e === "") return {};
 	if (typeof e == "object") return Array.isArray(e) ? { result: e } : e;
 	if (typeof e != "string") return { result: e };
@@ -2753,5 +2820,5 @@ function si(e) {
 	}
 }
 // ts/index.ts
-var ci = "0.14.0";
-export { s as AVATAR_LANDSCAPE, o as AVATAR_PORTRAIT, p as CHIME_PRESETS, h as ChimeSynth, t as DEFAULT_AUTH_CONFIG_ENDPOINT, rn as DEFAULT_GEMINI_API_MODEL, ce as DEFAULT_HUD_MAX_BYTES, an as DEFAULT_MODEL, nr as DEFAULT_SPEAKER_LABELS, e as DEFAULT_TICKET_QUERY_PARAM, nn as DEFAULT_VERTEX_AI_MODEL, j as DUPLEX_MODEL, tr as DUPLEX_PRESETS, S as Fmp4Player, se as HUD_STREAM_ID, ct as LiveSession, E as LiveSocketClient, D as LiveSocketTransport, R as LiveWebRTCTransport, ut as MODEL_GEMINI_3_8_LIVE, tn as MODEL_GEMINI_4_LIVE, dt as MODEL_GEMINI_LIVE_1, en as MODEL_GEMINI_LIVE_DUPLEX_1, sn as PREBUILT_VOICES, on as PRESET_AVATARS, cn as PRESET_AVATAR_VOICES, W as PcmMic, G as PcmPlayer, oe as RollingCaptionAssembler, T as TranscriptAssembler, ci as VERSION, K as VisionCapture, de as VisualHudChannel, r as WebSocketTicketError, ei as WebmcpCallEvent, X as WebmcpLifecycleEvent, Y as WebmcpToolError, oi as WebmcpToolHost, ti as annotationsFor, a as appendTicketToUrl, Q as asObject, k as base64ByteLength, ie as base64ToArrayBuffer, Z as canonicalJSON, U as computeInt16Rms, z as createPcmCaptureContext, nt as decodeDataChannelPayload, dn as defaultVoiceForAvatar, re as describeCloseEvent, J as detectWebmcpSurface, n as fetchAuthConfig, i as fetchWebSocketTicket, q as getSpeakerLabel, V as int16ArrayToLittleEndianBytes, un as isPrebuiltVoice, ln as isPresetAvatar, C as joinTranscriptDelta, dr as nativeModelContext, m as normalizeChimePreset, tt as normalizeWebRTCAnswerSdp, w as parseToolCallItem, c as pickAvatarTarget, u as prepareAvatarImage, er as presetAvatarImageUrl, d as resizeAndCropImage, f as resizeToMaxDimension, ur as syncRollingCaptions, cr as syncTranscriptLog, H as uint8ArrayToBase64, A as unpackInteractionsEvents };
+var di = "0.14.0";
+export { l as AVATAR_LANDSCAPE, c as AVATAR_PORTRAIT, h as CHIME_PRESETS, _ as ChimeSynth, t as DEFAULT_AUTH_CONFIG_ENDPOINT, on as DEFAULT_GEMINI_API_MODEL, le as DEFAULT_HUD_MAX_BYTES, sn as DEFAULT_MODEL, ir as DEFAULT_SPEAKER_LABELS, e as DEFAULT_TICKET_QUERY_PARAM, an as DEFAULT_VERTEX_AI_MODEL, tt as DUPLEX_MODEL, rr as DUPLEX_PRESETS, w as Fmp4Player, ce as HUD_STREAM_ID, ut as LiveSession, D as LiveSocketClient, O as LiveSocketTransport, V as LiveWebRTCTransport, en as MODEL_GEMINI_3_8_LIVE, rn as MODEL_GEMINI_4_LIVE, tn as MODEL_GEMINI_LIVE_1, nn as MODEL_GEMINI_LIVE_DUPLEX_1, ot as PCM_PROCESSOR_WORKLET_SOURCE, ln as PREBUILT_VOICES, cn as PRESET_AVATARS, un as PRESET_AVATAR_VOICES, ct as PcmMic, lt as PcmPlayer, k as RollingCaptionAssembler, E as TranscriptAssembler, di as VERSION, s as VisionCapture, et as VisualHudChannel, r as WebSocketTicketError, ni as WebmcpCallEvent, X as WebmcpLifecycleEvent, Y as WebmcpToolError, ci as WebmcpToolHost, ri as annotationsFor, a as appendTicketToUrl, Q as asObject, A as base64ByteLength, ae as base64ToArrayBuffer, Z as canonicalJSON, o as canvasToJpegBase64, K as computeInt16Rms, H as createPcmCaptureContext, N as decodeDataChannelPayload, tr as defaultVoiceForAvatar, ie as describeCloseEvent, J as detectWebmcpSurface, n as fetchAuthConfig, i as fetchWebSocketTicket, q as getSpeakerLabel, W as int16ArrayToLittleEndianBytes, er as isPrebuiltVoice, dn as isPresetAvatar, T as joinTranscriptDelta, ti as nativeModelContext, g as normalizeChimePreset, M as normalizeWebRTCAnswerSdp, re as parseToolCallItem, u as pickAvatarTarget, f as prepareAvatarImage, nr as presetAvatarImageUrl, p as resizeAndCropImage, m as resizeToMaxDimension, ei as syncRollingCaptions, ur as syncTranscriptLog, G as uint8ArrayToBase64, P as unpackInteractionsEvents };

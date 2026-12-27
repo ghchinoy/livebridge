@@ -152,7 +152,10 @@ func (p *OriginPolicy) Upgrader() websocket.Upgrader {
 			if p.Allows(r) {
 				return true
 			}
-			slog.Warn("rejected WebSocket upgrade; set ALLOWED_ORIGINS to permit it", "origin", r.Header.Get("Origin"), "host", r.Host)
+			slog.Warn("rejected WebSocket upgrade; set ALLOWED_ORIGINS to permit it",
+				"origin", TruncateRunes(r.Header.Get("Origin"), MaxLoggedValueRunes),
+				"host", TruncateRunes(r.Host, MaxLoggedValueRunes),
+			)
 			return false
 		},
 	}
@@ -236,8 +239,14 @@ func AllowedValues(def string, registry []string) []string {
 
 // DefaultWebmcpPermissionsPolicy restricts WebMCP's document.modelContext API
 // to same-origin documents so cross-origin iframes cannot register or invoke
-// page tools (W3C WebMCP §4.5 and §6.4.1).
+// page tools (Chrome 154–159 Origin Trial).
 const DefaultWebmcpPermissionsPolicy = "tools=(self)"
+
+// ToolCompositionPermissionsPolicy is the W3C WebMCP PR #433 Permissions-Policy
+// directive replacing "tools=(self)" on Dec 2026+ spec-head browsers. Set
+// WebmcpHeadersConfig.PermissionsPolicy to ToolCompositionPermissionsPolicy (or
+// combine both directives during the transition window).
+const ToolCompositionPermissionsPolicy = "tool-composition=(self)"
 
 // WebmcpHeadersConfig configures HTTP response headers added by WebmcpHeaders.
 type WebmcpHeadersConfig struct {

@@ -28,12 +28,16 @@ import {
   MODEL_GEMINI_4_LIVE,
   MODEL_GEMINI_LIVE_1,
   MODEL_GEMINI_LIVE_DUPLEX_1,
+  PCM_PROCESSOR_WORKLET_SOURCE,
   PRESET_AVATARS,
   TranscriptAssembler,
   VisionCapture,
   WebmcpToolHost,
+  canvasToJpegBase64,
   computeInt16Rms,
+  createPcmCaptureContext,
   defaultVoiceForAvatar,
+  type GroundingMetadataEvent,
   describeCloseEvent,
   int16ArrayToLittleEndianBytes,
   isPrebuiltVoice,
@@ -1593,6 +1597,83 @@ describe('VisionCapture', () => {
         configurable: true,
         value: origMediaDevices,
       });
+    }
+  });
+
+  it('exports canvasToJpegBase64, strict-CSP workletUrl, grounding_metadata relay, and duplex prefix detection', async () => {
+    // 1. canvasToJpegBase64
+    const canvas = document.createElement('canvas');
+    canvas.width = 32;
+    canvas.height = 32;
+    canvas.getContext('2d')!.fillRect(0, 0, 32, 32);
+    const b64 = await canvasToJpegBase64(canvas, 0.7);
+    expect(typeof b64).toBe('string');
+    expect(b64!.length).toBeGreaterThan(10);
+
+    // 2. Strict-CSP workletUrl avoids URL.createObjectURL
+    expect(PCM_PROCESSOR_WORKLET_SOURCE).toContain('pcm-processor');
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL');
+    const addedUrls: string[] = [];
+    const RealAudioContext = globalThis.AudioContext;
+    class FakeAudioContext {
+      audioWorklet = {
+        addModule: async (url: string) => {
+          addedUrls.push(url);
+        },
+      };
+    }
+    (globalThis as unknown as { AudioContext: unknown }).AudioContext =
+      FakeAudioContext;
+    try {
+      await createPcmCaptureContext({ workletUrl: '/static/pcm-processor.js' });
+      expect(addedUrls).toEqual(['/static/pcm-processor.js']);
+      expect(createUrlSpy).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as unknown as { AudioContext: unknown }).AudioContext =
+        RealAudioContext;
+      createUrlSpy.mockRestore();
+    }
+
+    // 3. grounding_metadata callback + EventTarget + duplex prefix auto-detection
+    const RealWS = globalThis.WebSocket;
+    MockWebSocket.instances = [];
+    (globalThis as unknown as { WebSocket: typeof MockWebSocket }).WebSocket =
+      MockWebSocket;
+    try {
+      const cbEvents: GroundingMetadataEvent[] = [];
+      const domEvents: GroundingMetadataEvent[] = [];
+      const session = new LiveSession({ mode: 'audio', chimePreset: 'off' });
+      session.addEventListener('grounding', (ev) => {
+        domEvents.push((ev as CustomEvent<GroundingMetadataEvent>).detail);
+      });
+      await session.connect({
+        url: 'ws://localhost/ws',
+        autoStartMic: false,
+        initialPayload: { liveModel: 'gemini-live-duplex-2' },
+        onGroundingMetadata: (ev) => cbEvents.push(ev),
+      });
+      const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1];
+      ws.open();
+      ws.emitJson({
+        type: 'session_info',
+        mode: 'audio',
+        model: 'gemini-live-1',
+      });
+      expect(session.sessionModel).toBe('gemini-live-1');
+
+      ws.emitJson({
+        type: 'grounding_metadata',
+        webSearchQueries: ['livebridge'],
+        groundingChunks: [
+          { web: { title: 'Docs', uri: 'https://example.com' } },
+        ],
+      });
+      expect(cbEvents).toHaveLength(1);
+      expect(cbEvents[0].webSearchQueries).toEqual(['livebridge']);
+      expect(domEvents).toEqual(cbEvents);
+      session.disconnect();
+    } finally {
+      globalThis.WebSocket = RealWS;
     }
   });
 });

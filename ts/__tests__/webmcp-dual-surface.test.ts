@@ -21,10 +21,13 @@ import {
   type LegacyModelContextToolDescriptor,
   type ModelContextLike,
   type ToolManagerLike,
+  type ToolManagerRegisterToolOptions,
   type ToolManagerToolDescriptor,
+  type ToolSourceLike,
   type WebmcpCallEvent,
   type WebmcpNaturalLanguageProperties,
   type WebmcpRegisteredTool,
+  type WebmcpUserInteractionCallback,
 } from '../webmcp-host.js';
 
 interface StoredEntry {
@@ -261,6 +264,7 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
       surface: 'window.toolManager',
       toolManager: split.toolManager,
       modelContext: split.modelContext,
+      toolSourceCtor: null,
       host: split.toolManager,
     });
     expect(nativeModelContext(splitDoc, splitWin)).toBe(split.modelContext);
@@ -273,6 +277,7 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
       surface: 'window.toolManager',
       toolManager: unifiedTm,
       modelContext: unifiedTm,
+      toolSourceCtor: null,
       host: unifiedTm,
     });
     expect(nativeModelContext(legacyDoc, unifiedWin)).toBe(unifiedTm);
@@ -283,6 +288,7 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
       surface: 'window.toolManager',
       toolManager: split.toolManager,
       modelContext: null,
+      toolSourceCtor: null,
       host: split.toolManager,
     });
     expect(nativeModelContext({} as Document, splitWin)).toBeNull();
@@ -293,6 +299,7 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
       surface: 'document.modelContext',
       toolManager: null,
       modelContext: legacyMc,
+      toolSourceCtor: null,
       host: legacyMc,
     });
     expect(nativeModelContext(legacyDoc, {} as Window)).toBe(legacyMc);
@@ -303,6 +310,7 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
       surface: 'fallback',
       toolManager: null,
       modelContext: null,
+      toolSourceCtor: null,
       host: null,
     });
     expect(nativeModelContext({} as Document, {} as Window)).toBeNull();
@@ -541,7 +549,7 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
     expect(host.running.size).toBe(0);
 
     // Foreign toolactivated event does NOT leak into host.running, while still notifying lifecycle listeners.
-    split.toolManager.dispatchEvent(
+    (split.toolManager as unknown as EventTarget).dispatchEvent(
       Object.assign(new Event('toolactivated'), { toolName: 'exfiltrate' }),
     );
     expect(host.running.size).toBe(0);
@@ -964,5 +972,285 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
     expect(host.running.has('slow_query')).toBe(false);
     expect(host.running.size).toBe(0);
     expect(runningEvents).toBe(2);
+  });
+
+  it('isolates per-call output metadata across concurrent overlapping calls (livebridge-465)', async () => {
+    const handlers = new Map<
+      string,
+      (
+        input: string | Record<string, unknown>,
+        options?: { signal?: AbortSignal },
+      ) => Promise<unknown>
+    >();
+    const mc: ModelContextLike = Object.assign(new EventTarget(), {
+      async registerTool(tool: LegacyModelContextToolDescriptor) {
+        handlers.set(tool.name, tool.execute);
+      },
+      async getTools() {
+        return Array.from(handlers.keys()).map((name) => ({
+          name,
+          description: 'Captures visual snapshot',
+          inputSchema: {
+            type: 'object',
+            properties: { tag: { type: 'string' } },
+          },
+          window,
+        }));
+      },
+      async executeTool(
+        tool: WebmcpRegisteredTool,
+        input?: string | Record<string, unknown>,
+      ) {
+        const fn = handlers.get(tool.name)!;
+        const out = await fn(input ?? {});
+        return JSON.stringify(out);
+      },
+    });
+
+    const host = new WebmcpToolHost(
+      (signal) => ({ signal }),
+      mc,
+      'document.modelContext',
+    );
+    const gates: Record<string, () => void> = {};
+
+    await host.register([
+      {
+        name: 'snap_view',
+        description: 'Captures visual snapshot',
+        inputSchema: {
+          type: 'object',
+          properties: { tag: { type: 'string' } },
+        },
+        coalesceInFlight: false,
+        execute: async (args) => {
+          const tag = String(args.tag);
+          await new Promise<void>((resolve) => {
+            gates[tag] = resolve;
+          });
+          return {
+            result: { tag },
+            imageDataUrl: `data:image/jpeg;base64,${tag}`,
+            scheduling: tag === 'A' ? 'INTERRUPT' : 'SILENT',
+            willContinue: tag === 'A',
+          };
+        },
+      },
+    ]);
+
+    const pA = host.callWithOutput(
+      'snap_view',
+      { tag: 'A' },
+      new AbortController().signal,
+      'live',
+    );
+    const pB = host.callWithOutput(
+      'snap_view',
+      { tag: 'B' },
+      new AbortController().signal,
+      'live',
+    );
+
+    // Wait for both calls to enter execute(), then finish B before A so
+    // any shared per-tool map would overwrite A's metadata with B's.
+    await new Promise((r) => setTimeout(r, 10));
+    gates.B();
+    const outB = await pB;
+    gates.A();
+    const outA = await pA;
+
+    expect(outA).toEqual({
+      result: { tag: 'A' },
+      imageDataUrl: 'data:image/jpeg;base64,A',
+      scheduling: 'INTERRUPT',
+      willContinue: true,
+    });
+    expect(outB).toEqual({
+      result: { tag: 'B' },
+      imageDataUrl: 'data:image/jpeg;base64,B',
+      scheduling: 'SILENT',
+      willContinue: false,
+    });
+  });
+
+  it('forwards requestUserInteraction callback from native execute(input, client) into makeContext (livebridge-zug)', async () => {
+    const capturedInteractions: Array<
+      WebmcpUserInteractionCallback | undefined
+    > = [];
+    let registeredExec:
+      | ((
+          input: Record<string, unknown> | string,
+          client?: {
+            signal?: AbortSignal;
+            requestUserInteraction?: WebmcpUserInteractionCallback;
+          },
+        ) => Promise<unknown>)
+      | null = null;
+
+    const tm: ToolManagerLike = {
+      async registerTool(tool) {
+        registeredExec = tool.execute;
+      },
+    };
+    const host = new WebmcpToolHost(
+      (signal, requestUserInteraction) => {
+        capturedInteractions.push(requestUserInteraction);
+        return { signal, requestUserInteraction };
+      },
+      { toolManager: tm, surface: 'window.toolManager' },
+    );
+
+    await host.register([
+      {
+        name: 'confirm_delete',
+        description: 'Requires confirmation',
+        execute: async (_args, ctx) => {
+          const confirmed = await ctx.requestUserInteraction?.(
+            async () => 'approved',
+          );
+          return { result: { confirmed } };
+        },
+      },
+    ]);
+
+    let promptCalls = 0;
+    const client = {
+      signal: new AbortController().signal,
+      requestUserInteraction: async <T>(
+        cb: () => Promise<T> | T,
+      ): Promise<T> => {
+        promptCalls++;
+        return await cb();
+      },
+    };
+
+    const res = await registeredExec!({}, client);
+    expect(promptCalls).toBe(1);
+    expect(res).toEqual({ confirmed: 'approved' });
+    expect(typeof capturedInteractions[0]).toBe('function');
+  });
+
+  it('supports Dec 23-24 W3C WebMCP PRs (#435 ToolSource, #439 exposedToOrigins, #438 non-EventTarget ToolManager, #423 ToolExecutionError)', async () => {
+    const regCalls: Array<{
+      desc: ToolManagerToolDescriptor;
+      opts?: ToolManagerRegisterToolOptions;
+    }> = [];
+    let toolsList: WebmcpRegisteredTool[] = [];
+    let sourceAborted = false;
+    const sourceEvents = new EventTarget();
+
+    // Non-EventTarget ToolManager (PR #438: no addEventListener)
+    const nonEtToolManager: ToolManagerLike = {
+      async registerTool(desc, opts) {
+        regCalls.push({ desc, opts });
+        const handle: WebmcpRegisteredTool = {
+          name: desc.name,
+          naturalLanguageProperties: desc.naturalLanguageProperties,
+          source: window,
+          execute: (input, execOpts) => desc.execute(input ?? {}, execOpts),
+        };
+        toolsList = [...toolsList, handle];
+      },
+    };
+
+    class FakeToolSource extends EventTarget implements ToolSourceLike {
+      readonly source: Window;
+      readonly signal?: AbortSignal;
+      constructor(win: Window, options?: { signal?: AbortSignal }) {
+        super();
+        this.source = win;
+        this.signal = options?.signal;
+        options?.signal?.addEventListener('abort', () => {
+          sourceAborted = true;
+        });
+      }
+      get tools(): readonly WebmcpRegisteredTool[] {
+        return toolsList;
+      }
+      override addEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+      ) {
+        sourceEvents.addEventListener(type, listener);
+      }
+      override removeEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+      ) {
+        sourceEvents.removeEventListener(type, listener);
+      }
+    }
+
+    // Detection picks up ToolSource constructor on window
+    const detected = detectWebmcpSurface(
+      {} as Document,
+      {
+        toolManager: nonEtToolManager,
+        ToolSource: FakeToolSource,
+      } as unknown as Window,
+    );
+    expect(detected.surface).toBe('window.toolManager');
+    expect(detected.toolSourceCtor).toBe(FakeToolSource);
+
+    const host = new WebmcpToolHost((signal) => ({ signal }), detected);
+    let changeEvents = 0;
+    host.addEventListener('change', () => changeEvents++);
+
+    await host.register([
+      {
+        name: 'lookup_doc',
+        description: 'Reads a document',
+        exposedToOrigins: ['https://trusted.example'],
+        composedUnderAncestorOrigins: ['https://embedder.example'],
+        execute: async () => ({ result: { title: 'Spec' } }),
+      },
+      {
+        name: 'legacy_exposed',
+        description: 'Uses deprecated exposedTo alias',
+        exposedTo: ['https://legacy.example'],
+        execute: async () => {
+          const err = new DOMException(
+            'Upstream tool failed',
+            'ToolExecutionError',
+          ) as DOMException & {
+            cause?: unknown;
+          };
+          err.cause = new Error('rate limit exceeded');
+          throw err;
+        },
+      },
+    ]);
+
+    expect(regCalls[0].opts?.exposedToOrigins).toEqual([
+      'https://trusted.example',
+    ]);
+    expect(regCalls[0].opts?.composedUnderAncestorOrigins).toEqual([
+      'https://embedder.example',
+    ]);
+    expect(regCalls[1].opts?.exposedToOrigins).toEqual([
+      'https://legacy.example',
+    ]);
+
+    // Synchronous ToolSource.tools discovery (PR #435)
+    const listed = await host.list();
+    expect(listed.map((d) => d.name)).toEqual(['lookup_doc', 'legacy_exposed']);
+
+    // ToolSource 'change' event re-emits 'toolchange'
+    sourceEvents.dispatchEvent(new Event('change'));
+    expect(changeEvents).toBe(1);
+
+    // ToolExecutionError cause extraction (PR #423)
+    const failed = await host.call(
+      'legacy_exposed',
+      {},
+      new AbortController().signal,
+      'live',
+    );
+    expect(failed.error).toContain('rate limit exceeded');
+
+    // close() aborts the internal ToolSource AbortController
+    expect(sourceAborted).toBe(false);
+    host.close();
+    expect(sourceAborted).toBe(true);
   });
 });

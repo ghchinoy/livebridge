@@ -76,8 +76,12 @@ func main() {
 	// Bind to loopback by default so billable Gemini Live sessions are not exposed on
 	// your LAN during local dev; production servers should add authentication, rate
 	// limits, and session caps (e.g. auth.ServerGuard in livebridge/auth).
-	addr := envOr("BIND_ADDR", "127.0.0.1") + ":" + port
-	slog.Info("Raw Minimal Voice listening", "url", "http://"+addr, "model", model, "voice", voice)
+	addr := envOr("BIND_ADDR", "127.0.0.1:"+port)
+	logURL := "http://" + addr
+	if strings.HasPrefix(addr, ":") {
+		logURL = "http://localhost" + addr
+	}
+	slog.Info("Raw Minimal Voice listening", "url", logURL, "model", model, "voice", voice)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           newMux(connect, model, voice, goodbyeBackstop),
@@ -137,7 +141,7 @@ func buildLiveConnectConfig(model, voice string) *genai.LiveConnectConfig {
 	return cfg
 }
 
-func newMux(connect liveConnector, model, voice string, backstop time.Duration) *http.ServeMux {
+func newMux(connect liveConnector, model, voice string, backstop time.Duration) http.Handler {
 	upgrader := websocket.Upgrader{CheckOrigin: sameOriginOrLoopback}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
@@ -169,7 +173,7 @@ func newMux(connect liveConnector, model, voice string, backstop time.Duration) 
 		}
 		b.run()
 	})
-	return mux
+	return rejectForeignHost(mux)
 }
 
 type safeConn struct {
@@ -391,20 +395,56 @@ func (b *rawBridge) clientLoop() {
 	}
 }
 
+func rejectForeignHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := requestHostname(r.Host)
+		if host == "" || (!strings.EqualFold(host, "localhost") && net.ParseIP(host) == nil) {
+			http.Error(w, "Misdirected Request", http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func sameOriginOrLoopback(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if r.TLS != nil && scheme != "https" {
 		return false
 	}
 	if strings.EqualFold(u.Host, r.Host) {
 		return true
 	}
-	host := u.Hostname()
-	return host == "localhost" || host == "127.0.0.1" || host == "::1" || net.ParseIP(host).IsLoopback()
+	return isLoopbackHost(u.Hostname()) && isLoopbackHost(requestHostname(r.Host))
+}
+
+func requestHostname(hostport string) string {
+	hostport = strings.TrimSpace(hostport)
+	if hostport == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
+	}
+	return strings.Trim(hostport, "[]")
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func envOr(key, fallback string) string {

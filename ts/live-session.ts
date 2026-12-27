@@ -25,6 +25,7 @@ import { Fmp4Player } from './fmp4-player.js';
 import {
   LiveSocketClient,
   type ContextUpdatePayload,
+  type GroundingMetadataEvent,
   type InteractionStatus,
   type MediaResolution,
   type SandboxArtifactEvent,
@@ -42,7 +43,6 @@ import {
   type LiveTransportKind,
 } from './live-transport.js';
 import {
-  DUPLEX_MODEL,
   LiveWebRTCTransport,
   type LiveWebRTCConnectOptions,
   type LiveWebRTCTransportOptions,
@@ -57,7 +57,53 @@ import {
   type PreviewElementProvider,
 } from './vision-capture.js';
 import type { VisualHudChannel, VisualHudOptions } from './visual-hud.js';
-import type { WebmcpToolHost } from './webmcp-host.js';
+import type { PageToolSpec, WebmcpToolHost } from './webmcp-host.js';
+
+/**
+ * Typed initial session configuration mirroring Go `livebridge.SessionSpec`
+ * JSON wire fields for `LiveSessionConnectOptions.initialPayload`.
+ */
+export interface SessionSpec {
+  mode?: LiveSessionMode;
+  liveModel?: string;
+  liveLocation?: string;
+  avatarType?: 'preset' | 'custom' | string;
+  avatarData?: string;
+  validateAvatarDimensions?: boolean;
+  videoBitrateBps?: number;
+  audioBitrateBps?: number;
+  voiceName?: string;
+  replicatedVoice?: string;
+  languageCode?: string;
+  welcomeMessage?: string;
+  greetingPrompt?: string;
+  systemInstruction?: string;
+  groundingContext?: string;
+  adaptationPhrases?: string[];
+  enableGoogleSearch?: boolean;
+  enableToolCalling?: boolean;
+  proactiveAudio?: boolean;
+  enableAffectiveDialog?: boolean;
+  temperature?: number;
+  maxOutputTokens?: number;
+  contextWindowCompression?: boolean;
+  triggerTokens?: number;
+  targetTokens?: number;
+  thinkingBudget?: number;
+  thinkingLevel?: ThinkingLevel;
+  includeThoughts?: boolean;
+  sessionResumption?: boolean;
+  resumptionHandle?: string;
+  resumptionTransparent?: boolean;
+  turnCoverage?: TurnCoverage;
+  mediaResolution?: MediaResolution;
+  silenceDurationMs?: number;
+  prefixPaddingMs?: number;
+  startOfSpeechSensitivity?: string;
+  endOfSpeechSensitivity?: string;
+  tools?: PageToolSpec[];
+  [key: string]: unknown;
+}
 
 /** Session media mode: `'audio'` (24 kHz PCM) or `'avatar'` (muxed fMP4 video). */
 export type LiveSessionMode = 'audio' | 'avatar';
@@ -89,6 +135,11 @@ export interface LiveSessionInit {
    */
   transport?: LiveTransport;
   visionIntervalMs?: number;
+  /**
+   * Optional same-origin URL serving `PCM_PROCESSOR_WORKLET_SOURCE` for strict
+   * CSP deployments that disallow `blob:` AudioWorklet URLs.
+   */
+  workletUrl?: string;
   onStateChange?: () => void;
   onRmsLevel?: (rms: number) => void;
   onWarning?: (message: string) => void;
@@ -156,7 +207,7 @@ export interface LiveSessionConnectOptions {
    * (10s), while `NewFixedHandler` ignores the empty setup frame. Pass `null`
    * to suppress the initial WebSocket frame completely for custom servers.
    */
-  initialPayload?: Record<string, unknown> | null;
+  initialPayload?: SessionSpec | Record<string, unknown> | null;
   /**
    * When true and a `toolHost` is attached, merges `tools: await toolHost.list()`
    * into `initialPayload` before opening the connection.
@@ -181,6 +232,7 @@ export interface LiveSessionConnectOptions {
   onToolTiming?: (timing: ToolTimingEvent) => void;
   onSandboxStep?: (step: SandboxStepEvent) => void;
   onSandboxArtifact?: (artifact: SandboxArtifactEvent) => void;
+  onGroundingMetadata?: (metadata: GroundingMetadataEvent) => void;
   onPong?: () => void;
   onCustomMessage?: (msg: Record<string, unknown>) => void;
   onDisconnected?: () => void;
@@ -252,6 +304,7 @@ export class LiveSession extends EventTarget {
     this.toolHost = init.toolHost ?? null;
 
     this.mic = new PcmMic({
+      workletUrl: init.workletUrl,
       onStateChange: () => {
         if (!this.mic.isRecording) {
           this.micRms = 0;
@@ -447,7 +500,10 @@ export class LiveSession extends EventTarget {
         options.webrtc !== undefined ||
         (typeof options.endpoint === 'string' &&
           options.endpoint.startsWith('/api/')) ||
-        options.initialPayload?.liveModel === DUPLEX_MODEL
+        (typeof options.initialPayload?.liveModel === 'string' &&
+          options.initialPayload.liveModel
+            .trim()
+            .startsWith('gemini-live-duplex'))
       ) {
         return 'webrtc';
       }
@@ -809,6 +865,18 @@ export class LiveSession extends EventTarget {
         this.dispatchEvent(
           new CustomEvent<SandboxArtifactEvent>('sandboxartifact', {
             detail: artifact,
+          }),
+        );
+      },
+      onGroundingMetadata: (metadata, raw) => {
+        if (options.onGroundingMetadata) {
+          options.onGroundingMetadata(metadata);
+        } else if (raw) {
+          options.onCustomMessage?.(raw);
+        }
+        this.dispatchEvent(
+          new CustomEvent<GroundingMetadataEvent>('grounding', {
+            detail: metadata,
           }),
         );
       },

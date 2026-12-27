@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { canvasToJpegBase64 } from './vision-capture.js';
+
 export interface AvatarTarget {
   readonly width: number;
   readonly height: number;
@@ -111,6 +113,10 @@ export async function prepareAvatarImage(
       target.height,
     );
 
+    const base64 = await canvasToJpegBase64(canvas, quality);
+    if (base64 !== null) {
+      return `data:image/jpeg;base64,${base64}`;
+    }
     return canvas.toDataURL('image/jpeg', quality);
   } finally {
     if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -156,6 +162,10 @@ export async function resizeToMaxDimension(
       throw new Error('Failed to get 2D canvas context');
     }
     ctx.drawImage(img, 0, 0, width, height);
+    const base64 = await canvasToJpegBase64(canvas, quality);
+    if (base64 !== null) {
+      return `data:image/jpeg;base64,${base64}`;
+    }
     return canvas.toDataURL('image/jpeg', quality);
   } finally {
     if (objectUrl) URL.revokeObjectURL(objectUrl);

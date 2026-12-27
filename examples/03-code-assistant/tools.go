@@ -16,6 +16,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +33,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 const (
@@ -190,11 +193,12 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(absDiagramsDir, 0o700); err != nil {
+		ownerDir := diagramOwnerDir(absDiagramsDir, ctx)
+		if err := os.MkdirAll(ownerDir, 0o700); err != nil {
 			return nil, err
 		}
-		dotPath := filepath.Join(absDiagramsDir, clean+".dot")
-		pngPath := filepath.Join(absDiagramsDir, clean+".png")
+		dotPath := filepath.Join(ownerDir, clean+".dot")
+		pngPath := filepath.Join(ownerDir, clean+".png")
 		for _, p := range []string{dotPath, pngPath} {
 			if fi, statErr := os.Lstat(p); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
 				return nil, fmt.Errorf("refusing to write through symlink %q", filepath.Base(p))
@@ -227,7 +231,7 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 				"dot_code": dotCode,
 			}, nil
 		}
-		pruneDiagramsDir(absDiagramsDir, maxDiagramFiles)
+		pruneDiagramsDir(ownerDir, maxDiagramFiles)
 		return map[string]any{
 			"title":     title,
 			"summary":   "Rendered Graphviz PNG",
@@ -237,6 +241,15 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 	})
 
 	return reg, nil
+}
+
+func diagramOwnerDir(absDiagramsDir string, ctx context.Context) string {
+	key := "anonymous"
+	if id, ok := auth.IdentityFromContext(ctx); ok && strings.TrimSpace(id.Subject) != "" {
+		key = id.Subject
+	}
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(absDiagramsDir, hex.EncodeToString(sum[:8]))
 }
 
 func validateDOTCode(dotCode string) error {
@@ -255,7 +268,25 @@ func normalizeDOTForValidation(src string) string {
 	stripped := stripDOTComments(src)
 	var out strings.Builder
 	out.Grow(len(stripped))
+	htmlDepth := 0
 	for i := 0; i < len(stripped); {
+		if htmlDepth > 0 {
+			switch stripped[i] {
+			case '<':
+				htmlDepth++
+			case '>':
+				htmlDepth--
+			}
+			out.WriteByte(stripped[i])
+			i++
+			continue
+		}
+		if stripped[i] == '<' {
+			htmlDepth = 1
+			out.WriteByte(stripped[i])
+			i++
+			continue
+		}
 		if stripped[i] != '"' {
 			out.WriteByte(stripped[i])
 			i++
@@ -297,6 +328,7 @@ func stripDOTComments(src string) string {
 	var out strings.Builder
 	out.Grow(len(src))
 	inQuote := false
+	htmlDepth := 0
 	lineStart := true
 	for i := 0; i < len(src); {
 		c := src[i]
@@ -308,6 +340,47 @@ func stripDOTComments(src string) string {
 			} else if c == '"' {
 				inQuote = false
 			}
+			i++
+			continue
+		}
+		if htmlDepth > 0 {
+			if strings.HasPrefix(src[i:], "<!--") {
+				if end := strings.Index(src[i+4:], "-->"); end >= 0 {
+					i += 4 + end + 3
+				} else {
+					break
+				}
+				out.WriteByte(' ')
+				continue
+			}
+			switch c {
+			case '<':
+				htmlDepth++
+			case '>':
+				htmlDepth--
+			}
+			if c == '\n' {
+				lineStart = true
+			} else if c != ' ' && c != '\t' && c != '\r' {
+				lineStart = false
+			}
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		if strings.HasPrefix(src[i:], "<!--") {
+			if end := strings.Index(src[i+4:], "-->"); end >= 0 {
+				i += 4 + end + 3
+			} else {
+				break
+			}
+			out.WriteByte(' ')
+			continue
+		}
+		if c == '<' {
+			htmlDepth = 1
+			lineStart = false
+			out.WriteByte(c)
 			i++
 			continue
 		}
@@ -341,15 +414,6 @@ func stripDOTComments(src string) string {
 			} else {
 				break
 			}
-			continue
-		}
-		if strings.HasPrefix(src[i:], "<!--") {
-			if end := strings.Index(src[i+4:], "-->"); end >= 0 {
-				i += 4 + end + 3
-			} else {
-				break
-			}
-			out.WriteByte(' ')
 			continue
 		}
 		if c == '\n' {

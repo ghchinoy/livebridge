@@ -223,8 +223,9 @@ log.Fatal(livebridge.NewHTTPServer(addr, protected).ListenAndServe())
 
 When browser clients register page tools via `@ghchinoy/livebridge`'s `WebmcpToolHost`, wrap your HTML/asset handler with [`livebridge.WebmcpHeaders`](../security.go):
 
-- **`Permissions-Policy: tools=(self)` (`DefaultWebmcpPermissionsPolicy`):** Prevents cross-origin `<iframe>` embeds from accessing `document.modelContext` (W3C WebMCP §4.5 / §6.4.1). If an upstream proxy already sets `Permissions-Policy`, `WebmcpHeaders` appends `, tools=(self)` rather than overwriting existing directives.
+- **`Permissions-Policy: tools=(self)` (`DefaultWebmcpPermissionsPolicy`) / `tool-composition=(self)` (`ToolCompositionPermissionsPolicy`):** Restricts cross-origin `<iframe>` embeds from accessing `document.modelContext` (Chrome 154–159) or composing tools across origins (W3C WebMCP PR #433). If an upstream proxy already sets `Permissions-Policy`, `WebmcpHeaders` appends the directive rather than overwriting existing directives.
 - **Dynamic `Origin-Trial` headers (`WEBMCP_OT_TOKEN`):** `livebridge.NewWebmcpHeadersFromEnv()` parses comma- or whitespace-separated tokens from `WEBMCP_OT_TOKEN` and emits one `Origin-Trial` response header per token, allowing a single container image to serve both `*.run.app` staging URLs and custom production domains without rebuilding HTML.
+- **Strict Content Security Policy (AudioWorklet & Media):** By default, `PcmMic` loads its AudioWorklet processor from a short-lived `blob:` URL (requiring `worker-src 'self' blob:` or `script-src 'self' blob:`), and `Fmp4Player` / `prepareAvatarImage` use `media-src 'self' blob:` / `img-src 'self' data: blob:`. For strict CSP deployments without `blob:` workers, serve `PCM_PROCESSOR_WORKLET_SOURCE` from a same-origin static route (for example `/pcm-processor.js`) and pass `workletUrl: '/pcm-processor.js'` to `new LiveSession({ workletUrl })` or `new PcmMic({ workletUrl })`.
 
 ---
 

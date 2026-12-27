@@ -24,6 +24,7 @@ import (
 	"os"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 var (
@@ -45,13 +46,13 @@ func main() {
 	// Bind to loopback by default so billable Gemini Live sessions are not exposed on
 	// your LAN during local dev; wrap with auth.ServerGuard (livebridge/auth) for
 	// deployed or multi-user servers (IAP/ticket auth, rate limits, and session caps).
-	addr := envOr("BIND_ADDR", "127.0.0.1") + ":" + port
-	slog.Info("Avatar Desk backend listening", "url", "http://"+addr, "model", model)
+	addr := envOr("BIND_ADDR", "127.0.0.1:"+port)
+	slog.Info("Avatar Desk backend listening", "url", auth.LocalBaseURL(addr), "model", model)
 	srv := livebridge.NewHTTPServer(addr, newMux(clients, model))
 	log.Fatal(srv.ListenAndServe())
 }
 
-func newMux(connector livebridge.Connector, defaultModel string) *http.ServeMux {
+func newMux(connector livebridge.Connector, defaultModel string) http.Handler {
 	origins := livebridge.NewOriginPolicyFromEnv()
 	mux := http.NewServeMux()
 
@@ -93,7 +94,7 @@ func newMux(connector livebridge.Connector, defaultModel string) *http.ServeMux 
 	if _, err := os.Stat("frontend/dist"); err == nil {
 		mux.Handle("/", http.FileServer(http.Dir("frontend/dist")))
 	}
-	return mux
+	return auth.NewHostGuardFromEnv().Middleware(mux)
 }
 
 func envOr(key, fallback string) string {

@@ -13,16 +13,13 @@
 // limitations under the License.
 
 /**
- * Creates a 16 kHz AudioContext with an inline AudioWorklet processor that
+ * JavaScript source for the `pcm-processor` AudioWorkletProcessor that
  * accumulates Float32 microphone samples into 2048-sample Int16 chunks
- * (~128 ms at 16 kHz) off the main UI thread.
+ * (~128 ms at 16 kHz) off the main UI thread. Serve this string at a
+ * same-origin URL and pass it via `PcmCaptureContextOptions.workletUrl`
+ * when enforcing strict Content Security Policies without `blob:` workers.
  */
-export async function createPcmCaptureContext(): Promise<AudioContext> {
-  const audioContext = new AudioContext({ sampleRate: 16000 });
-  const workletUrl = URL.createObjectURL(
-    new Blob(
-      [
-        `
+export const PCM_PROCESSOR_WORKLET_SOURCE = `
       class PcmProcessor extends AudioWorkletProcessor {
         constructor() {
           super();
@@ -50,18 +47,44 @@ export async function createPcmCaptureContext(): Promise<AudioContext> {
         }
       }
       registerProcessor('pcm-processor', PcmProcessor);
-    `,
-      ],
-      { type: 'application/javascript' },
-    ),
-  );
+    `;
+
+/** Options for `createPcmCaptureContext()`. */
+export interface PcmCaptureContextOptions {
+  /**
+   * Optional same-origin URL serving `PCM_PROCESSOR_WORKLET_SOURCE` for
+   * strict Content Security Policies that disallow `blob:` AudioWorklet URLs.
+   * When omitted, an inline `Blob` URL is created and revoked after loading.
+   */
+  workletUrl?: string;
+}
+
+/**
+ * Creates a 16 kHz AudioContext with the `pcm-processor` AudioWorklet that
+ * accumulates Float32 microphone samples into 2048-sample Int16 chunks
+ * (~128 ms at 16 kHz) off the main UI thread.
+ */
+export async function createPcmCaptureContext(
+  options: PcmCaptureContextOptions = {},
+): Promise<AudioContext> {
+  const audioContext = new AudioContext({ sampleRate: 16000 });
+  const explicitUrl = options.workletUrl?.trim();
+  const workletUrl =
+    explicitUrl ||
+    URL.createObjectURL(
+      new Blob([PCM_PROCESSOR_WORKLET_SOURCE], {
+        type: 'application/javascript',
+      }),
+    );
   try {
     await audioContext.audioWorklet.addModule(workletUrl);
   } catch (err) {
     audioContext.close().catch(() => {});
     throw err;
   } finally {
-    URL.revokeObjectURL(workletUrl);
+    if (!explicitUrl) {
+      URL.revokeObjectURL(workletUrl);
+    }
   }
   return audioContext;
 }
@@ -144,6 +167,11 @@ export interface PcmMicCallbacks {
   onError?: (err: unknown) => void;
   onRmsLevel?: (rms: number) => void;
   /**
+   * Optional same-origin URL serving `PCM_PROCESSOR_WORKLET_SOURCE` for strict
+   * CSP deployments that disallow `blob:` AudioWorklet URLs.
+   */
+  workletUrl?: string;
+  /**
    * Called once when an actively streaming microphone stops or transitions to
    * soft-muted so callers can flush server-side VAD via `audio_stream_end`.
    * Not called when `stop({ emitAudioStreamEnd: false })` is used during
@@ -218,7 +246,9 @@ export class PcmMic {
       this.mediaStream = stream;
 
       if (!this.audioContext) {
-        const ctx = await createPcmCaptureContext();
+        const ctx = await createPcmCaptureContext({
+          workletUrl: this.callbacks.workletUrl,
+        });
         if (token !== this.startToken) {
           ctx.close().catch(() => {});
           this.stop({ emitAudioStreamEnd: false });

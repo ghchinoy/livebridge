@@ -303,6 +303,18 @@ func TestCodeAssistant_GenerateDiagramRestrictsFileLoading(t *testing.T) {
 			name:    "html_img_tag_with_html_comment",
 			dotCode: `digraph G { n [label=<<!-- c --><img src="/outside/canary.png"/> >] }`,
 		},
+		{
+			name:    "html_label_unbalanced_quote_before_comment_bypass",
+			dotCode: `digraph G { a [label=<" >]; n [image /* bypass */ = "/outside/canary.png"] }`,
+		},
+		{
+			name:    "html_label_unbalanced_quote_before_concat_bypass",
+			dotCode: `digraph G { a [label=<" >]; n ["im" + "age" = "/outside/canary.png"] }`,
+		},
+		{
+			name:    "html_comment_with_quote_before_img",
+			dotCode: `digraph G { a [label=<<!-- " --><img src="/outside/canary.png"/>>] }`,
+		},
 	}
 
 	for _, tc := range blockedCases {
@@ -332,6 +344,10 @@ func TestCodeAssistant_GenerateDiagramRestrictsFileLoading(t *testing.T) {
 		{
 			name:    "prose_mentioning_image",
 			dotCode: `digraph G { api [label="Docker image builder"]; api -> registry; }`,
+		},
+		{
+			name:    "html_table_label_with_quoted_attrs",
+			dotCode: `digraph G { a [label=<<TABLE BORDER="0"><TR><TD>API Gateway</TD></TR></TABLE>>]; a -> b; }`,
 		},
 	}
 
@@ -676,16 +692,20 @@ func TestCodeAssistant_DiagramRouteConfinement(t *testing.T) {
 		t.Fatalf("write outside canary: %v", err)
 	}
 	validPNG := makeFakePNG(128)
-	if err := os.WriteFile(filepath.Join(diagrams, "ok.png"), validPNG, 0o644); err != nil {
+	ownerDiagrams := diagramOwnerDir(diagrams, auth.WithIdentity(t.Context(), auth.Identity{Subject: "loopback"}))
+	if err := os.MkdirAll(ownerDiagrams, 0o700); err != nil {
+		t.Fatalf("mkdir ownerDiagrams: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ownerDiagrams, "ok.png"), validPNG, 0o644); err != nil {
 		t.Fatalf("write ok.png: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(diagrams, "ok.dot"), []byte(dotSecret), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ownerDiagrams, "ok.dot"), []byte(dotSecret), 0o644); err != nil {
 		t.Fatalf("write ok.dot: %v", err)
 	}
-	if err := os.Symlink(outsidePNG, filepath.Join(diagrams, "escape.png")); err != nil {
+	if err := os.Symlink(outsidePNG, filepath.Join(ownerDiagrams, "escape.png")); err != nil {
 		t.Fatalf("symlink escape.png: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(diagrams, "subdir.png"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ownerDiagrams, "subdir.png"), 0o755); err != nil {
 		t.Fatalf("mkdir subdir.png: %v", err)
 	}
 
@@ -791,6 +811,96 @@ func TestCodeAssistant_GenerateDiagramFallbackAndError(t *testing.T) {
 			t.Errorf("dot_code = %v, want original DOT", res["dot_code"])
 		}
 	})
+}
+
+func TestCodeAssistant_DiagramPerUserIsolation(t *testing.T) {
+	root := t.TempDir()
+	diagrams := t.TempDir()
+	pngBytes := makeFakePNG(256)
+	srcPNG := filepath.Join(t.TempDir(), "user_a.png")
+	if err := os.WriteFile(srcPNG, pngBytes, 0o644); err != nil {
+		t.Fatalf("write srcPNG: %v", err)
+	}
+	installFakeDot(t, fakeDotCopyScript)
+	t.Setenv("FAKE_DOT_SRC", srcPNG)
+
+	multiUserAuth := auth.AuthenticatorFunc(func(r *http.Request) (auth.Identity, error) {
+		user := strings.TrimSpace(r.Header.Get("X-Test-User"))
+		if user == "" {
+			return auth.Identity{}, auth.ErrUnauthenticated
+		}
+		return auth.Identity{Subject: user, Provider: "test"}, nil
+	})
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{
+		Authenticator:         multiUserAuth,
+		MaxConcurrentSessions: defaultMaxSessions,
+	})
+	sess := &toolFakeSession{recvCh: make(chan *genai.LiveServerMessage, 4), done: make(chan struct{})}
+	fc := &toolFakeConnector{session: sess}
+	h, err := newAppHandler(fc, root, diagrams, livebridge.DefaultModel, guard)
+	if err != nil {
+		t.Fatalf("newAppHandler failed: %v", err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	// User A connects and generates private_arch.png.
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	connA, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"X-Test-User": {"alice"}})
+	if err != nil {
+		t.Fatalf("alice websocket.Dial failed: %v", err)
+	}
+	defer func() { _ = connA.Close() }()
+	_ = connA.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var info map[string]any
+	if err := connA.ReadJSON(&info); err != nil {
+		t.Fatalf("read session_info: %v", err)
+	}
+	sess.recvCh <- &genai.LiveServerMessage{
+		ToolCall: &genai.LiveServerToolCall{
+			FunctionCalls: []*genai.FunctionCall{{
+				ID:   "alice-diag",
+				Name: "generate_diagram",
+				Args: map[string]any{
+					"dot_code": "digraph G { alice -> vault; }",
+					"filename": "private_arch",
+				},
+			}},
+		},
+	}
+	var toolEvt map[string]any
+	if err := connA.ReadJSON(&toolEvt); err != nil || toolEvt["type"] != "tool_call" {
+		t.Fatalf("alice tool_call = %+v (err=%v)", toolEvt, err)
+	}
+	resMap, _ := toolEvt["result"].(map[string]any)
+	imgURL, _ := resMap["image_url"].(string)
+	if !strings.HasPrefix(imgURL, "/diagrams/private_arch.png?v=") {
+		t.Fatalf("alice image_url = %q, want /diagrams/private_arch.png?v=...", imgURL)
+	}
+
+	// Alice can fetch her own diagram (200).
+	reqA, _ := http.NewRequest(http.MethodGet, srv.URL+imgURL, nil)
+	reqA.Header.Set("X-Test-User", "alice")
+	respA, err := http.DefaultClient.Do(reqA)
+	if err != nil {
+		t.Fatalf("alice GET diagram failed: %v", err)
+	}
+	_ = respA.Body.Close()
+	if respA.StatusCode != http.StatusOK {
+		t.Errorf("alice GET %s status = %d, want 200", imgURL, respA.StatusCode)
+	}
+
+	// Bob must get 404 when requesting Alice's diagram.
+	reqB, _ := http.NewRequest(http.MethodGet, srv.URL+imgURL, nil)
+	reqB.Header.Set("X-Test-User", "bob")
+	respB, err := http.DefaultClient.Do(reqB)
+	if err != nil {
+		t.Fatalf("bob GET diagram failed: %v", err)
+	}
+	_ = respB.Body.Close()
+	if respB.StatusCode != http.StatusNotFound {
+		t.Errorf("bob GET alice's diagram status = %d, want 404", respB.StatusCode)
+	}
 }
 
 func TestPruneDiagramsDir(t *testing.T) {
@@ -977,7 +1087,11 @@ func TestGenerateDiagram_RejectsSymlinkTarget(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("untouched"), 0o600); err != nil {
 		t.Fatalf("write canary: %v", err)
 	}
-	if err := os.Symlink(outside, filepath.Join(diagrams, "escape.dot")); err != nil {
+	ownerDir := diagramOwnerDir(diagrams, t.Context())
+	if err := os.MkdirAll(ownerDir, 0o700); err != nil {
+		t.Fatalf("mkdir ownerDir: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(ownerDir, "escape.dot")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
 

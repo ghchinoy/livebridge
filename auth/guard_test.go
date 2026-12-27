@@ -478,3 +478,52 @@ func TestServerGuard_DevFrontendURLNotice(t *testing.T) {
 		t.Errorf("PrintStartupNotice() = %q, want substring %q", buf.String(), wantPrefix)
 	}
 }
+
+func TestServerGuard_ResolveBindAddrCloudRunAutoBind(t *testing.T) {
+	t.Run("cloud_run_non_loopback_auto_binds_all_interfaces", func(t *testing.T) {
+		t.Setenv(EnvBindAddr, "")
+		t.Setenv("K_SERVICE", "my-livebridge-service")
+		g := NewServerGuard(ServerGuardConfig{
+			Authenticator: AuthenticatorFunc(func(*http.Request) (Identity, error) {
+				return Identity{Subject: "u1", Provider: "iap"}, nil
+			}),
+		})
+		addr, err := g.ResolveBindAddr("8080")
+		if err != nil {
+			t.Fatalf("ResolveBindAddr() error = %v, want nil", err)
+		}
+		if addr != ":8080" {
+			t.Errorf("ResolveBindAddr(\"8080\") = %q, want %q", addr, ":8080")
+		}
+	})
+
+	t.Run("cloud_run_loopback_mode_stays_loopback", func(t *testing.T) {
+		t.Setenv(EnvBindAddr, "")
+		t.Setenv("K_SERVICE", "my-livebridge-service")
+		g := NewServerGuard(ServerGuardConfig{})
+		addr, err := g.ResolveBindAddr("8080")
+		if err != nil {
+			t.Fatalf("ResolveBindAddr() error = %v, want nil", err)
+		}
+		if addr != "127.0.0.1:8080" {
+			t.Errorf("ResolveBindAddr(\"8080\") in loopback mode = %q, want %q", addr, "127.0.0.1:8080")
+		}
+	})
+
+	t.Run("local_non_loopback_defaults_to_loopback", func(t *testing.T) {
+		t.Setenv(EnvBindAddr, "")
+		t.Setenv("K_SERVICE", "")
+		g := NewServerGuard(ServerGuardConfig{
+			Authenticator: AuthenticatorFunc(func(*http.Request) (Identity, error) {
+				return Identity{Subject: "u1", Provider: "iap"}, nil
+			}),
+		})
+		addr, err := g.ResolveBindAddr("8080")
+		if err != nil {
+			t.Fatalf("ResolveBindAddr() error = %v, want nil", err)
+		}
+		if addr != "127.0.0.1:8080" {
+			t.Errorf("ResolveBindAddr(\"8080\") locally = %q, want %q", addr, "127.0.0.1:8080")
+		}
+	})
+}

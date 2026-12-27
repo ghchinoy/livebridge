@@ -15,6 +15,7 @@
 import {
   LiveSocketClient,
   type ContextUpdatePayload,
+  type GroundingMetadataEvent,
   type InteractionStatus,
   type LiveSocketClientOptions,
   type SandboxArtifactEvent,
@@ -78,6 +79,10 @@ export interface LiveTransportConnectOptions {
   ) => void;
   onSandboxArtifact?: (
     artifact: SandboxArtifactEvent,
+    raw?: Record<string, unknown>,
+  ) => void;
+  onGroundingMetadata?: (
+    metadata: GroundingMetadataEvent,
     raw?: Record<string, unknown>,
   ) => void;
   onPong?: () => void;

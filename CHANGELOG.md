@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **W3C WebMCP Late-December 2026 Draft Support (`ts/webmcp-host.ts`, `security.go`, `docs/webmcp-adapter.md`):**
+  - Added `ToolSource` consumer discovery (`new ToolSource(window, { signal })`, synchronous `toolSource.tools`, `'change'` event forwarding, and `host.close()` cleanup; W3C WebMCP PR `#435`), `exposedToOrigins` and `composedUnderAncestorOrigins` registration options (PR `#439`, with deprecated `exposedTo` alias), non-`EventTarget` `ToolManager` compatibility (PR `#438`), and `ToolExecutionError.cause` extraction (PR `#423`), while preserving full Chrome 154–159 `document.modelContext` backward compatibility.
+  - Exported `ToolCompositionPermissionsPolicy` (`"tool-composition=(self)"`, PR `#433`) in Go `security.go`.
+  - Forwarded browser-provided `requestUserInteraction(callback)` from native `execute(input, client)` into `WebmcpToolHost`'s `makeContext(signal, requestUserInteraction)` factory (`WebmcpUserInteractionCallback`).
+- **Grounding Metadata Relay & Exported Connect-Error Classifier (`switchboard.go`, `handler.go`, `ts/live-socket.ts`, `ts/live-transport.ts`, `ts/live-session.ts`):**
+  - Exported `ClassifyConnectError(err error) (int, string)` in Go so custom WebSocket handlers can reuse `livebridge`'s upstream close-code mapping.
+  - Relayed `ServerContent.GroundingMetadata` from Gemini Live as `{"type": "grounding_metadata", ...}` frames and surfaced them via `onGroundingMetadata` / `'grounding'` `CustomEvent` (`GroundingMetadataEvent`).
+- **Strict-CSP AudioWorklet & Thin-Consumer Ergonomics (`ts/pcm-mic.ts`, `ts/vision-capture.ts`, `ts/avatar-image.ts`, `ts/live-transport.ts`, `ts/live-webrtc.ts`, `interactions/handler.go`):**
+  - Exported `PCM_PROCESSOR_WORKLET_SOURCE` and `workletUrl` on `PcmCaptureContextOptions`, `PcmMicCallbacks`, and `LiveSessionInit` so strict-CSP deployments (`script-src 'self'` without `blob:`) can host the AudioWorklet module as a static asset.
+  - Exported async `canvasToJpegBase64(canvas, quality)` and adopted it in `prepareAvatarImage` and `resizeToMaxDimension`.
+  - Exported typed `SessionSpec` for `LiveSessionConnectOptions.initialPayload`.
+  - Added `CreateSessionResponse.RejectedOverrides` and `ToolResponse.ExecMs` in `livebridge/interactions` and wired `LiveWebRTCTransport` to surface `rejectedOverrides` (`onWarning`), `toolsRejected` (`onToolsRejected`), server tool timings (`onToolTiming`), server tool results on transcript cards (`TranscriptAssembler.setToolCallResult`), and prefix-based `gemini-live-duplex*` detection.
+
+### Fixed
+
+- **Per-Call Output Metadata Isolation in `WebmcpToolHost` (`ts/webmcp-host.ts`):** Attached `imageDataUrl`, `scheduling`, and `willContinue` directly to each invocation's `OwnCallToken` so concurrent overlapping calls to the same tool never clobber one another's visual snapshots or scheduling metadata.
+- **Cloud Run & `BIND_ADDR` Parity (`auth/guard.go`, `deploy/cloudrun/deploy.sh`, `examples/01..02`, `benchmarks/raw-minimal-voice`):** Auto-bound `:<port>` in `(*ServerGuard).ResolveBindAddr` when running on Cloud Run (`K_SERVICE != ""`) in non-loopback mode, passed `BIND_ADDR=:${PORT}` in `deploy/cloudrun/deploy.sh`, and standardized starter `BIND_ADDR` defaults to `host:port` (`127.0.0.1:<port>`).
+- **Accessibility Polish (`examples/04`, `05`, `06`):** Fixed `<h1>` before `<h2>` heading order in `04-ops-watchtower`, made the scrollable `#notes` list keyboard-focusable (`tabindex="0"` + `:focus-visible`) in `05-duplex-webrtc`, and added `role="region"` to `#artifacts` in `06-managed-agent`.
+
+### Security
+
+- **OriginPolicy Log Truncation (`security.go`):** Bounded rejected `Origin` and `Host` headers logged by `OriginPolicy.Upgrader` via `TruncateRunes(..., MaxLoggedValueRunes)`.
+- **Loopback Starter & Raw Benchmark Hardening (`examples/01`, `02`, `benchmarks/raw-minimal-voice`):** Wrapped `examples/01-minimal-voice` and `examples/02-avatar-desk` with `auth.NewHostGuardFromEnv().Middleware`, and added Host-header DNS-rebinding (`421`) and canonical/TLS Origin validation to `benchmarks/raw-minimal-voice`.
+- **Code Assistant DOT HTML-Label Bypass & Per-User Diagram Isolation (`examples/03-code-assistant`):** Tracked Graphviz HTML-like label depth (`<...>`) in `stripDOTComments` and `normalizeDOTForValidation` so unbalanced quotes inside HTML labels cannot suppress comment/concatenation stripping, and scoped rendered diagrams under per-identity hashed subdirectories.
+
 ## [0.14.0] - 2026-12-25
 
 ### Added

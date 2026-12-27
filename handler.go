@@ -197,7 +197,7 @@ func NewFixedHandler(cfg FixedHandlerConfig) http.Handler {
 		upstream, err := cfg.Connector.Connect(ctx, spec.Model, spec.Location, liveCfg)
 		if err != nil {
 			logger.Error("connecting to Gemini Live", "err", err)
-			code, reason := classifyConnectError(err)
+			code, reason := ClassifyConnectError(err)
 			ws.WriteCloseAndDrain(code, reason)
 			return
 		}
@@ -423,7 +423,7 @@ func NewDynamicHandler(cfg DynamicHandlerConfig) http.Handler {
 		upstream, err := cfg.Connector.Connect(ctx, spec.Model, spec.Location, liveCfg)
 		if err != nil {
 			logger.Error("connecting to Gemini Live", "err", err)
-			code, reason := classifyConnectError(err)
+			code, reason := ClassifyConnectError(err)
 			ws.WriteCloseAndDrain(code, reason)
 			return
 		}
@@ -471,6 +471,14 @@ func resolveInitialConfigTimeout(d time.Duration) time.Duration {
 		return DefaultInitialConfigTimeout
 	}
 	return d
+}
+
+// ClassifyConnectError maps an upstream Gemini Live dial, auth, quota, or
+// WebSocket handshake error to a client-safe RFC 6455 close code (1003, 1007,
+// 1008, 1009, 1011, 1013) and sanitized close reason without leaking raw
+// credentials or internal endpoint details.
+func ClassifyConnectError(err error) (int, string) {
+	return classifyConnectError(err)
 }
 
 func classifyConnectError(err error) (int, string) {

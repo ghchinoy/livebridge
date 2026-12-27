@@ -25,6 +25,7 @@ import (
 	"os"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 	"github.com/ghchinoy/livebridge/browser"
 )
 
@@ -43,13 +44,13 @@ func main() {
 	// Bind to loopback by default so billable Gemini Live sessions are not exposed on
 	// your LAN during local dev; wrap with auth.ServerGuard (livebridge/auth) for
 	// deployed or multi-user servers (IAP/ticket auth, rate limits, and session caps).
-	addr := envOr("BIND_ADDR", "127.0.0.1") + ":" + port
-	slog.Info("Minimal Voice listening", "url", "http://"+addr, "model", model, "voice", voice)
+	addr := envOr("BIND_ADDR", "127.0.0.1:"+port)
+	slog.Info("Minimal Voice listening", "url", auth.LocalBaseURL(addr), "model", model, "voice", voice)
 	srv := livebridge.NewHTTPServer(addr, newMux(clients, model, voice))
 	log.Fatal(srv.ListenAndServe())
 }
 
-func newMux(connector livebridge.Connector, model, voice string) *http.ServeMux {
+func newMux(connector livebridge.Connector, model, voice string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -68,7 +69,7 @@ func newMux(connector livebridge.Connector, model, voice string) *http.ServeMux 
 			ContextWindowCompression: livebridge.Bool(true),
 		},
 	}))
-	return mux
+	return auth.NewHostGuardFromEnv().Middleware(mux)
 }
 
 func envOr(key, fallback string) string {

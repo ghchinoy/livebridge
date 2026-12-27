@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -152,6 +153,61 @@ func TestRawMinimalVoice_ClientDisconnectClosesUpstream(t *testing.T) {
 
 	_ = conn.Close()
 	waitClosed(t, sess)
+}
+
+func TestRawMinimalVoice_RejectsForeignHostAndStrictOrigin(t *testing.T) {
+	sess := newStubSession()
+	connect := func(context.Context, string, *genai.LiveConnectConfig) (liveSession, error) {
+		return sess, nil
+	}
+	srv := httptest.NewServer(newMux(connect, defaultModel, defaultVoice, time.Second))
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/", nil)
+	if err != nil {
+		t.Fatalf("http.NewRequest failed: %v", err)
+	}
+	req.Host = "evil.example.com"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET / foreign host failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMisdirectedRequest {
+		t.Errorf("foreign Host status = %d, want %d", resp.StatusCode, http.StatusMisdirectedRequest)
+	}
+
+	cases := []struct {
+		name   string
+		host   string
+		origin string
+		tls    bool
+		want   bool
+	}{
+		{name: "empty_origin", host: "127.0.0.1:8089", origin: "", want: true},
+		{name: "same_host", host: "127.0.0.1:8089", origin: "http://127.0.0.1:8089", want: true},
+		{name: "loopback_cross_port", host: "127.0.0.1:8089", origin: "http://localhost:5173", want: true},
+		{name: "loopback_origin_non_loopback_host", host: "app.example.com", origin: "http://localhost:5173", want: false},
+		{name: "malformed_path", host: "127.0.0.1:8089", origin: "http://127.0.0.1:8089/extra", want: false},
+		{name: "malformed_userinfo", host: "127.0.0.1:8089", origin: "http://user@127.0.0.1:8089", want: false},
+		{name: "http_downgrade_on_tls", host: "127.0.0.1:8089", origin: "http://127.0.0.1:8089", tls: true, want: false},
+		{name: "https_on_tls", host: "127.0.0.1:8089", origin: "https://127.0.0.1:8089", tls: true, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/ws/live", nil)
+			r.Host = tc.host
+			if tc.origin != "" {
+				r.Header.Set("Origin", tc.origin)
+			}
+			if tc.tls {
+				r.TLS = &tls.ConnectionState{}
+			}
+			if got := sameOriginOrLoopback(r); got != tc.want {
+				t.Errorf("sameOriginOrLoopback(%q, host=%q, tls=%v) = %v, want %v", tc.origin, tc.host, tc.tls, got, tc.want)
+			}
+		})
+	}
 }
 
 type stubSession struct {

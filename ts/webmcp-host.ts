@@ -61,6 +61,21 @@ export interface WebmcpRegisteredTool {
   annotations?: WebmcpAnnotations | null;
 }
 
+/**
+ * Callback exposed by WebMCP clients (`client.requestUserInteraction`) so an
+ * interactive tool (file picker, confirmation dialog) can pause and request
+ * user activation cleanly when invoked by an external browser agent.
+ */
+export type WebmcpUserInteractionCallback = <T = unknown>(
+  callback: () => Promise<T> | T,
+) => Promise<T>;
+
+/** Execution options / client object passed as the 2nd argument to WebMCP `execute()`. */
+export interface WebmcpNativeExecuteOptions {
+  signal?: AbortSignal;
+  requestUserInteraction?: WebmcpUserInteractionCallback;
+}
+
 /** Registration descriptor for `window.toolManager.registerTool()` (W3C WebMCP PR #416). */
 export interface ToolManagerToolDescriptor {
   name: string;
@@ -73,7 +88,7 @@ export interface ToolManagerToolDescriptor {
   };
   execute: (
     input: Record<string, unknown> | string,
-    options?: { signal?: AbortSignal },
+    options?: WebmcpNativeExecuteOptions,
   ) => Promise<unknown>;
 }
 
@@ -87,25 +102,62 @@ export interface LegacyModelContextToolDescriptor {
   annotations?: WebmcpAnnotations;
   execute: (
     input: Record<string, unknown> | string,
-    options?: { signal?: AbortSignal },
+    options?: WebmcpNativeExecuteOptions,
   ) => Promise<unknown>;
 }
 
 /**
- * December 2026 W3C WebMCP `window.toolManager` provider interface (PR #416).
- * Owns `registerTool()`, `waitForToolsUntil()`, and `toolactivated`/`toolcancel`
- * events. Unified hosts or polyfills may also expose `getTools()`.
+ * Registration options for `ToolManager.registerTool()` (W3C WebMCP PR #433 & PR #439).
+ * Supports both the Dec 24, 2026 spec-head names (`exposedToOrigins`,
+ * `composedUnderAncestorOrigins`) and the earlier `exposedTo` alias.
  */
-export interface ToolManagerLike extends EventTarget {
+export interface ToolManagerRegisterToolOptions {
+  signal?: AbortSignal;
+  exposedToOrigins?: string[];
+  composedUnderAncestorOrigins?: string[];
+  /** @deprecated Renamed to `exposedToOrigins` in W3C WebMCP PR #439. */
+  exposedTo?: string[];
+}
+
+/** Options passed to `new ToolSource(window, options)` (W3C WebMCP PR #435). */
+export interface ToolSourceOptions {
+  fromOrigins?: string[];
+  signal?: AbortSignal;
+}
+
+/**
+ * W3C WebMCP `ToolSource` observer interface (PR #435, replacing
+ * `document.modelContext.getTools()`). Exposes a synchronous `tools` snapshot
+ * and dispatches `'change'` whenever the active tool list updates.
+ */
+export interface ToolSourceLike extends EventTarget {
+  readonly source: Window;
+  readonly tools: readonly WebmcpRegisteredTool[];
+}
+
+/** Constructor signature for global `window.ToolSource` (W3C WebMCP PR #435). */
+export interface ToolSourceConstructor {
+  new (source: Window, options?: ToolSourceOptions): ToolSourceLike;
+}
+
+/**
+ * December 2026 W3C WebMCP `window.toolManager` provider interface (PR #416 / PR #438).
+ * Owns `registerTool()` and `waitForToolsUntil()`. Note that PR #438 removed
+ * `EventTarget` inheritance and `toolactivated`/`toolcancel` events, so event
+ * listener methods are optional.
+ */
+export interface ToolManagerLike {
   registerTool(
     tool: ToolManagerToolDescriptor,
-    options?: { signal?: AbortSignal; exposedTo?: string[] },
+    options?: ToolManagerRegisterToolOptions,
   ): Promise<void> | void;
   waitForToolsUntil?(promise: Promise<unknown>): void;
   /** Optional when a unified surface or polyfill also exposes `getTools()` on `window.toolManager`. */
   getTools?(options?: {
     fromOrigins?: string[];
   }): Promise<WebmcpRegisteredTool[]>;
+  addEventListener?: EventTarget['addEventListener'];
+  removeEventListener?: EventTarget['removeEventListener'];
 }
 
 /**
@@ -118,7 +170,7 @@ export interface ToolManagerLike extends EventTarget {
 export interface ModelContextLike extends EventTarget {
   registerTool?(
     tool: LegacyModelContextToolDescriptor,
-    options?: { signal?: AbortSignal; exposedTo?: string[] },
+    options?: ToolManagerRegisterToolOptions,
   ): Promise<void> | void;
   waitForToolsUntil?(promise: Promise<unknown>): void;
   getTools(options?: {
@@ -136,8 +188,10 @@ export interface DetectedWebmcpSurface {
   surface: WebmcpSurface;
   /** Provider surface (`window.toolManager` on Dec 2026 CG draft, else `null`). */
   toolManager: ToolManagerLike | null;
-  /** Discovery/execution surface (`document.modelContext`, or unified `window.toolManager`). */
+  /** Legacy discovery/execution surface (`document.modelContext`, or unified `window.toolManager`). */
   modelContext: ModelContextLike | null;
+  /** PR #435 `ToolSource` constructor when exposed on `window`, else `null`. */
+  toolSourceCtor: ToolSourceConstructor | null;
   /** Primary native handle (`window.toolManager` when present, else `document.modelContext`). */
   host: ToolManagerLike | ModelContextLike | null;
 }
@@ -145,13 +199,18 @@ export interface DetectedWebmcpSurface {
 export interface WebmcpSurfaceInit {
   toolManager?: ToolManagerLike | null;
   modelContext?: ModelContextLike | null;
+  /** Pre-constructed `ToolSource` observer (PR #435) for discovery/testing. */
+  toolSource?: ToolSourceLike | null;
+  /** Optional `ToolSource` constructor (PR #435) to instantiate against `window`. */
+  toolSourceCtor?: ToolSourceConstructor | null;
   surface?: WebmcpSurface;
 }
 
 /**
  * Probes the active native WebMCP surfaces in priority order:
- * 1. `window.toolManager` (+ `document.modelContext` for `getTools()` in split-surface mode,
- *    or unified `window.toolManager.getTools()` when present) — Dec 2026 W3C CG draft (PR #416/#420).
+ * 1. `window.toolManager` (+ `window.ToolSource` on PR #435, or
+ *    `document.modelContext` for `getTools()` in PR #416/#420 split-surface mode,
+ *    or unified `window.toolManager.getTools()` when present).
  * 2. Legacy `document.modelContext` (`registerTool` + `getTools`) — Chrome 154–159 Origin Trial.
  * 3. `fallback` when neither surface is present.
  */
@@ -167,6 +226,12 @@ export function detectWebmcpSurface(
   const tm =
     rawTm && typeof rawTm.registerTool === 'function' ? rawTm : undefined;
 
+  const rawToolSource = win
+    ? (win as unknown as { ToolSource?: ToolSourceConstructor }).ToolSource
+    : undefined;
+  const toolSourceCtor =
+    typeof rawToolSource === 'function' ? rawToolSource : null;
+
   const rawMc = doc
     ? (doc as unknown as { modelContext?: ModelContextLike }).modelContext
     : undefined;
@@ -181,6 +246,7 @@ export function detectWebmcpSurface(
       surface: 'window.toolManager',
       toolManager: tm,
       modelContext: reader,
+      toolSourceCtor,
       host: tm,
     };
   }
@@ -190,6 +256,7 @@ export function detectWebmcpSurface(
       surface: 'document.modelContext',
       toolManager: null,
       modelContext: mc,
+      toolSourceCtor,
       host: mc,
     };
   }
@@ -198,6 +265,7 @@ export function detectWebmcpSurface(
     surface: 'fallback',
     toolManager: null,
     modelContext: null,
+    toolSourceCtor: null,
     host: null,
   };
 }
@@ -235,7 +303,12 @@ export interface WebmcpToolExecutionOutput {
   willContinue?: boolean;
 }
 
-export interface WebmcpToolDefinition<TCtx = { signal: AbortSignal }> {
+export interface WebmcpToolDefinition<
+  TCtx = {
+    signal: AbortSignal;
+    requestUserInteraction?: WebmcpUserInteractionCallback;
+  },
+> {
   name: string;
   /** Human-readable, localized label for browser agent UIs (`title` / `naturalLanguageProperties.title`). */
   title?: string;
@@ -247,7 +320,11 @@ export interface WebmcpToolDefinition<TCtx = { signal: AbortSignal }> {
   consequential?: boolean;
   untrusted?: boolean;
   debugging?: boolean;
-  /** Optional secure origins permitted to discover/call this tool cross-origin. */
+  /** Optional secure origins permitted to discover/call this tool cross-origin (W3C WebMCP PR #439). */
+  exposedToOrigins?: string[];
+  /** Optional ancestor origins allowed to compose this document's tool in iframes (W3C WebMCP PR #433/#439). */
+  composedUnderAncestorOrigins?: string[];
+  /** @deprecated Alias for `exposedToOrigins` (kept for backward compatibility). */
   exposedTo?: string[];
   coalesceInFlight?: boolean;
   execute: (
@@ -405,7 +482,11 @@ function isSurfaceInit(
     value !== null &&
     typeof (value as ModelContextLike).registerTool !== 'function' &&
     typeof (value as ModelContextLike).getTools !== 'function' &&
-    ('toolManager' in value || 'modelContext' in value || 'surface' in value)
+    ('toolManager' in value ||
+      'modelContext' in value ||
+      'toolSource' in value ||
+      'toolSourceCtor' in value ||
+      'surface' in value)
   );
 }
 
@@ -440,8 +521,16 @@ function inferSingleSurface(
  *   and `Tool.source === window` / legacy `RegisteredTool.window`) without cloning live handles.
  * - Optionally coalesces concurrent identical calls (`coalesceInFlight: true`).
  */
+interface OwnCallToken {
+  caller: WebmcpCaller;
+  outputMeta?: Omit<WebmcpToolExecutionOutput, 'result'>;
+}
+
 export class WebmcpToolHost<
-  TCtx = { signal: AbortSignal },
+  TCtx = {
+    signal: AbortSignal;
+    requestUserInteraction?: WebmcpUserInteractionCallback;
+  },
 > extends EventTarget {
   readonly mode: 'webmcp' | 'fallback';
   readonly running = new Set<string>();
@@ -450,24 +539,34 @@ export class WebmcpToolHost<
 
   private readonly registrar: ToolManagerLike | ModelContextLike | null;
   private readonly reader: ModelContextLike | null;
+  private readonly toolSource: ToolSourceLike | null;
+  private readonly toolSourceAbort: AbortController | null;
   private readonly defs = new Map<string, WebmcpToolDefinition<TCtx>>();
   private readonly activeCounts = new Map<string, number>();
   private readonly registrations = new Map<string, AbortController>();
-  private readonly makeContext: (signal: AbortSignal) => TCtx;
-  private readonly pendingOwn = new Map<string, { caller: WebmcpCaller }[]>();
-  private readonly activeOwn = new Map<string, { caller: WebmcpCaller }[]>();
+  private readonly makeContext: (
+    signal: AbortSignal,
+    requestUserInteraction?: WebmcpUserInteractionCallback,
+  ) => TCtx;
+  private readonly pendingOwn = new Map<string, OwnCallToken[]>();
+  private readonly activeOwn = new Map<string, OwnCallToken[]>();
   private readonly inFlight = new Map<
     string,
     Promise<WebmcpToolExecutionOutput>
   >();
-  private readonly lastOutputMetaByTool = new Map<
-    string,
-    Omit<WebmcpToolExecutionOutput, 'result'>
-  >();
 
   constructor(
-    makeContext: (signal: AbortSignal) => TCtx = (signal: AbortSignal) =>
-      ({ signal }) as unknown as TCtx,
+    makeContext: (
+      signal: AbortSignal,
+      requestUserInteraction?: WebmcpUserInteractionCallback,
+    ) => TCtx = (
+      signal: AbortSignal,
+      requestUserInteraction?: WebmcpUserInteractionCallback,
+    ) =>
+      ({
+        signal,
+        ...(requestUserInteraction ? { requestUserInteraction } : {}),
+      }) as unknown as TCtx,
     mc?: ModelContextLike | ToolManagerLike | WebmcpSurfaceInit | null,
     surface?: WebmcpSurface,
   ) {
@@ -477,12 +576,31 @@ export class WebmcpToolHost<
     let detectedSurface: WebmcpSurface;
     let registrar: ToolManagerLike | ModelContextLike | null = null;
     let reader: ModelContextLike | null = null;
+    let toolSource: ToolSourceLike | null = null;
+    let toolSourceAbort: AbortController | null = null;
+
+    const createToolSource = (
+      ctor: ToolSourceConstructor | null | undefined,
+    ): ToolSourceLike | null => {
+      if (!ctor || typeof window === 'undefined') return null;
+      try {
+        toolSourceAbort = new AbortController();
+        return new ctor(window, { signal: toolSourceAbort.signal });
+      } catch (err) {
+        toolSourceAbort = null;
+        console.warn('new ToolSource(window) failed', err);
+        return null;
+      }
+    };
 
     if (mc === undefined) {
       const detected = detectWebmcpSurface();
       detectedSurface = surface ?? detected.surface;
       registrar = detected.toolManager ?? detected.modelContext;
       reader = detected.modelContext;
+      if (detectedSurface === 'window.toolManager' && detected.toolSourceCtor) {
+        toolSource = createToolSource(detected.toolSourceCtor);
+      }
     } else if (mc === null) {
       detectedSurface = surface ?? 'fallback';
     } else if (isSurfaceInit(mc)) {
@@ -494,6 +612,11 @@ export class WebmcpToolHost<
         mc.modelContext && typeof mc.modelContext.getTools === 'function'
           ? mc.modelContext
           : null;
+      if (mc.toolSource) {
+        toolSource = mc.toolSource;
+      } else if (mc.toolSourceCtor) {
+        toolSource = createToolSource(mc.toolSourceCtor);
+      }
       if (tm) {
         detectedSurface = surface ?? mc.surface ?? 'window.toolManager';
         registrar = tm;
@@ -502,6 +625,10 @@ export class WebmcpToolHost<
           (typeof tm.getTools === 'function'
             ? (tm as unknown as ModelContextLike)
             : null);
+      } else if (toolSource) {
+        detectedSurface = surface ?? mc.surface ?? 'window.toolManager';
+        registrar = null;
+        reader = dm;
       } else if (dm) {
         detectedSurface = surface ?? mc.surface ?? 'document.modelContext';
         registrar = typeof dm.registerTool === 'function' ? dm : null;
@@ -520,12 +647,16 @@ export class WebmcpToolHost<
 
     this.registrar = registrar;
     this.reader = reader;
-    this.mode = registrar || reader ? 'webmcp' : 'fallback';
+    this.toolSource = toolSource;
+    this.toolSourceAbort = toolSourceAbort;
+    this.mode = registrar || reader || toolSource ? 'webmcp' : 'fallback';
 
-    const execMethod: WebmcpExecMethod = !reader
+    const hasDiscovery = Boolean(toolSource || reader);
+    const execMethod: WebmcpExecMethod = !hasDiscovery
       ? null
-      : detectedSurface === 'window.toolManager' ||
-          typeof reader.executeTool !== 'function'
+      : toolSource ||
+          detectedSurface === 'window.toolManager' ||
+          typeof reader?.executeTool !== 'function'
         ? 'Tool.execute()'
         : 'executeTool()';
 
@@ -539,15 +670,27 @@ export class WebmcpToolHost<
       conflicts: [],
     };
 
-    const changeTarget = reader ?? registrar;
-    if (changeTarget) {
-      changeTarget.addEventListener('toolchange', () =>
+    if (toolSource && typeof toolSource.addEventListener === 'function') {
+      toolSource.addEventListener('change', () =>
         this.dispatchEvent(new Event('change')),
       );
+    } else {
+      const changeTarget = reader ?? registrar;
+      if (changeTarget && typeof changeTarget.addEventListener === 'function') {
+        changeTarget.addEventListener('toolchange', () =>
+          this.dispatchEvent(new Event('change')),
+        );
+      }
     }
 
+    // PR #438 removed EventTarget inheritance from ToolManager; guard
+    // addEventListener so spec-head ToolManager hosts do not throw while
+    // Chrome 154–159 document.modelContext keeps emitting lifecycle events.
     const lifecycleTarget = registrar ?? reader;
-    if (lifecycleTarget) {
+    if (
+      lifecycleTarget &&
+      typeof lifecycleTarget.addEventListener === 'function'
+    ) {
       lifecycleTarget.addEventListener('toolactivated', (ev) => {
         const toolName = (ev as Event & { toolName?: string }).toolName;
         if (!toolName) return;
@@ -565,6 +708,15 @@ export class WebmcpToolHost<
         );
       });
     }
+  }
+
+  /**
+   * Unregisters all tools and aborts any internal `ToolSource` observer
+   * created by this host.
+   */
+  close(): void {
+    this.unregisterAll();
+    this.toolSourceAbort?.abort();
   }
 
   private callerForLifecycle(toolName: string): WebmcpCaller {
@@ -632,22 +784,29 @@ export class WebmcpToolHost<
           const annotations = annotationsFor(def);
           const execute = async (
             input: Record<string, unknown> | string,
-            options?: { signal?: AbortSignal },
+            options?: WebmcpNativeExecuteOptions,
           ) => {
+            const ownToken = this.pendingOwn.get(def.name)?.shift();
+            const requestUserInteraction =
+              typeof options?.requestUserInteraction === 'function'
+                ? options.requestUserInteraction.bind(options)
+                : undefined;
             const out = await this.run(
               def,
               input === undefined || input === null
                 ? {}
                 : (asObject(input) ?? (input as Record<string, unknown>)),
               options?.signal ?? new AbortController().signal,
-              this.pendingOwn.get(def.name)?.shift()?.caller ?? 'external',
+              ownToken?.caller ?? 'external',
+              requestUserInteraction,
             );
             if (
-              out.imageDataUrl !== undefined ||
-              out.scheduling !== undefined ||
-              out.willContinue !== undefined
+              ownToken &&
+              (out.imageDataUrl !== undefined ||
+                out.scheduling !== undefined ||
+                out.willContinue !== undefined)
             ) {
-              this.lastOutputMetaByTool.set(def.name, {
+              ownToken.outputMeta = {
                 ...(out.imageDataUrl !== undefined
                   ? { imageDataUrl: out.imageDataUrl }
                   : {}),
@@ -657,13 +816,24 @@ export class WebmcpToolHost<
                 ...(out.willContinue !== undefined
                   ? { willContinue: out.willContinue }
                   : {}),
-              });
+              };
             }
             return out.result;
           };
-          const registerOptions = {
+          const exposedOrigins = def.exposedToOrigins ?? def.exposedTo;
+          const registerOptions: ToolManagerRegisterToolOptions = {
             signal: ac.signal,
-            ...(def.exposedTo?.length ? { exposedTo: def.exposedTo } : {}),
+            ...(exposedOrigins?.length
+              ? useToolManager
+                ? { exposedToOrigins: exposedOrigins }
+                : { exposedTo: exposedOrigins }
+              : {}),
+            ...(useToolManager && def.composedUnderAncestorOrigins?.length
+              ? {
+                  composedUnderAncestorOrigins:
+                    def.composedUnderAncestorOrigins,
+                }
+              : {}),
           };
           if (useToolManager) {
             const descriptor: ToolManagerToolDescriptor = {
@@ -715,7 +885,9 @@ export class WebmcpToolHost<
         }
       }
     }
-    if (!this.reader || this.diagnostics.conflicts.length > 0) {
+    if (!this.toolSource && !this.reader) {
+      this.dispatchEvent(new Event('change'));
+    } else if (this.diagnostics.conflicts.length > 0) {
       this.dispatchEvent(new Event('change'));
     }
   }
@@ -726,7 +898,9 @@ export class WebmcpToolHost<
       this.registrations.delete(name);
       this.defs.delete(name);
     }
-    if (!this.reader) this.dispatchEvent(new Event('change'));
+    if (!this.toolSource && !this.reader) {
+      this.dispatchEvent(new Event('change'));
+    }
   }
 
   unregisterAll(): void {
@@ -737,10 +911,23 @@ export class WebmcpToolHost<
     return this.registrations.has(name);
   }
 
-  async list(): Promise<WebmcpToolInfo[]> {
+  private async discoverNativeTools(): Promise<
+    readonly WebmcpRegisteredTool[] | null
+  > {
+    if (this.toolSource) {
+      return this.toolSource.tools;
+    }
     if (this.reader) {
+      return await this.reader.getTools();
+    }
+    return null;
+  }
+
+  async list(): Promise<WebmcpToolInfo[]> {
+    const discovered = await this.discoverNativeTools();
+    if (discovered !== null) {
       const currentWindow = typeof window !== 'undefined' ? window : undefined;
-      const tools = (await this.reader.getTools()).filter((t) =>
+      const tools = discovered.filter((t) =>
         isFromCurrentWindow(t, currentWindow),
       );
       if (tools.length) {
@@ -811,12 +998,16 @@ export class WebmcpToolHost<
     signal: AbortSignal,
     caller: Exclude<WebmcpCaller, 'external'> = 'app',
   ): Promise<WebmcpToolExecutionOutput> {
-    const token = { caller };
+    const token: OwnCallToken = { caller };
     try {
-      if (this.reader) {
+      const discovered =
+        this.toolSource || this.reader
+          ? await this.discoverNativeTools()
+          : null;
+      if (discovered !== null) {
         const currentWindow =
           typeof window !== 'undefined' ? window : undefined;
-        const tool = (await this.reader.getTools()).find(
+        const tool = discovered.find(
           (t) => t.name === name && isFromCurrentWindow(t, currentWindow),
         );
         if (!tool) {
@@ -838,7 +1029,6 @@ export class WebmcpToolHost<
             },
           };
         }
-        this.lastOutputMetaByTool.delete(name);
         const queue = this.pendingOwn.get(name) ?? [];
         queue.push(token);
         this.pendingOwn.set(name, queue);
@@ -846,9 +1036,7 @@ export class WebmcpToolHost<
         active.push(token);
         this.activeOwn.set(name, active);
         const raw = await this.executeViaNative(tool, args, signal);
-        const capturedMeta = this.lastOutputMetaByTool.get(name);
-        this.lastOutputMetaByTool.delete(name);
-        return { result: parseToolResult(raw), ...capturedMeta };
+        return { result: parseToolResult(raw), ...token.outputMeta };
       }
       const def = this.defs.get(name);
       if (!def) {
@@ -861,7 +1049,7 @@ export class WebmcpToolHost<
       if (signal.aborted) return { result: { error: 'cancelled' } };
       return {
         result: {
-          error: `Tool failed: ${(err as Error).message || String(err)}`,
+          error: `Tool failed: ${formatToolErrorMessage(err)}`,
         },
       };
     } finally {
@@ -915,7 +1103,7 @@ export class WebmcpToolHost<
     args: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<unknown> {
-    const reader = this.reader!;
+    const reader = this.reader;
     const d = this.diagnostics;
     const meta = toolMeta(tool);
     const first =
@@ -929,7 +1117,7 @@ export class WebmcpToolHost<
       if (useToolExecute) {
         return tool.execute!(payload, { signal });
       }
-      if (typeof reader.executeTool === 'function') {
+      if (reader && typeof reader.executeTool === 'function') {
         return reader.executeTool(tool, payload, { signal });
       }
       throw new TypeError(
@@ -959,6 +1147,7 @@ export class WebmcpToolHost<
     args: Record<string, unknown>,
     signal: AbortSignal,
     caller: WebmcpCaller,
+    requestUserInteraction?: WebmcpUserInteractionCallback,
   ): Promise<WebmcpToolExecutionOutput> {
     const isObj =
       typeof args === 'object' && args !== null && !Array.isArray(args);
@@ -973,7 +1162,13 @@ export class WebmcpToolHost<
       }
     }
 
-    const execPromise = this.runSingle(def, args, signal, caller);
+    const execPromise = this.runSingle(
+      def,
+      args,
+      signal,
+      caller,
+      requestUserInteraction,
+    );
     if (coalesceKey) {
       this.inFlight.set(coalesceKey, execPromise);
       execPromise.finally(() => {
@@ -990,6 +1185,7 @@ export class WebmcpToolHost<
     args: Record<string, unknown>,
     signal: AbortSignal,
     caller: WebmcpCaller,
+    requestUserInteraction?: WebmcpUserInteractionCallback,
   ): Promise<WebmcpToolExecutionOutput> {
     const prevCount = this.activeCounts.get(def.name) ?? 0;
     this.activeCounts.set(def.name, prevCount + 1);
@@ -1007,7 +1203,10 @@ export class WebmcpToolHost<
       if (typeof args !== 'object' || args === null || Array.isArray(args)) {
         throw new WebmcpToolError('Arguments must be a JSON object.');
       }
-      const out = await def.execute(args, this.makeContext(signal));
+      const out = await def.execute(
+        args,
+        this.makeContext(signal, requestUserInteraction),
+      );
       if (signal.aborted) {
         result = { error: 'cancelled' };
       } else {
@@ -1022,7 +1221,7 @@ export class WebmcpToolHost<
       else {
         console.error(`tool ${def.name}`, err);
         result = {
-          error: `Internal error in ${def.name}: ${(err as Error).message}`,
+          error: `Internal error in ${def.name}: ${formatToolErrorMessage(err)}`,
         };
       }
     } finally {
@@ -1053,6 +1252,22 @@ export class WebmcpToolHost<
       ...(willContinue !== undefined ? { willContinue } : {}),
     };
   }
+}
+
+function formatToolErrorMessage(err: unknown): string {
+  if (
+    err &&
+    typeof err === 'object' &&
+    (err as { name?: unknown }).name === 'ToolExecutionError' &&
+    'cause' in err &&
+    (err as { cause?: unknown }).cause !== undefined
+  ) {
+    const cause = (err as { cause: unknown }).cause;
+    if (cause instanceof Error && cause.message) return cause.message;
+    if (typeof cause === 'string' && cause) return cause;
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return String(err);
 }
 
 function parseToolResult(raw: unknown): WebmcpToolResult {

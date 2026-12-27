@@ -229,6 +229,7 @@ grant_secret_access "${TICKET_HMAC_SECRET}"
 env_pairs=(
   "GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
   "GOOGLE_CLOUD_LOCATION=${REGION}"
+  "BIND_ADDR=:${PORT}"
 )
 if [[ "${BACKEND}" == "gemini-api" ]]; then
   env_pairs+=("GOOGLE_GENAI_USE_VERTEXAI=false")

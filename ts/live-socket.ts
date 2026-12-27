@@ -64,6 +64,17 @@ export interface SandboxArtifactEvent {
   environmentId?: string;
 }
 
+/** Grounding citations and search suggestions emitted when Google Search grounding is enabled. */
+export interface GroundingMetadataEvent {
+  webSearchQueries?: string[];
+  imageSearchQueries?: string[];
+  groundingChunks?: Array<Record<string, unknown>>;
+  searchEntryPoint?: {
+    renderedContent?: string;
+    sdkBlob?: string;
+  };
+}
+
 export interface SendToolResultOptions {
   imageDataUrl?: string;
   execMs?: number;
@@ -162,6 +173,10 @@ export interface LiveSocketClientOptions {
   ) => void;
   onSandboxArtifact?: (
     artifact: SandboxArtifactEvent,
+    raw?: Record<string, unknown>,
+  ) => void;
+  onGroundingMetadata?: (
+    metadata: GroundingMetadataEvent,
     raw?: Record<string, unknown>,
   ) => void;
   onPong?: () => void;
@@ -610,6 +625,46 @@ export class LiveSocketClient {
       };
       if (this.options?.onSandboxArtifact) {
         this.options.onSandboxArtifact(artifact, msg);
+      } else {
+        this.options?.onCustomMessage?.(msg);
+      }
+    } else if (type === 'grounding_metadata') {
+      const metadata: GroundingMetadataEvent = {
+        ...(Array.isArray(msg.webSearchQueries)
+          ? {
+              webSearchQueries: msg.webSearchQueries.filter(
+                (q): q is string => typeof q === 'string',
+              ),
+            }
+          : {}),
+        ...(Array.isArray(msg.imageSearchQueries)
+          ? {
+              imageSearchQueries: msg.imageSearchQueries.filter(
+                (q): q is string => typeof q === 'string',
+              ),
+            }
+          : {}),
+        ...(Array.isArray(msg.groundingChunks)
+          ? {
+              groundingChunks: msg.groundingChunks.filter(
+                (c): c is Record<string, unknown> =>
+                  Boolean(c) && typeof c === 'object' && !Array.isArray(c),
+              ),
+            }
+          : {}),
+        ...(msg.searchEntryPoint &&
+        typeof msg.searchEntryPoint === 'object' &&
+        !Array.isArray(msg.searchEntryPoint)
+          ? {
+              searchEntryPoint: msg.searchEntryPoint as {
+                renderedContent?: string;
+                sdkBlob?: string;
+              },
+            }
+          : {}),
+      };
+      if (this.options?.onGroundingMetadata) {
+        this.options.onGroundingMetadata(metadata, msg);
       } else {
         this.options?.onCustomMessage?.(msg);
       }

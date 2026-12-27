@@ -206,6 +206,7 @@ type CreateSessionResponse struct {
 	ExpiresAt         string   `json:"expiresAt"`
 	ServerTools       []string `json:"serverTools,omitempty"`
 	ToolsRejected     []string `json:"toolsRejected,omitempty"`
+	RejectedOverrides []string `json:"rejectedOverrides,omitempty"`
 	Warnings          []string `json:"warnings,omitempty"`
 	ToolEndpoint      string   `json:"toolEndpoint,omitempty"`
 	ReconnectEndpoint string   `json:"reconnectEndpoint,omitempty"`
@@ -237,6 +238,7 @@ type ToolResponse struct {
 	CallID  string         `json:"callId"`
 	Name    string         `json:"name"`
 	IsError bool           `json:"isError"`
+	ExecMs  int64          `json:"execMs,omitempty"`
 	Result  map[string]any `json:"result"`
 }
 
@@ -424,11 +426,12 @@ func (h *webrtcHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := CreateSessionResponse{
-		InteractionID: inter.ID,
-		Model:         firstNonEmpty(inter.Model, createReq.Model),
-		ServerTools:   serverTools,
-		ToolsRejected: toolsRejected,
-		Warnings:      createReq.Warnings,
+		InteractionID:     inter.ID,
+		Model:             firstNonEmpty(inter.Model, createReq.Model),
+		ServerTools:       serverTools,
+		ToolsRejected:     toolsRejected,
+		RejectedOverrides: rejected,
+		Warnings:          createReq.Warnings,
 	}
 
 	if mode != sessionModeAPIKey {
@@ -681,7 +684,7 @@ func (h *webrtcHandler) tools(w http.ResponseWriter, r *http.Request) {
 			TimedOut:      timedOut,
 		})
 	}
-	writeJSON(w, http.StatusOK, ToolResponse{CallID: callID, Name: name, IsError: isErr, Result: res})
+	writeJSON(w, http.StatusOK, ToolResponse{CallID: callID, Name: name, IsError: isErr, ExecMs: execMs, Result: res})
 }
 
 // closeSession handles DELETE <base>.

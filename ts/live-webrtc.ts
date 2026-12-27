@@ -226,7 +226,7 @@ export class LiveWebRTCTransport implements LiveTransport {
   // ---- LiveTransport state -------------------------------------------------
 
   get capabilities(): LiveSessionCapabilities {
-    const duplex = this.sessionModel === DUPLEX_MODEL;
+    const duplex = this.sessionModel.trim().startsWith('gemini-live-duplex');
     return {
       transport: 'webrtc',
       fullDuplex: duplex,
@@ -332,6 +332,24 @@ export class LiveWebRTCTransport implements LiveTransport {
         this.resumable = Boolean(
           session.reconnectEndpoint || (session.authToken && session.webrtcUrl),
         );
+        if (Array.isArray(body.rejectedOverrides)) {
+          const fields = body.rejectedOverrides.filter(
+            (f): f is string => typeof f === 'string' && f.length > 0,
+          );
+          if (fields.length > 0) {
+            this.options.onWarning?.(
+              `Ignored disallowed session overrides: ${fields.join(', ')}`,
+            );
+          }
+        }
+        if (Array.isArray(body.toolsRejected)) {
+          const rejectedTools = body.toolsRejected.filter(
+            (t): t is string => typeof t === 'string' && t.length > 0,
+          );
+          if (rejectedTools.length > 0) {
+            this.options.onToolsRejected?.(rejectedTools);
+          }
+        }
         if (Array.isArray(body.warnings)) {
           for (const w of body.warnings) {
             if (typeof w === 'string' && w) this.options.onWarning?.(w);
@@ -689,7 +707,9 @@ export class LiveWebRTCTransport implements LiveTransport {
     name: string,
     args: Record<string, unknown>,
   ): Promise<void> {
+    const started = performance.now();
     let result: Record<string, unknown>;
+    let serverExecMs: number | undefined;
     try {
       const headers: Record<string, string> = {
         ...(await this.resolveHeaders()),
@@ -707,10 +727,22 @@ export class LiveWebRTCTransport implements LiveTransport {
         },
         headers,
       );
+      if (typeof body.execMs === 'number' && Number.isFinite(body.execMs)) {
+        serverExecMs = body.execMs;
+      }
       result = asRecord(body.result) ?? body;
     } catch (err) {
       result = { error: errMessage(err) };
     }
+    const roundTripMs = Math.max(0, Math.round(performance.now() - started));
+    this.transcriptAssembler.setToolCallResult(id, result);
+    this.options.onStateChange?.();
+    this.options.onToolTiming?.({
+      id,
+      name,
+      roundTripMs,
+      ...(serverExecMs !== undefined ? { execMs: serverExecMs } : {}),
+    });
     this.sendToolResult(id, name, result);
   }
 

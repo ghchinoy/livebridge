@@ -147,7 +147,7 @@ func newDiagramHandler(absDiagramsDir string) http.Handler {
 			http.Error(w, "invalid diagram name", http.StatusBadRequest)
 			return
 		}
-		root, err := os.OpenRoot(absDiagramsDir)
+		root, err := os.OpenRoot(diagramOwnerDir(absDiagramsDir, r.Context()))
 		if err != nil {
 			http.NotFound(w, r)
 			return

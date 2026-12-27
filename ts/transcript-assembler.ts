@@ -265,6 +265,28 @@ export class TranscriptAssembler {
     return this.entries;
   }
 
+  /**
+   * Attaches a completed tool result to an existing tool card matching `id`.
+   */
+  setToolCallResult(
+    id: string,
+    result: Record<string, unknown>,
+  ): TranscriptItem[] {
+    if (!id) return this.entries;
+    let updated = false;
+    this.entries = this.entries.map((entry) => {
+      if (entry.type === 'tool' && entry.toolCard?.id === id) {
+        updated = true;
+        return {
+          ...entry,
+          toolCard: { ...entry.toolCard, result },
+        };
+      }
+      return entry;
+    });
+    return updated ? this.entries : this.entries;
+  }
+
   cancelToolCalls(ids: readonly string[]): TranscriptItem[] {
     const cancelledIds = new Set<string>(ids);
     this.entries = this.entries.map((entry) =>

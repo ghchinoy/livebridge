@@ -119,7 +119,7 @@
         font-size: 0.88rem;
       }
       input::placeholder, textarea::placeholder { color: #cbd5e1; opacity: 1; }
-      select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible, #captions:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible, #captions:focus-visible, #notes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       textarea { resize: vertical; min-height: 54px; }
       .row { display: flex; gap: 0.55rem; flex-wrap: wrap; align-items: center; }
       button {
@@ -312,7 +312,7 @@
 
         <section class="card">
           <h2>WebMCP Scratchpad (<code>add_note</code>)</h2>
-          <ul id="notes" class="notes">
+          <ul id="notes" class="notes" tabindex="0" aria-label="WebMCP scratchpad notes">
             <li style="color:var(--muted);">Ask the assistant to add a note, or ask for the server time (Go <code>FuncRegistry</code>).</li>
           </ul>
         </section>

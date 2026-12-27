@@ -2,7 +2,7 @@
 
 `@ghchinoy/livebridge` ships a zero-dependency, dual-surface [W3C WebMCP](https://github.com/webmachinelearning/webmcp) adapter (`ts/webmcp-host.ts`) that bridges browser page tools to Gemini Live (`LiveSession` / `LiveSessionController`) while remaining compatible with external browser agents across three browser eras:
 
-1. **December 2026 W3C CG Draft (`window.toolManager` + `document.modelContext`, PR #416 & PR #420, Issue #419)** — split-surface provider/consumer API (or unified `window.toolManager` polyfills).
+1. **Late-December 2026 W3C CG Draft (`window.toolManager` + `new ToolSource(window)` / `document.modelContext`, PRs #416, #420, #423, #426, #433, #435, #438, #439)** — split-surface provider/consumer API, `ToolSource` synchronous discovery, `exposedToOrigins` / `composedUnderAncestorOrigins`, non-`EventTarget` `ToolManager`, and `ToolExecutionError.cause`.
 2. **Chrome 154–159 Origin Trial (`document.modelContext`)** — flat descriptors and `executeTool()`, including Chrome 154 JSON-string schemas and arguments.
 3. **In-App Fallback Registry** — zero-configuration local execution when WebMCP is unavailable.
 
@@ -12,11 +12,12 @@
 
 `new WebmcpToolHost()` automatically calls `detectWebmcpSurface(document, window)` in strict priority order:
 
-| Priority | Detected Surface | `diagnostics.surface` | Registration (`registerTool`) | Discovery (`getTools`) | Default `diagnostics.execMethod` |
+| Priority | Detected Surface | `diagnostics.surface` | Registration (`registerTool`) | Discovery (`tools` / `getTools`) | Default `diagnostics.execMethod` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1a** | Split-surface: `window.toolManager` (`registerTool`) + `document.modelContext` (`getTools`) | `'window.toolManager'` | `window.toolManager` (`naturalLanguageProperties`) | `document.modelContext` | `'Tool.execute()'` |
-| **1b** | Unified: `window.toolManager` (`registerTool` + `getTools`) | `'window.toolManager'` | `window.toolManager` (`naturalLanguageProperties`) | `window.toolManager` | `'Tool.execute()'` |
-| **1c** | Provider-only: `window.toolManager` (`registerTool`, no `getTools` on either surface) | `'window.toolManager'` | `window.toolManager` (`naturalLanguageProperties`) | In-app `defs` fallback | `null` |
+| **1a** | Split-surface (`ToolSource`): `window.toolManager` (`registerTool`) + `new ToolSource(window)` (PR #435) | `'window.toolManager'` | `window.toolManager` (`naturalLanguageProperties`, `exposedToOrigins`, `composedUnderAncestorOrigins`) | `ToolSource.tools` + `'change'` event | `'Tool.execute()'` |
+| **1b** | Split-surface (`modelContext`): `window.toolManager` (`registerTool`) + `document.modelContext` (`getTools`) | `'window.toolManager'` | `window.toolManager` (`naturalLanguageProperties`) | `document.modelContext` | `'Tool.execute()'` |
+| **1c** | Unified: `window.toolManager` (`registerTool` + `getTools`) | `'window.toolManager'` | `window.toolManager` (`naturalLanguageProperties`) | `window.toolManager` | `'Tool.execute()'` |
+| **1d** | Provider-only: `window.toolManager` (`registerTool`, no consumer surface) | `'window.toolManager'` | `window.toolManager` (`naturalLanguageProperties`) | In-app `defs` fallback | `null` |
 | **2** | Legacy Chrome 154–159: `document.modelContext` (`registerTool` + `getTools`) | `'document.modelContext'` | `document.modelContext` (flat descriptor) | `document.modelContext` | `'executeTool()'` |
 | **3** | Absent (or `new WebmcpToolHost(makeCtx, null)`) | `'fallback'` | In-app `defs` | In-app `defs` | `null` |
 
@@ -24,7 +25,7 @@ For testing or custom dependency injection, `new WebmcpToolHost(makeContext, sur
 - `undefined` — auto-detect via `detectWebmcpSurface()`.
 - `null` — force in-app `'fallback'` mode.
 - A single `ToolManagerLike` or `ModelContextLike` handle.
-- A split-surface `{ toolManager, modelContext, surface? }` init object (including the direct return value of `detectWebmcpSurface(doc, win)`).
+- A split-surface `{ toolManager, modelContext, toolSource, toolSourceCtor, surface? }` init object (including the direct return value of `detectWebmcpSurface(doc, win)`). Call `host.close()` (or `unmount()` returned by `host.mount()`) when tearing down a host backed by an internally created `ToolSource` so its `AbortController` releases browser observers.
 
 ---
 
@@ -54,7 +55,8 @@ For testing or custom dependency injection, `new WebmcpToolHost(makeContext, sur
 3. **Automatic Execution, Argument, and Result Negotiation:**
    - Prefers `tool.execute()` whenever `typeof tool.execute === 'function'`, falling back to `modelContext.executeTool()` otherwise and updating `host.diagnostics.execMethod`.
    - Automatically retries between object and JSON-string payloads on `PARSE_ERROR` (`/parse input arguments|not of type 'object'/i`), recording `host.diagnostics.argsForm` and `host.diagnostics.firstError`.
-   - Accepts both serialized JSON strings and parsed JSON objects/values from tool execution (Issue #419).
+   - Accepts both serialized JSON strings and parsed JSON objects/values from tool execution (PR #426 / Issue #419), extracts structured `ToolExecutionError.cause` details (PR #423), and isolates per-invocation output metadata (`imageDataUrl`, `scheduling`, `willContinue`) across concurrent calls to the same tool.
+   - Forwards browser-provided `requestUserInteraction(callback)` from native `execute(input, client)` into `makeContext(signal, requestUserInteraction)` so interactive confirmation tools work seamlessly across Chrome WebMCP and external agents.
 
 ---
 
@@ -89,7 +91,7 @@ const session = new LiveSession({ mode: 'audio', toolHost: host });
 
 ## Lifecycle Events & Diagnostics
 
-`WebmcpToolHost` subscribes to `toolactivated` and `toolcancel` on the active event target (`window.toolManager` when present, else `document.modelContext`) and re-emits normalized `WebmcpLifecycleEvent` instances with caller attribution (`'live' | 'app' | 'external'`):
+When the detected event target implements `addEventListener` (`document.modelContext` or pre-PR #438 `window.toolManager`; PR #438 removed `EventTarget` inheritance from `ToolManager`), `WebmcpToolHost` subscribes to `toolactivated` and `toolcancel` and re-emits normalized `WebmcpLifecycleEvent` instances with caller attribution (`'live' | 'app' | 'external'`):
 
 ```ts
 import {
@@ -117,4 +119,4 @@ const { surface, execMethod, schemaType, argsForm, dropped, conflicts } =
 ```
 
 - `host.running` tracks active in-flight invocations via ref-counted `runSingle()` ownership (so delayed Chrome 159 `toolactivated` events arriving after fast tools resolve can never leak stale entries into `host.running`).
-- Pair `WebmcpToolHost` on the Go side with `livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux)` (`Permissions-Policy: tools=(self)` + `Origin-Trial` headers from `WEBMCP_OT_TOKEN`) and `PageToolPolicy{AllowedNames: ...}` on `DynamicHandlerConfig`.
+- Pair `WebmcpToolHost` on the Go side with `livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux)` (`Permissions-Policy: tools=(self)` by default, or `livebridge.ToolCompositionPermissionsPolicy` = `"tool-composition=(self)"` for PR #433 browsers, plus `Origin-Trial` headers from `WEBMCP_OT_TOKEN`) and `PageToolPolicy{AllowedNames: ...}` on `DynamicHandlerConfig`.

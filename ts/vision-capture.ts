@@ -12,6 +12,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+/**
+ * Encodes an HTMLCanvasElement as a raw base64 JPEG payload (without the
+ * `data:image/jpeg;base64,` prefix) asynchronously via `canvas.toBlob` so
+ * encoding avoids blocking the main UI thread, falling back to `toDataURL`
+ * when `toBlob` is unavailable.
+ */
+export async function canvasToJpegBase64(
+  canvas: HTMLCanvasElement,
+  quality = 0.7,
+): Promise<string | null> {
+  if (typeof canvas.toBlob === 'function') {
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
+    });
+    if (blob) {
+      return new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result !== 'string') {
+            resolve(null);
+            return;
+          }
+          resolve(reader.result.split(',')[1] ?? null);
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
+    }
+  }
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
+  return dataUrl.split(',')[1] ?? null;
+}
+
 export type PreviewElementProvider = () =>
   | Promise<HTMLVideoElement | null | undefined>
   | HTMLVideoElement
@@ -126,7 +159,7 @@ export class VisionCapture {
           if (canvas.height !== h) canvas.height = h;
           ctx?.drawImage(videoEl, 0, 0, w, h);
 
-          const base64Data = await this.encodeCanvasJpeg(canvas, quality);
+          const base64Data = await canvasToJpegBase64(canvas, quality);
           if (token !== this.cameraToken) return;
           if (base64Data) {
             onJpegFrame(base64Data);
@@ -247,7 +280,7 @@ export class VisionCapture {
           if (canvas.height !== h) canvas.height = h;
           ctx?.drawImage(videoEl, 0, 0, w, h);
 
-          const base64Data = await this.encodeCanvasJpeg(canvas, quality);
+          const base64Data = await canvasToJpegBase64(canvas, quality);
           if (token !== this.screenToken) return;
           if (base64Data) {
             onJpegFrame(base64Data);
@@ -283,33 +316,6 @@ export class VisionCapture {
       this.isScreenShareActive = false;
       this.callbacks.onStateChange?.();
     }
-  }
-
-  private async encodeCanvasJpeg(
-    canvas: HTMLCanvasElement,
-    quality: number,
-  ): Promise<string | null> {
-    if (typeof canvas.toBlob === 'function') {
-      const blob = await new Promise<Blob | null>((resolve) => {
-        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
-      });
-      if (blob) {
-        return new Promise<string | null>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            if (typeof reader.result !== 'string') {
-              resolve(null);
-              return;
-            }
-            resolve(reader.result.split(',')[1] ?? null);
-          };
-          reader.onerror = () => resolve(null);
-          reader.readAsDataURL(blob);
-        });
-      }
-    }
-    const dataUrl = canvas.toDataURL('image/jpeg', quality);
-    return dataUrl.split(',')[1] ?? null;
   }
 
   private createHeadlessVideoElement(

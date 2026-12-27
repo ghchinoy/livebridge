@@ -44,13 +44,25 @@ export class OpsWatchtowerApp extends LitElement {
       margin: 0 auto;
       padding: 1.25rem;
     }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+    }
     .grid {
       display: grid;
       grid-template-columns: 500px 1fr;
       gap: 1.2rem;
     }
     @media (max-width: 900px) {
-      .grid {
+      .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+    }
+    .grid {
         grid-template-columns: 1fr;
       }
     }
@@ -93,7 +105,10 @@ export class OpsWatchtowerApp extends LitElement {
       color: #cbd5e1;
       opacity: 1;
     }
-    h1,
+    h1 {
+      margin: 0;
+      font-size: 1.2rem;
+    }
     h2 {
       margin: 0;
       font-size: 1rem;
@@ -416,47 +431,51 @@ export class OpsWatchtowerApp extends LitElement {
       .map((n) => `${n.label}: ${n.status}`)
       .join(', ');
     return html`
-      <main class="grid">
-        <section class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <h2>Live Service Topology (WebMCP + SeeVisualResults)</h2>
-            <span class="meta">Mode: ${this.toolHost.mode}</span>
-          </div>
-          <canvas
-            width="480"
-            height="320"
-            role="img"
-            aria-label=${`Service topology: ${topologySummary}`}
+      <main>
+        <header class="topbar">
+          <h1>04 · Ops Watchtower</h1>
+          <span class="meta" role="status" aria-live="polite"
+            >${this.live.status}</span
           >
-            ${topologySummary}
-          </canvas>
-          <div class="row">
-            <button class="warn" @click=${() => void this.simulateIncident()}>
-              Simulate Incident Webhook
-            </button>
-            <button @click=${() => this.cycleChime()}>
-              Chime: ${this.live.session.chime.mode}
-            </button>
-          </div>
-          ${this.lastTiming
-            ? html`<div class="meta" role="status" aria-live="polite">
-                Last page tool: ${this.lastTiming}
-              </div>`
-            : null}
-          ${this.lastAlert
-            ? html`<div class="meta" role="alert" style="color:#fcd34d">
-                Alert: ${this.lastAlert}
-              </div>`
-            : null}
-        </section>
-
-        <section class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <h1>04 · Ops Watchtower</h1>
-            <span class="meta" role="status" aria-live="polite"
-              >${this.live.status}</span
+        </header>
+        <div class="grid">
+          <section class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <h2>Live Service Topology (WebMCP + SeeVisualResults)</h2>
+              <span class="meta">Mode: ${this.toolHost.mode}</span>
+            </div>
+            <canvas
+              width="480"
+              height="320"
+              role="img"
+              aria-label=${`Service topology: ${topologySummary}`}
             >
-          </div>
+              ${topologySummary}
+            </canvas>
+            <div class="row">
+              <button class="warn" @click=${() => void this.simulateIncident()}>
+                Simulate Incident Webhook
+              </button>
+              <button @click=${() => this.cycleChime()}>
+                Chime: ${this.live.session.chime.mode}
+              </button>
+            </div>
+            ${this.lastTiming
+              ? html`<div class="meta" role="status" aria-live="polite">
+                  Last page tool: ${this.lastTiming}
+                </div>`
+              : null}
+            ${this.lastAlert
+              ? html`<div class="meta" role="alert" style="color:#fcd34d">
+                  Alert: ${this.lastAlert}
+                </div>`
+              : null}
+          </section>
+
+          <section class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <h2>Operations Copilot</h2>
+            </div>
           ${this.live.lastWarning
             ? html`<div class="warning" role="alert">
                 ${this.live.lastWarning}
@@ -507,6 +526,7 @@ export class OpsWatchtowerApp extends LitElement {
             <button type="submit" ?disabled=${!active}>Send</button>
           </form>
         </section>
+        </div>
       </main>
     `;
   }

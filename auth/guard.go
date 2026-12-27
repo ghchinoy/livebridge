@@ -424,17 +424,28 @@ func (g *ServerGuard) AuthConfigHandler() http.Handler {
 }
 
 // ResolveBindAddr resolves the server bind address from BIND_ADDR and port
-// (falling back to PORT, then "8080"). When BIND_ADDR is unset, it returns
-// LoopbackAddr(port) ("127.0.0.1:<port>"). When BIND_ADDR specifies a
-// non-loopback address (such as ":8080" or "0.0.0.0:8080") while the guard is
-// in loopback-only mode, ResolveBindAddr fails closed with an error requiring
-// IAP_AUDIENCE or TICKET_HMAC_SECRET.
+// (falling back to PORT, then "8080"). When BIND_ADDR is unset:
+//   - on Cloud Run (K_SERVICE set) with production authentication enabled
+//     (!IsLoopbackMode()), it returns ":<port>" so container startup probes
+//     reach the server without requiring an extra BIND_ADDR env var;
+//   - otherwise (local development or loopback-only mode), it returns
+//     LoopbackAddr(port) ("127.0.0.1:<port>").
+//
+// When BIND_ADDR specifies a non-loopback address (such as ":8080" or
+// "0.0.0.0:8080") while the guard is in loopback-only mode, ResolveBindAddr
+// fails closed with an error requiring IAP_AUDIENCE or TICKET_HMAC_SECRET.
 func (g *ServerGuard) ResolveBindAddr(port string) (string, error) {
 	bindAddr := strings.TrimSpace(os.Getenv(EnvBindAddr))
 	if bindAddr == "" {
 		p := strings.TrimSpace(port)
 		if p == "" {
 			p = strings.TrimSpace(os.Getenv("PORT"))
+		}
+		if p == "" {
+			p = "8080"
+		}
+		if strings.TrimSpace(os.Getenv("K_SERVICE")) != "" && !g.IsLoopbackMode() {
+			return ":" + p, nil
 		}
 		return LoopbackAddr(p), nil
 	}

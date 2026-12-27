@@ -707,6 +707,9 @@ func (b *Bridge) handleServerContent(content *genai.LiveServerContent) bool {
 	}
 	b.relayTranscription("input_transcript", content.InputTranscription)
 	b.relayTranscription("output_transcript", content.OutputTranscription)
+	if content.GroundingMetadata != nil {
+		b.relayGroundingMetadata(content.GroundingMetadata)
+	}
 
 	if content.GenerationComplete {
 		b.WriteJSON(map[string]string{"type": "generation_complete"})
@@ -874,6 +877,34 @@ func (b *Bridge) relayTranscription(messageType string, transcription *genai.Tra
 		"text":     transcription.Text,
 		"finished": finished,
 	})
+}
+
+func (b *Bridge) relayGroundingMetadata(gm *genai.GroundingMetadata) {
+	if gm == nil {
+		return
+	}
+	payload := map[string]any{"type": "grounding_metadata"}
+	hasData := false
+	if len(gm.WebSearchQueries) > 0 {
+		payload["webSearchQueries"] = gm.WebSearchQueries
+		hasData = true
+	}
+	if len(gm.ImageSearchQueries) > 0 {
+		payload["imageSearchQueries"] = gm.ImageSearchQueries
+		hasData = true
+	}
+	if len(gm.GroundingChunks) > 0 {
+		payload["groundingChunks"] = gm.GroundingChunks
+		hasData = true
+	}
+	if gm.SearchEntryPoint != nil && (gm.SearchEntryPoint.RenderedContent != "" || len(gm.SearchEntryPoint.SDKBlob) > 0) {
+		payload["searchEntryPoint"] = gm.SearchEntryPoint
+		hasData = true
+	}
+	if !hasData {
+		return
+	}
+	b.WriteJSON(payload)
 }
 
 func (b *Bridge) sendMediaConfigOnce(media *genai.Blob) {

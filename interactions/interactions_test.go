@@ -1303,3 +1303,36 @@ func TestNewClientFromEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateSession_RejectedOverridesAndToolExecMs(t *testing.T) {
+	f := newFakeUpstream(t)
+	cfg := baseConfig(f)
+	cfg.Registry = testRegistry()
+	h := NewWebRTCHandler(cfg)
+
+	rec := postJSON(t, h, "/api/live/duplex", map[string]any{
+		"offerSdp":          "v=0 offer",
+		"systemInstruction": "disallowed override",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/live/duplex status = %d: %s", rec.Code, rec.Body)
+	}
+	sess := decode[CreateSessionResponse](t, rec)
+	if len(sess.RejectedOverrides) != 1 || sess.RejectedOverrides[0] != "systemInstruction" {
+		t.Errorf("RejectedOverrides = %v, want [systemInstruction]", sess.RejectedOverrides)
+	}
+
+	toolRec := postJSON(t, h, "/api/live/duplex/tools", map[string]any{
+		"callId":        "c-ms",
+		"name":          "get_weather",
+		"args":          map[string]any{"city": "Paris"},
+		"interactionId": testIID,
+	}, bearer(sess.SessionToken))
+	if toolRec.Code != http.StatusOK {
+		t.Fatalf("POST /tools status = %d: %s", toolRec.Code, toolRec.Body)
+	}
+	tr := decode[ToolResponse](t, toolRec)
+	if tr.ExecMs < 0 {
+		t.Errorf("ToolResponse.ExecMs = %d, want >= 0", tr.ExecMs)
+	}
+}

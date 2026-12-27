@@ -2267,3 +2267,105 @@ func TestRunHTTPServer_GracefulShutdown(t *testing.T) {
 		t.Fatal("RunHTTPServer() did not return after context cancellation")
 	}
 }
+
+func TestClassifyConnectError_Exported(t *testing.T) {
+	if code, reason := ClassifyConnectError(errors.New("403 Forbidden: permission denied")); code != websocket.ClosePolicyViolation || !strings.Contains(reason, "permission") {
+		t.Errorf("ClassifyConnectError(403) = (%d, %q), want (%d, permission...)", code, reason, websocket.ClosePolicyViolation)
+	}
+	if code, _ := ClassifyConnectError(errors.New("429 ResourceExhausted")); code != websocket.CloseTryAgainLater {
+		t.Errorf("ClassifyConnectError(429) code = %d, want %d", code, websocket.CloseTryAgainLater)
+	}
+	if ToolCompositionPermissionsPolicy != "tool-composition=(self)" {
+		t.Errorf("ToolCompositionPermissionsPolicy = %q, want %q", ToolCompositionPermissionsPolicy, "tool-composition=(self)")
+	}
+}
+
+func TestOriginPolicy_UpgraderTruncatesOversizedHeadersInLogs(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(prev)
+
+	p := NewOriginPolicy("https://allowed.example.com")
+	u := p.Upgrader()
+	longOrigin := "https://" + strings.Repeat("a", 200) + ".evil.example"
+	longHost := strings.Repeat("h", 200) + ".example.com"
+	req := httptest.NewRequest(http.MethodGet, "http://"+longHost+"/ws", nil)
+	req.Host = longHost
+	req.Header.Set("Origin", longOrigin)
+	if u.CheckOrigin(req) {
+		t.Fatal("CheckOrigin() = true for disallowed long origin, want false")
+	}
+	out := buf.String()
+	if strings.Contains(out, strings.Repeat("a", 80)) || strings.Contains(out, strings.Repeat("h", 80)) {
+		t.Errorf("rejected WebSocket Origin/Host log was not truncated:\n%s", out)
+	}
+}
+
+func TestBridge_GroundingMetadataRelay(t *testing.T) {
+	fake := newFakeLiveSession()
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		upgrader := websocket.Upgrader{}
+		raw, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		b := NewBridge(r.Context(), NewSafeConn(raw), fake, BridgeConfig{
+			Mode:             ModeAudio,
+			Model:            DefaultModel,
+			EmitTurnComplete: true,
+		})
+		b.Run()
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	fake.recvCh <- &genai.LiveServerMessage{
+		ServerContent: &genai.LiveServerContent{
+			GroundingMetadata: &genai.GroundingMetadata{
+				WebSearchQueries:   []string{"gemini live api"},
+				ImageSearchQueries: []string{"gemini logo"},
+				GroundingChunks: []*genai.GroundingChunk{
+					{Web: &genai.GroundingChunkWeb{Title: "Gemini Docs", URI: "https://ai.google.dev/live"}},
+				},
+				SearchEntryPoint: &genai.SearchEntryPoint{RenderedContent: "<div>Search</div>"},
+			},
+			TurnComplete: true,
+		},
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var gotGrounding map[string]any
+	for {
+		var frame map[string]any
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("ReadJSON failed: %v", err)
+		}
+		if frame["type"] == "grounding_metadata" {
+			gotGrounding = frame
+		}
+		if frame["type"] == "turn_complete" {
+			break
+		}
+	}
+	if gotGrounding == nil {
+		t.Fatal("expected grounding_metadata frame before turn_complete")
+	}
+	queries, _ := gotGrounding["webSearchQueries"].([]any)
+	if len(queries) != 1 || queries[0] != "gemini live api" {
+		t.Errorf("webSearchQueries = %+v, want [gemini live api]", gotGrounding["webSearchQueries"])
+	}
+	chunks, _ := gotGrounding["groundingChunks"].([]any)
+	if len(chunks) != 1 {
+		t.Fatalf("groundingChunks = %+v, want 1 chunk", gotGrounding["groundingChunks"])
+	}
+	_ = conn.Close()
+	<-done
+}

@@ -1224,4 +1224,69 @@ describe('LiveWebRTCTransport teardown', () => {
     expect(h.t.transcript[0]?.text).toBe('forty-four');
     h.t.disconnect();
   });
+
+  it('surfaces rejectedOverrides, toolsRejected, duplex prefix, and server tool timing/results', async () => {
+    const h = makeHarness({
+      ...PROXIED,
+      model: 'gemini-live-duplex-2',
+      serverTools: ['get_weather'],
+      toolEndpoint: '/api/live/duplex/tools',
+      rejectedOverrides: ['systemInstruction'],
+      toolsRejected: ['rogue_tool: not on allowlist'],
+    });
+    const prevFetch = h.fetchMock.getMockImplementation() as (
+      url: string,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    h.fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/live/duplex/tools') {
+        return new Response(
+          JSON.stringify({
+            callId: 'srv-1',
+            name: 'get_weather',
+            result: { city: 'Oslo', temp_c: 21 },
+            execMs: 14,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return prevFetch(url, init);
+    });
+
+    const rejected: string[][] = [];
+    const timings: Array<{
+      name: string;
+      execMs?: number;
+      roundTripMs?: number;
+    }> = [];
+
+    await connect(h, {
+      onToolsRejected: (r) => rejected.push(r),
+      onToolTiming: (t) => timings.push(t),
+    });
+
+    expect(h.t.capabilities.fullDuplex).toBe(true);
+    expect(h.warnings.some((w) => w.includes('systemInstruction'))).toBe(true);
+    expect(rejected).toEqual([['rogue_tool: not on allowlist']]);
+
+    const server = h.pc().openServerChannel();
+    server.emit(
+      toBuf({
+        event_type: 'function_call',
+        call_id: 'srv-1',
+        name: 'get_weather',
+        arguments: { city: 'Oslo' },
+      }),
+    );
+
+    await vi.waitFor(() => expect(timings).toHaveLength(1));
+    expect(timings[0].name).toBe('get_weather');
+    expect(timings[0].execMs).toBe(14);
+    expect(timings[0].roundTripMs).toBeGreaterThanOrEqual(0);
+    expect(h.t.transcript[0]?.toolCard?.result).toEqual({
+      city: 'Oslo',
+      temp_c: 21,
+    });
+    h.t.disconnect();
+  });
 });
