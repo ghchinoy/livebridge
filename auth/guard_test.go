@@ -527,3 +527,28 @@ func TestServerGuard_ResolveBindAddrCloudRunAutoBind(t *testing.T) {
 		}
 	})
 }
+
+func TestOwnerKeyAndOwnerHash(t *testing.T) {
+	if got := OwnerKey(t.Context()); got != "anonymous" {
+		t.Errorf("OwnerKey(empty) = %q, want %q", got, "anonymous")
+	}
+	iapCtx := WithIdentity(t.Context(), Identity{Subject: "alice", Provider: "iap"})
+	ticketCtx := WithIdentity(t.Context(), Identity{Subject: "alice", Provider: "ticket"})
+	noProvCtx := WithIdentity(t.Context(), Identity{Subject: "alice"})
+
+	if got := OwnerKey(iapCtx); got != "iap:alice" {
+		t.Errorf("OwnerKey(iap) = %q, want %q", got, "iap:alice")
+	}
+	if got := OwnerKey(ticketCtx); got != "ticket:alice" {
+		t.Errorf("OwnerKey(ticket) = %q, want %q", got, "ticket:alice")
+	}
+	if got := OwnerKey(noProvCtx); got != "unknown:alice" {
+		t.Errorf("OwnerKey(no provider) = %q, want %q", got, "unknown:alice")
+	}
+	if OwnerHash(iapCtx) == OwnerHash(ticketCtx) {
+		t.Errorf("OwnerHash collided across providers for same subject: %q", OwnerHash(iapCtx))
+	}
+	if h := OwnerHash(iapCtx); len(h) != 16 || strings.ContainsAny(h, "/\\.") {
+		t.Errorf("OwnerHash(iap) = %q, want 16-char hex digest", h)
+	}
+}

@@ -746,13 +746,14 @@ export class WebmcpToolHost<
 
   /**
    * Registers `defs`, notifies the browser via `waitForToolsUntil(ready)`, and
-   * wires automatic `unregisterAll()` teardown on `beforeunload` (or via the
-   * returned idempotent `dispose()` callback).
+   * wires automatic `close()` teardown (unregistering tools and aborting any
+   * internal `ToolSource` observer) on `pagehide` and `beforeunload` (or via
+   * the returned idempotent `dispose()` / `unmount()` callback).
    */
   mount(
     defs: readonly WebmcpToolDefinition<TCtx>[],
     options?: { target?: EventTarget | null },
-  ): { ready: Promise<void>; dispose: () => void } {
+  ): { ready: Promise<void>; dispose: () => void; unmount: () => void } {
     const ready = this.register(defs);
     this.waitForToolsUntil(ready);
     const unloadTarget =
@@ -765,11 +766,13 @@ export class WebmcpToolHost<
     const dispose = (): void => {
       if (disposed) return;
       disposed = true;
+      unloadTarget?.removeEventListener('pagehide', dispose);
       unloadTarget?.removeEventListener('beforeunload', dispose);
-      this.unregisterAll();
+      this.close();
     };
+    unloadTarget?.addEventListener('pagehide', dispose, { once: true });
     unloadTarget?.addEventListener('beforeunload', dispose, { once: true });
-    return { ready, dispose };
+    return { ready, dispose, unmount: dispose };
   }
 
   async register(defs: readonly WebmcpToolDefinition<TCtx>[]): Promise<void> {

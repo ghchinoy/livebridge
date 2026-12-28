@@ -80,3 +80,34 @@ func TestHandler_ServesJSAndHonorsETag(t *testing.T) {
 		t.Errorf("browser.Handler().ServeHTTP(If-None-Match: %s) status = %d, want %d", etag, condRec.Code, http.StatusNotModified)
 	}
 }
+
+func TestWorkletHandler_ServesAudioWorkletAndHonorsETag(t *testing.T) {
+	js := WorkletJS()
+	if !bytes.Contains(js, []byte("registerProcessor('pcm-processor'")) {
+		t.Fatalf("browser.WorkletJS() missing pcm-processor registration: %q", string(js))
+	}
+
+	h := WorkletHandler()
+	req := httptest.NewRequest(http.MethodGet, "/pcm-processor.js", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("WorkletHandler(GET) status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Errorf("WorkletHandler() Content-Type = %q, want text/javascript", ct)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" || etag != WorkletETag() {
+		t.Errorf("WorkletHandler() ETag = %q, want %q", etag, WorkletETag())
+	}
+
+	condReq := httptest.NewRequest(http.MethodGet, "/pcm-processor.js", nil)
+	condReq.Header.Set("If-None-Match", etag)
+	condRec := httptest.NewRecorder()
+	h.ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Errorf("WorkletHandler(If-None-Match) status = %d, want %d", condRec.Code, http.StatusNotModified)
+	}
+}

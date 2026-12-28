@@ -71,10 +71,17 @@ spec:
             # Remove or set to "true" if routing Live sessions to Vertex AI ADC instead.
             - name: GOOGLE_GENAI_USE_VERTEXAI
               value: "false"
+            - name: BIND_ADDR
+              value: ":8080"
             - name: IAP_AUDIENCE
               value: /projects/PROJECT_NUMBER/global/backendServices/BACKEND_SERVICE_ID
             - name: ALLOWED_ORIGINS
               value: https://voice.example.com
+            # Permit the external load-balancer/custom hostname through auth.HostGuard
+            # (prevents 421 Misdirected Request). Add your Cloud Run *.a.run.app
+            # hostname if serving directly without a custom domain.
+            - name: ALLOWED_HOSTS
+              value: voice.example.com
             # Secrets are injected exclusively from Google Cloud Secret Manager.
             - name: GEMINI_API_KEY
               valueFrom:

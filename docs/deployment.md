@@ -53,6 +53,7 @@ Always create your Go `*http.Server` with `livebridge.NewHTTPServer(addr, handle
 # Preview every gcloud command safely with --dry-run
 GOOGLE_CLOUD_PROJECT=my-gcp-project \
   ALLOWED_ORIGINS="https://voice.example.com" \
+  ALLOWED_HOSTS="voice.example.com,my-svc-hash.a.run.app" \
   ./deploy/cloudrun/deploy.sh \
     --source examples/01-minimal-voice \
     --dry-run
@@ -63,7 +64,7 @@ Key Cloud Run invariants enforced by `deploy.sh`:
 1. **900-second request timeout (`--timeout=900`):** `livebridge` enforces a proactive `DefaultSessionCap` of `9m55s` (+ `DefaultSessionCapGrace` `2s`) before Gemini Live's 10-minute connection limit. Cloud Run defaults to `300s`, which would drop sessions mid-conversation; `--timeout=900` leaves comfortable headroom.
 2. **Session affinity (`--session-affinity`):** Keeps browser HTTP requests (`POST /api/ticket`, `/api/artifacts/...`) and WebSocket upgrades pinned to the same Cloud Run instance.
 3. **Least-privilege IAM:** Creates a dedicated runtime service account (`livebridge-sa@<project>.iam.gserviceaccount.com`) granted only `roles/aiplatform.user` and per-secret `roles/secretmanager.secretAccessor` bindings (never `roles/editor` or project-wide secret access).
-4. **Comma-safe env vars, backend routing & Secret Manager injection:** Uses `--set-env-vars="^@^..."` so comma-separated `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` values are preserved, mounts `GEMINI_API_KEY`, `WEBMCP_OT_TOKEN`, and `TICKET_HMAC_SECRET` via `--set-secrets`, and automatically sets `GOOGLE_GENAI_USE_VERTEXAI=false` when `--gemini-api-key-secret` is provided without `--backend vertex` so `livebridge.NewClientPoolFromEnv` routes Live sessions to Gemini Developer API.
+4. **Comma-safe env vars, `BIND_ADDR` / `ALLOWED_HOSTS`, backend routing & Secret Manager injection:** Uses `--set-env-vars="^@^..."` so comma-separated `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` values are preserved, sets `BIND_ADDR=:${PORT}` so containers bind externally, configures `ALLOWED_HOSTS` (defaulting to hosts parsed from `ALLOWED_ORIGINS` plus `*.run.app` so `auth.HostGuard` does not return `421 Misdirected Request`; pin your exact `<service>-<hash>.a.run.app` or custom domain via `--allowed-hosts` in production), mounts `GEMINI_API_KEY`, `WEBMCP_OT_TOKEN`, and `TICKET_HMAC_SECRET` via `--set-secrets`, and automatically sets `GOOGLE_GENAI_USE_VERTEXAI=false` when `--gemini-api-key-secret` is provided without `--backend vertex` so `livebridge.NewClientPoolFromEnv` routes Live sessions to Gemini Developer API.
 5. **Fail-fast source validation:** When `--image` is omitted, `deploy.sh` rejects `--source` directories that lack both a `Dockerfile` and a `package main` Go file.
 
 See [`deploy/cloudrun/README.md`](../deploy/cloudrun/README.md) for full flag documentation.
@@ -225,7 +226,7 @@ When browser clients register page tools via `@ghchinoy/livebridge`'s `WebmcpToo
 
 - **`Permissions-Policy: tools=(self)` (`DefaultWebmcpPermissionsPolicy`) / `tool-composition=(self)` (`ToolCompositionPermissionsPolicy`):** Restricts cross-origin `<iframe>` embeds from accessing `document.modelContext` (Chrome 154–159) or composing tools across origins (W3C WebMCP PR #433). If an upstream proxy already sets `Permissions-Policy`, `WebmcpHeaders` appends the directive rather than overwriting existing directives.
 - **Dynamic `Origin-Trial` headers (`WEBMCP_OT_TOKEN`):** `livebridge.NewWebmcpHeadersFromEnv()` parses comma- or whitespace-separated tokens from `WEBMCP_OT_TOKEN` and emits one `Origin-Trial` response header per token, allowing a single container image to serve both `*.run.app` staging URLs and custom production domains without rebuilding HTML.
-- **Strict Content Security Policy (AudioWorklet & Media):** By default, `PcmMic` loads its AudioWorklet processor from a short-lived `blob:` URL (requiring `worker-src 'self' blob:` or `script-src 'self' blob:`), and `Fmp4Player` / `prepareAvatarImage` use `media-src 'self' blob:` / `img-src 'self' data: blob:`. For strict CSP deployments without `blob:` workers, serve `PCM_PROCESSOR_WORKLET_SOURCE` from a same-origin static route (for example `/pcm-processor.js`) and pass `workletUrl: '/pcm-processor.js'` to `new LiveSession({ workletUrl })` or `new PcmMic({ workletUrl })`.
+- **Strict Content Security Policy (AudioWorklet & Media):** By default, `PcmMic` loads its AudioWorklet processor from a short-lived `blob:` URL (requiring `worker-src 'self' blob:` or `script-src 'self' blob:`), and `Fmp4Player` / `prepareAvatarImage` use `media-src 'self' blob:` / `img-src 'self' data: blob:`. For strict CSP deployments without `blob:` workers, Zero-Node Go servers can mount the embedded worklet in one line (`mux.Handle("GET /pcm-processor.js", browser.WorkletHandler())`) and bundler apps can serve `PCM_PROCESSOR_WORKLET_SOURCE` from a same-origin static route, then pass `workletUrl: '/pcm-processor.js'` to `new LiveSession({ workletUrl })` or `new PcmMic({ workletUrl })`.
 
 ---
 

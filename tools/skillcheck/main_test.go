@@ -48,7 +48,16 @@ func TestVerifyTarballJSON_MissingSkillFiles(t *testing.T) {
 }
 
 func TestVerifyTarballJSON_Npm12ObjectFormat(t *testing.T) {
-	raw := `{"@ghchinoy/livebridge":{"files":[{"path":".agents/skills/livebridge/SKILL.md"},{"path":".agents/skills/livebridge/references/api-cheatsheet.md"}]}}`
+	raw := `{"@ghchinoy/livebridge":{"files":[` +
+		`{"path":".agents/skills/livebridge/SKILL.md"},` +
+		`{"path":".agents/skills/livebridge/references/api-cheatsheet.md"},` +
+		`{"path":"dist/index.js"},` +
+		`{"path":"dist/index.d.ts"},` +
+		`{"path":"dist/lit/index.js"},` +
+		`{"path":"dist/lit/index.d.ts"},` +
+		`{"path":"browser/dist/livebridge.esm.js"},` +
+		`{"path":"browser/dist/pcm-processor.js"}` +
+		`]}}`
 	if err := verifyTarballJSON([]byte(raw)); err != nil {
 		t.Fatalf("expected npm 12 object format to pass, got: %v", err)
 	}

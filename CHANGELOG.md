@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Embedded Strict-CSP AudioWorklet Asset (`browser/`, `vite.bundle.config.ts`, `docs/deployment.md`):** Emitted `browser/dist/pcm-processor.js` directly from `PCM_PROCESSOR_WORKLET_SOURCE` during `make bundle` and exported `browser.WorkletHandler()`, `browser.WorkletJS()`, and `browser.WorkletETag()` (plus `@ghchinoy/livebridge/worklet` subpath) so Zero-Node Go apps enforce strict CSP without `blob:` workers in one line.
+- **Canonical Provider-Namespaced Owner Keys (`auth/auth.go`, `examples/03-code-assistant`):** Exported `auth.OwnerKey(ctx)` (`<provider>:<subject>`, preventing cross-provider subject collisions) and `auth.OwnerHash(ctx)` (filesystem-safe 16-hex SHA-256 prefix), and adopted `auth.OwnerHash` in `examples/03-code-assistant`.
+
+### Fixed
+
+- **Cloud Run `ALLOWED_HOSTS` Template Defaults (`deploy/cloudrun/deploy.sh`, `deploy/cloudrun/service.sidecar.yaml`, `deploy/cloudrun/verify.sh`, `docs/deployment.md`):** Derived default `ALLOWED_HOSTS` (`*.run.app` plus hostnames parsed from `ALLOWED_ORIGINS`) when `--allowed-hosts` is omitted and added `BIND_ADDR` + `ALLOWED_HOSTS` to `service.sidecar.yaml` so Cloud Run services do not reject browser traffic with `421 Misdirected Request`.
+- **TypeScript `SessionSpec` Wire Parity (`ts/live-session.ts`):** Aligned `SessionSpec` 1:1 with Go `livebridge.SessionSpec` JSON wire tags (replacing `triggerTokens` with `compressionTriggerTokens`, removing non-wire/server-only fields, and adding `activityHandling`, `topP`, and `topK`).
+- **`WebmcpToolHost.mount()` Teardown & `ToolSource` Cleanup (`ts/webmcp-host.ts`, `examples/04-ops-watchtower`, `docs/webmcp-adapter.md`):** Updated `mount()` to wire both `pagehide` and `beforeunload`, call `close()` (aborting internal `ToolSource` observers), and return `{ ready, dispose, unmount }` matching the docs; updated `04-ops-watchtower` to call `toolHost.close()`.
+- **Local `npm pack` Build & `./browser` Types (`package.json`, `tools/skillcheck`, `README.md`):** Switched `prepublishOnly` to `prepack`, added TypeScript `types` to the `./browser` export, verified `dist/` + `browser/dist/` files in `tools/skillcheck`, and converted remaining relative `README.md` badge links to absolute GitHub URLs.
+- **Code Assistant Inspector Accessibility (`examples/03-code-assistant/index.html`):** Added `role="region"` to `<pre id="inspector">` (WCAG 2.2 SC 4.1.2).
+
 ## [0.16.0] - 2026-12-27
 
 ### Added

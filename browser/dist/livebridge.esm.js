@@ -2596,11 +2596,12 @@ var ci = class extends EventTarget {
 		let n = this.register(e);
 		this.waitForToolsUntil(n);
 		let r = t && "target" in t ? t.target : typeof window < "u" ? window : null, i = !1, a = () => {
-			i || (i = !0, r?.removeEventListener("beforeunload", a), this.unregisterAll());
+			i || (i = !0, r?.removeEventListener("pagehide", a), r?.removeEventListener("beforeunload", a), this.close());
 		};
-		return r?.addEventListener("beforeunload", a, { once: !0 }), {
+		return r?.addEventListener("pagehide", a, { once: !0 }), r?.addEventListener("beforeunload", a, { once: !0 }), {
 			ready: n,
-			dispose: a
+			dispose: a,
+			unmount: a
 		};
 	}
 	async register(e) {

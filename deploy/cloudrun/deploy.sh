@@ -42,7 +42,7 @@ Options (or corresponding environment variables):
   --enable-iap                  Enable Cloud Run IAP and require authentication
   --iap-audience AUD            Expected IAP JWT audience (env: IAP_AUDIENCE)
   --allowed-origins CSV         Comma-separated ALLOWED_ORIGINS (env: ALLOWED_ORIGINS)
-  --allowed-hosts CSV           Comma-separated ALLOWED_HOSTS (env: ALLOWED_HOSTS)
+  --allowed-hosts CSV           Comma-separated ALLOWED_HOSTS for auth.HostGuard (defaults to *.run.app + hosts from ALLOWED_ORIGINS; pin your exact service hostname or custom domain in production; env: ALLOWED_HOSTS)
   --webmcp-ot-token TOKENS      WEBMCP_OT_TOKEN value (or use --webmcp-ot-token-secret)
   --webmcp-ot-token-secret NAME Secret Manager secret name for WEBMCP_OT_TOKEN
   --gemini-api-key-secret NAME  Secret Manager secret name for GEMINI_API_KEY (optional)
@@ -225,18 +225,40 @@ grant_secret_access "${GEMINI_API_KEY_SECRET}"
 grant_secret_access "${WEBMCP_OT_TOKEN_SECRET}"
 grant_secret_access "${TICKET_HMAC_SECRET}"
 
+# Build a safe default ALLOWED_HOSTS for auth.HostGuard when not explicitly
+# pinned: include hostnames from ALLOWED_ORIGINS plus *.run.app so Cloud Run
+# traffic is not rejected with 421 Misdirected Request. Pin your exact
+# <service>-<hash>.a.run.app or custom domain via --allowed-hosts in production.
+if [[ -z "${ALLOWED_HOSTS}" ]]; then
+  derived_hosts=()
+  if [[ -n "${ALLOWED_ORIGINS}" ]]; then
+    IFS=',' read -r -a _origins <<<"${ALLOWED_ORIGINS}"
+    for _o in "${_origins[@]}"; do
+      _h="${_o#http://}"
+      _h="${_h#https://}"
+      _h="${_h%%/*}"
+      _h="${_h%%:*}"
+      if [[ -n "${_h}" ]]; then
+        derived_hosts+=("${_h}")
+      fi
+    done
+  fi
+  derived_hosts+=("*.run.app")
+  ALLOWED_HOSTS="$(IFS=','; echo "${derived_hosts[*]}")"
+fi
+
 # Use '@' as delimiter because ALLOWED_ORIGINS / ALLOWED_HOSTS contain commas.
 env_pairs=(
   "GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
   "GOOGLE_CLOUD_LOCATION=${REGION}"
   "BIND_ADDR=:${PORT}"
+  "ALLOWED_HOSTS=${ALLOWED_HOSTS}"
 )
 if [[ "${BACKEND}" == "gemini-api" ]]; then
   env_pairs+=("GOOGLE_GENAI_USE_VERTEXAI=false")
 fi
 [[ -n "${IAP_AUDIENCE}" ]] && env_pairs+=("IAP_AUDIENCE=${IAP_AUDIENCE}")
 [[ -n "${ALLOWED_ORIGINS}" ]] && env_pairs+=("ALLOWED_ORIGINS=${ALLOWED_ORIGINS}")
-[[ -n "${ALLOWED_HOSTS}" ]] && env_pairs+=("ALLOWED_HOSTS=${ALLOWED_HOSTS}")
 [[ -n "${WEBMCP_OT_TOKEN}" ]] && env_pairs+=("WEBMCP_OT_TOKEN=${WEBMCP_OT_TOKEN}")
 
 env_arg="^@^$(IFS='@'; echo "${env_pairs[*]}")"

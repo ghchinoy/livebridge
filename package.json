@@ -37,7 +37,11 @@
       "types": "./dist/lit/index.d.ts",
       "import": "./dist/lit/index.js"
     },
-    "./browser": "./browser/dist/livebridge.esm.js",
+    "./browser": {
+      "types": "./dist/index.d.ts",
+      "import": "./browser/dist/livebridge.esm.js"
+    },
+    "./worklet": "./browser/dist/pcm-processor.js",
     "./package.json": "./package.json"
   },
   "files": [
@@ -65,7 +69,7 @@
     "lint": "npm run typecheck && npm run format:check",
     "test": "vitest run",
     "test:watch": "vitest",
-    "prepublishOnly": "npm run build"
+    "prepack": "tsc -p tsconfig.build.json && vite build --config vite.bundle.config.ts --logLevel warn"
   },
   "peerDependencies": {
     "lit": "^3.0.0"

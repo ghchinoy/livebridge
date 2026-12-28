@@ -16,10 +16,13 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
+	"strings"
 )
 
 // Sentinel authentication errors returned by Authenticator implementations.
@@ -79,6 +82,36 @@ func IdentityFromContext(ctx context.Context) (Identity, bool) {
 		return Identity{}, false
 	}
 	return id.clone(), true
+}
+
+// OwnerKey returns a canonical, provider-namespaced principal key suitable for
+// per-user in-memory stores (for example "iap:accounts.google.com:123" or
+// "loopback-cookie:loopback"). Namespacing Provider alongside Subject prevents
+// cross-provider collisions when multiple authenticators are active. Returns
+// "anonymous" when no authenticated Identity with a non-empty Subject is
+// attached to ctx.
+func OwnerKey(ctx context.Context) string {
+	id, ok := IdentityFromContext(ctx)
+	if !ok {
+		return "anonymous"
+	}
+	sub := strings.TrimSpace(id.Subject)
+	if sub == "" {
+		return "anonymous"
+	}
+	prov := strings.TrimSpace(id.Provider)
+	if prov == "" {
+		prov = "unknown"
+	}
+	return prov + ":" + sub
+}
+
+// OwnerHash returns a deterministic, filesystem-safe 16-character lowercase
+// hex digest of OwnerKey(ctx) (first 64 bits of SHA-256), suitable for naming
+// per-user subdirectories inside an os.OpenRoot-confined storage root.
+func OwnerHash(ctx context.Context) string {
+	sum := sha256.Sum256([]byte(OwnerKey(ctx)))
+	return hex.EncodeToString(sum[:8])
 }
 
 // Authenticator validates an incoming HTTP or WebSocket upgrade request and

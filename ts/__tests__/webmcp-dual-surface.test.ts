@@ -1252,5 +1252,38 @@ describe('Dual-surface W3C WebMCP support (PR #416, PR #420, Issue #419)', () =>
     expect(sourceAborted).toBe(false);
     host.close();
     expect(sourceAborted).toBe(true);
+
+    // mount() returns { ready, dispose, unmount }, listens to pagehide, and calls close()
+    let mountAborted = false;
+    class MountToolSource extends FakeToolSource {
+      constructor(win: Window, options?: { signal?: AbortSignal }) {
+        super(win, options);
+        options?.signal?.addEventListener('abort', () => {
+          mountAborted = true;
+        });
+      }
+    }
+    const mountHost = new WebmcpToolHost((signal) => ({ signal }), {
+      toolManager: nonEtToolManager,
+      toolSourceCtor: MountToolSource,
+      surface: 'window.toolManager',
+    });
+    const pageTarget = new EventTarget();
+    const handle = mountHost.mount(
+      [
+        {
+          name: 'mounted_pr435',
+          description: 'Mounted tool',
+          execute: async () => ({ result: { ok: true } }),
+        },
+      ],
+      { target: pageTarget },
+    );
+    await handle.ready;
+    expect(handle.unmount).toBe(handle.dispose);
+    expect(mountAborted).toBe(false);
+    pageTarget.dispatchEvent(new Event('pagehide'));
+    expect(mountAborted).toBe(true);
+    expect(mountHost.isRegistered('mounted_pr435')).toBe(false);
   });
 });

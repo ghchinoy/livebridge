@@ -71,10 +71,10 @@ diagrams:
 	done
 
 check-bundle:
-	@before="$$(shasum -a 256 browser/dist/livebridge.esm.js)"; \
+	@before="$$(shasum -a 256 browser/dist/livebridge.esm.js browser/dist/pcm-processor.js)"; \
 		npm run --silent build:browser >/dev/null && \
-		after="$$(shasum -a 256 browser/dist/livebridge.esm.js)"; \
-		test "$$before" = "$$after" || { echo "browser/dist/livebridge.esm.js was stale; re-built"; exit 1; }
+		after="$$(shasum -a 256 browser/dist/livebridge.esm.js browser/dist/pcm-processor.js)"; \
+		test "$$before" = "$$after" || { echo "browser/dist/ artifacts were stale; re-built"; exit 1; }
 	@go test ./browser/...
 
 check-deploy:

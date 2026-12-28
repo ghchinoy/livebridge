@@ -130,6 +130,16 @@ func parseTarballEntries(raw []byte) ([]npmPackEntry, error) {
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("npm pack --dry-run --json returned empty output")
 	}
+	// If prepack lifecycle scripts wrote non-JSON lines to stdout before the
+	// JSON payload, advance to the start of the JSON array/object.
+	if trimmed[0] != '[' && trimmed[0] != '{' {
+		for _, marker := range [][]byte{[]byte("\n["), []byte("\n{")} {
+			if idx := bytes.Index(trimmed, marker); idx >= 0 {
+				trimmed = bytes.TrimSpace(trimmed[idx+1:])
+				break
+			}
+		}
+	}
 	// npm <= 11 emits a JSON array of package entries: [{"files":[...]}].
 	if trimmed[0] == '[' {
 		var entries []npmPackEntry
@@ -177,7 +187,16 @@ func verifyTarballJSON(raw []byte) error {
 		packaged[filepath.ToSlash(f.Path)] = true
 	}
 
-	required := []string{skillMDRel, cheatsheetRel}
+	required := []string{
+		skillMDRel,
+		cheatsheetRel,
+		"dist/index.js",
+		"dist/index.d.ts",
+		"dist/lit/index.js",
+		"dist/lit/index.d.ts",
+		"browser/dist/livebridge.esm.js",
+		"browser/dist/pcm-processor.js",
+	}
 	var missing []string
 	for _, req := range required {
 		if !packaged[req] {
@@ -185,7 +204,7 @@ func verifyTarballJSON(raw []byte) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("npm tarball is missing required skill files: %s (add %q to package.json files)", strings.Join(missing, ", "), skillRelDir)
+		return fmt.Errorf("npm tarball is missing required files: %s (check package.json files and prepack build)", strings.Join(missing, ", "))
 	}
 	return nil
 }

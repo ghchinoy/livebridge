@@ -16,8 +16,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -244,12 +242,7 @@ func buildCodebaseRegistry(rootDir, diagramsDir string) (*livebridge.FuncRegistr
 }
 
 func diagramOwnerDir(absDiagramsDir string, ctx context.Context) string {
-	key := "anonymous"
-	if id, ok := auth.IdentityFromContext(ctx); ok && strings.TrimSpace(id.Subject) != "" {
-		key = id.Subject
-	}
-	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(absDiagramsDir, hex.EncodeToString(sum[:8]))
+	return filepath.Join(absDiagramsDir, auth.OwnerHash(ctx))
 }
 
 func validateDOTCode(dotCode string) error {

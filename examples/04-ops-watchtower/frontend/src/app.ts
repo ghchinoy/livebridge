@@ -225,7 +225,7 @@ export class OpsWatchtowerApp extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.toolHost.unregisterAll();
+    this.toolHost.close();
   }
 
   private async registerTools(): Promise<void> {

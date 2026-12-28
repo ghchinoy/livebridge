@@ -84,7 +84,8 @@ const { ready, unmount } = host.mount([
 
 await ready; // resolves once all tools are registered with waitForToolsUntil
 const session = new LiveSession({ mode: 'audio', toolHost: host });
-// On SPA unmount: unmount(); (pagehide/beforeunload cleanup is wired automatically)
+// On SPA unmount: unmount() (alias: dispose()); pagehide/beforeunload cleanup
+// automatically unregisters tools and aborts any internal ToolSource observer.
 ```
 
 ---

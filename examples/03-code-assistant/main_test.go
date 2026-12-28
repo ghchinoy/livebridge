@@ -692,7 +692,7 @@ func TestCodeAssistant_DiagramRouteConfinement(t *testing.T) {
 		t.Fatalf("write outside canary: %v", err)
 	}
 	validPNG := makeFakePNG(128)
-	ownerDiagrams := diagramOwnerDir(diagrams, auth.WithIdentity(t.Context(), auth.Identity{Subject: "loopback"}))
+	ownerDiagrams := diagramOwnerDir(diagrams, auth.WithIdentity(t.Context(), auth.Identity{Subject: "loopback", Provider: "loopback-cookie"}))
 	if err := os.MkdirAll(ownerDiagrams, 0o700); err != nil {
 		t.Fatalf("mkdir ownerDiagrams: %v", err)
 	}

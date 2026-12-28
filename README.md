@@ -1,10 +1,10 @@
 # livebridge
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/ghchinoy/livebridge.svg)](https://pkg.go.dev/github.com/ghchinoy/livebridge)
-[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://github.com/ghchinoy/livebridge/blob/main/go.mod)
 [![npm @ghchinoy/livebridge](https://img.shields.io/npm/v/@ghchinoy/livebridge?logo=npm&color=CB3837)](https://www.npmjs.com/package/@ghchinoy/livebridge)
-[![TypeScript](https://img.shields.io/badge/TypeScript-ESM%20%7C%200%20Deps-3178C6?logo=typescript&logoColor=white)](package.json)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-ESM%20%7C%200%20Deps-3178C6?logo=typescript&logoColor=white)](https://github.com/ghchinoy/livebridge/blob/main/package.json)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/ghchinoy/livebridge/blob/main/LICENSE)
 
 Paired Go (`github.com/ghchinoy/livebridge`) and TypeScript (`@ghchinoy/livebridge`) libraries that bridge browser Web Audio, MSE avatar video, 1 FPS vision, and WebMCP page tools to the Gemini Live Bidi API through a credential-isolated WebSocket switchboard, plus Brokered Direct WebRTC (`livebridge/interactions`) for full-duplex `gemini-live-duplex-1` sessions.
 
@@ -171,7 +171,7 @@ Compared against the minimal, runnable raw `genai.Live.Connect` voice baseline i
 | :--- | :--- | ---: | ---: | :--- |
 | [`benchmarks/raw-minimal-voice`](https://github.com/ghchinoy/livebridge/tree/main/benchmarks/raw-minimal-voice) | 2 files | 796 | 738 | Raw `genai.Live.Connect` + `gorilla/websocket` + inline Web Audio (`main.go`, `index.html`). |
 | [`examples/01-minimal-voice`](https://github.com/ghchinoy/livebridge/tree/main/examples/01-minimal-voice) | 2 files | 244 | 227 | Same 24 kHz voice assistant on `livebridge` + `livebridge/browser` (`main.go`, `index.html`). |
-| [`examples/03-code-assistant`](https://github.com/ghchinoy/livebridge/tree/main/examples/03-code-assistant) | 3 files | 921 | 864 | Sandboxed workspace tools (`os.OpenRoot`), Graphviz diagrams, Google Search, `auth.ServerGuard`, and optional avatar mode (`main.go`, `tools.go`, `index.html`). |
+| [`examples/03-code-assistant`](https://github.com/ghchinoy/livebridge/tree/main/examples/03-code-assistant) | 3 files | 914 | 857 | Sandboxed workspace tools (`os.OpenRoot`), Graphviz diagrams, Google Search, `auth.ServerGuard`, and optional avatar mode (`main.go`, `tools.go`, `index.html`). |
 | [`benchmarks/raw-duplex-webrtc`](https://github.com/ghchinoy/livebridge/tree/main/benchmarks/raw-duplex-webrtc) | 2 files | 1545 | 1454 | Raw Interactions `v1beta` REST/AES-GCM broker + direct `RTCPeerConnection`, `:webrtc` SDP normalizer, dual DataChannels, rolling captions, and HUD (`main.go`, `index.html`). |
 | [`examples/05-duplex-webrtc`](https://github.com/ghchinoy/livebridge/tree/main/examples/05-duplex-webrtc) | 2 files | 807 | 753 | Same full-duplex `gemini-live-duplex-1` app on `livebridge/interactions` + `livebridge/browser` (`main.go`, `index.html`). |
 

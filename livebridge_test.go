@@ -29,6 +29,9 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -2560,5 +2563,46 @@ func TestFuncRegistry_UseMiddlewareAndBridgeToolCallContext(t *testing.T) {
 	}
 	if wantTrace := "span-" + bridgeSessionID + "-call-ws-42"; observedTrace != wantTrace {
 		t.Errorf("propagated span context = %q, want %q", observedTrace, wantTrace)
+	}
+}
+
+func TestSessionSpec_TypeScriptWireParity(t *testing.T) {
+	goFields := make(map[string]bool)
+	rt := reflect.TypeOf(SessionSpec{})
+	for i := 0; i < rt.NumField(); i++ {
+		tag := rt.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name != "" {
+			goFields[name] = true
+		}
+	}
+
+	raw, err := os.ReadFile("ts/live-session.ts")
+	if err != nil {
+		t.Fatalf("read ts/live-session.ts: %v", err)
+	}
+	content := string(raw)
+	start := strings.Index(content, "export interface SessionSpec {")
+	if start < 0 {
+		t.Fatal("export interface SessionSpec not found in ts/live-session.ts")
+	}
+	rest := content[start:]
+	end := strings.Index(rest, "\n}")
+	if end < 0 {
+		t.Fatal("closing brace of SessionSpec not found")
+	}
+	block := rest[:end]
+
+	propRe := regexp.MustCompile(`(?m)^\s+([a-zA-Z0-9_]+)\?:`)
+	tsFields := make(map[string]bool)
+	for _, m := range propRe.FindAllStringSubmatch(block, -1) {
+		tsFields[m[1]] = true
+	}
+
+	if diff := cmp.Diff(goFields, tsFields); diff != "" {
+		t.Errorf("TypeScript SessionSpec drifted from Go SessionSpec JSON wire tags (-go +ts):\n%s", diff)
 	}
 }

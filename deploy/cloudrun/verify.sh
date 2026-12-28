@@ -108,18 +108,22 @@ grep -q -- "--source=examples/01-minimal-voice" <<<"${vertex_out}" || fail "miss
 grep -q -- "--timeout=900" <<<"${vertex_out}" || fail "missing --timeout=900"
 grep -q -- "--session-affinity" <<<"${vertex_out}" || fail "missing --session-affinity"
 grep -q "GOOGLE_CLOUD_PROJECT=my-gcp-project" <<<"${vertex_out}" || fail "missing GOOGLE_CLOUD_PROJECT"
+grep -q "BIND_ADDR=:8080" <<<"${vertex_out}" || fail "missing BIND_ADDR=:8080"
 grep -Eq 'ALLOWED_ORIGINS=https://voice\.example\.com\\?,https://staging\.example\.com' <<<"${vertex_out}" || fail "missing ALLOWED_ORIGINS"
+grep -Eq 'ALLOWED_HOSTS=voice\.example\.com\\?,staging\.example\.com\\?,\*\.run\.app' <<<"${vertex_out}" || fail "missing derived ALLOWED_HOSTS"
 if grep -q "GOOGLE_GENAI_USE_VERTEXAI=false" <<<"${vertex_out}"; then
   fail "Vertex AI default mode should not set GOOGLE_GENAI_USE_VERTEXAI=false"
 fi
 
-# 4c. Gemini Developer API mode via --gemini-api-key-secret.
+# 4c. Gemini Developer API mode via --gemini-api-key-secret + explicit --allowed-hosts.
 gemini_out="$(./deploy/cloudrun/deploy.sh \
   --dry-run \
   --project my-gcp-project \
   --source examples/01-minimal-voice \
+  --allowed-hosts "voice.example.com,my-svc-abc.a.run.app" \
   --gemini-api-key-secret gemini-api-key)"
 grep -q "GOOGLE_GENAI_USE_VERTEXAI=false" <<<"${gemini_out}" || fail "missing GOOGLE_GENAI_USE_VERTEXAI=false in Gemini API mode"
+grep -Eq 'ALLOWED_HOSTS=voice\.example\.com\\?,my-svc-abc\.a\.run\.app' <<<"${gemini_out}" || fail "missing explicit ALLOWED_HOSTS"
 grep -q "GEMINI_API_KEY=gemini-api-key:latest" <<<"${gemini_out}" || fail "missing GEMINI_API_KEY secret binding"
 
 # 4d. Explicit --backend vertex with --gemini-api-key-secret preserves Vertex AI Live routing.
@@ -176,6 +180,8 @@ if command -v ruby >/dev/null 2>&1; then
     sc = containers.find { |c| c["name"] == "managed-agent-env" } or raise "missing managed-agent-env container"
 
     lb_env = (lb["env"] || []).each_with_object({}) { |e, h| h[e["name"]] = e }
+    raise "livebridge must set BIND_ADDR=:8080" unless lb_env.dig("BIND_ADDR", "value") == ":8080"
+    raise "livebridge must set ALLOWED_HOSTS" unless lb_env.dig("ALLOWED_HOSTS", "value") && !lb_env.dig("ALLOWED_HOSTS", "value").empty?
     raise "livebridge must set GOOGLE_GENAI_USE_VERTEXAI=false" unless lb_env.dig("GOOGLE_GENAI_USE_VERTEXAI", "value") == "false"
     raise "livebridge must mount GEMINI_API_KEY from secretKeyRef" unless lb_env.dig("GEMINI_API_KEY", "valueFrom", "secretKeyRef", "name")
     raise "livebridge must not set MANAGED_AGENT_ENVIRONMENT_ID" if lb_env.key?("MANAGED_AGENT_ENVIRONMENT_ID")
@@ -204,6 +210,8 @@ containers = {c["name"]: c for c in spec["containers"]}
 lb = containers["livebridge"]
 sc = containers["managed-agent-env"]
 lb_env = {e["name"]: e for e in lb["env"]}
+assert lb_env["BIND_ADDR"]["value"] == ":8080"
+assert lb_env["ALLOWED_HOSTS"]["value"]
 assert lb_env["GOOGLE_GENAI_USE_VERTEXAI"]["value"] == "false"
 assert lb_env["GEMINI_API_KEY"]["valueFrom"]["secretKeyRef"]["name"]
 assert "MANAGED_AGENT_ENVIRONMENT_ID" not in lb_env
