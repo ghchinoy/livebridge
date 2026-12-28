@@ -16,7 +16,9 @@ package livebridge
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -117,6 +119,9 @@ type SessionStats struct {
 
 // BridgeConfig configures a single bridged browser <-> Gemini Live session.
 type BridgeConfig struct {
+	// SessionID optionally overrides the auto-generated session identifier
+	// propagated on ToolCallContext.SessionID and Bridge.SessionID().
+	SessionID      string
 	Mode           Mode
 	Model          string
 	Location       string
@@ -189,12 +194,13 @@ type BridgeConfig struct {
 // pair, guaranteeing serialized writes and race-free dual teardown on every
 // exit path.
 type Bridge struct {
-	ws       *SafeConn
-	upstream Session
-	cfg      BridgeConfig
-	ctx      context.Context
-	cancel   context.CancelFunc
-	logger   *slog.Logger
+	ws        *SafeConn
+	upstream  Session
+	cfg       BridgeConfig
+	sessionID string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	logger    *slog.Logger
 
 	sendMu         sync.Mutex
 	shutdownOnce   sync.Once
@@ -255,11 +261,16 @@ func NewBridge(parentCtx context.Context, ws *SafeConn, upstream Session, cfg Br
 	if logger == nil {
 		logger = slog.Default()
 	}
+	sessionID := strings.TrimSpace(cfg.SessionID)
+	if sessionID == "" {
+		sessionID = newBridgeSessionID()
+	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	b := &Bridge{
 		ws:         ws,
 		upstream:   upstream,
 		cfg:        cfg,
+		sessionID:  sessionID,
 		ctx:        ctx,
 		cancel:     cancel,
 		logger:     logger,
@@ -267,11 +278,23 @@ func NewBridge(parentCtx context.Context, ws *SafeConn, upstream Session, cfg Br
 		startedAt:  time.Now(),
 	}
 	if cfg.Tools != nil {
-		cfg.Tools.attachBridgeTelemetry(logger, func() {
+		cfg.Tools.attachBridgeTelemetry(logger, sessionID, func() {
 			b.recordToolCancellations(1)
 		})
 	}
 	return b
+}
+
+// SessionID returns the session identifier for this Bridge (either
+// BridgeConfig.SessionID or an auto-generated random identifier).
+func (b *Bridge) SessionID() string {
+	return b.sessionID
+}
+
+func newBridgeSessionID() string {
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	return "sess_" + hex.EncodeToString(buf[:])
 }
 
 // Stats returns a thread-safe, privacy-safe telemetry snapshot for the session.

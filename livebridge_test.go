@@ -2369,3 +2369,196 @@ func TestBridge_GroundingMetadataRelay(t *testing.T) {
 	_ = conn.Close()
 	<-done
 }
+
+func TestNormalizeJSONSchema_AndRegisterJSON(t *testing.T) {
+	// Verify NormalizeJSONSchema strips meta-keywords, normalizes uppercase types,
+	// defaults empty schemas, and does not mutate the caller's map.
+	src := map[string]any{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"$id":     "https://example.com/spawn",
+		"type":    "OBJECT",
+		"properties": map[string]any{
+			"topic": map[string]any{
+				"type":        "STRING",
+				"description": "Research topic",
+			},
+		},
+		"required": []any{"topic"},
+	}
+	norm := NormalizeJSONSchema(src)
+	if _, has := norm["$schema"]; has {
+		t.Errorf("NormalizeJSONSchema retained $schema: %+v", norm)
+	}
+	if _, has := norm["$id"]; has {
+		t.Errorf("NormalizeJSONSchema retained $id: %+v", norm)
+	}
+	if norm["type"] != "object" {
+		t.Errorf("NormalizeJSONSchema type = %v, want object", norm["type"])
+	}
+	props := norm["properties"].(map[string]any)
+	if props["topic"].(map[string]any)["type"] != "string" {
+		t.Errorf("NormalizeJSONSchema nested property type = %+v, want string", props["topic"])
+	}
+	if src["$schema"] == "" || src["type"] != "OBJECT" {
+		t.Errorf("NormalizeJSONSchema mutated caller input map: %+v", src)
+	}
+
+	emptyNorm := NormalizeJSONSchema(nil)
+	if emptyNorm["type"] != "object" || emptyNorm["properties"] == nil {
+		t.Errorf("NormalizeJSONSchema(nil) = %+v, want {type:object, properties:{}}", emptyNorm)
+	}
+
+	reg := NewFuncRegistry()
+	reg.RegisterJSON(JSONToolSpec{
+		Name:        "spawn_task",
+		Description: "Spawns a background task",
+		InputSchema: src,
+		Behavior:    "NON_BLOCKING",
+		Scheduling:  "WHEN_IDLE",
+	}, func(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
+		var in struct {
+			Topic string `json:"topic"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"job_id": "J-1", "topic": in.Topic})
+	})
+	reg.RegisterJSON(JSONToolSpec{
+		Name:        "scalar_tool",
+		Description: "Returns a scalar JSON value",
+	}, func(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
+		if string(input) != "{}" {
+			return nil, errors.New("expected empty JSON object input, got " + string(input))
+		}
+		return json.RawMessage(`"ok-scalar"`), nil
+	})
+	reg.RegisterJSON(JSONToolSpec{
+		Name:        "null_tool",
+		Description: "Returns JSON null",
+	}, func(_ context.Context, _ json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`null`), nil
+	})
+
+	decls := reg.Declarations()
+	if len(decls) != 3 {
+		t.Fatalf("Declarations() len = %d, want 3", len(decls))
+	}
+	if decls[0].ParametersJsonSchema == nil || decls[0].Behavior != genai.BehaviorNonBlocking {
+		t.Errorf("spawn_task decl = %+v, want ParametersJsonSchema + NON_BLOCKING", decls[0])
+	}
+
+	res, meta := reg.ExecuteWithMeta(t.Context(), "spawn_task", map[string]any{"topic": "billing"})
+	if res["job_id"] != "J-1" || res["topic"] != "billing" || meta.Scheduling != "WHEN_IDLE" {
+		t.Errorf("ExecuteWithMeta(spawn_task) = (%+v, %+v), want job_id=J-1 topic=billing WHEN_IDLE", res, meta)
+	}
+
+	scalarRes := reg.Execute(t.Context(), "scalar_tool", nil)
+	if scalarRes["result"] != "ok-scalar" {
+		t.Errorf("Execute(scalar_tool) = %+v, want result=ok-scalar", scalarRes)
+	}
+	nullRes := reg.Execute(t.Context(), "null_tool", nil)
+	if len(nullRes) != 0 {
+		t.Errorf("Execute(null_tool) = %+v, want empty map", nullRes)
+	}
+}
+
+func TestFuncRegistry_UseMiddlewareAndBridgeToolCallContext(t *testing.T) {
+	type traceKey struct{}
+	var order []string
+	var observedMeta ToolCallContext
+	var observedTrace string
+
+	base := NewFuncRegistry()
+	base.Use(func(next ToolFuncWithMeta) ToolFuncWithMeta {
+		return func(ctx context.Context, args map[string]any) (map[string]any, ToolResponseMeta, error) {
+			meta, _ := ToolCallContextFrom(ctx)
+			order = append(order, "outer:"+meta.ToolName)
+			ctx = context.WithValue(ctx, traceKey{}, "span-"+meta.SessionID+"-"+meta.CallID)
+			return next(ctx, args)
+		}
+	})
+
+	overlay := NewFuncRegistry()
+	overlay.Use(func(next ToolFuncWithMeta) ToolFuncWithMeta {
+		return func(ctx context.Context, args map[string]any) (map[string]any, ToolResponseMeta, error) {
+			order = append(order, "inner")
+			return next(ctx, args)
+		}
+	})
+	overlay.Register(&genai.FunctionDeclaration{Name: "traced_tool"}, func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		meta, ok := ToolCallContextFrom(ctx)
+		if !ok {
+			return nil, errors.New("missing ToolCallContext")
+		}
+		observedMeta = meta
+		observedTrace, _ = ctx.Value(traceKey{}).(string)
+		order = append(order, "handler")
+		return map[string]any{"ok": true}, nil
+	})
+
+	merged := mergeFuncRegistries(base, overlay)
+	fake := newFakeLiveSession()
+	done := make(chan struct{})
+	var bridgeSessionID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		upgrader := websocket.Upgrader{}
+		raw, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		b := NewBridge(r.Context(), NewSafeConn(raw), fake, BridgeConfig{
+			Mode:  ModeAudio,
+			Model: DefaultModel,
+			Tools: NewToolRunner(ToolRunnerConfig{Registry: merged}),
+		})
+		bridgeSessionID = b.SessionID()
+		b.Run()
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	fake.recvCh <- &genai.LiveServerMessage{
+		ToolCall: &genai.LiveServerToolCall{
+			FunctionCalls: []*genai.FunctionCall{{
+				ID:   "call-ws-42",
+				Name: "traced_tool",
+				Args: map[string]any{},
+			}},
+		},
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var toolEvt map[string]any
+	if err := conn.ReadJSON(&toolEvt); err != nil || toolEvt["type"] != "tool_call" {
+		t.Fatalf("tool_call frame = %+v (err=%v)", toolEvt, err)
+	}
+	_ = conn.Close()
+	<-done
+
+	if !strings.HasPrefix(bridgeSessionID, "sess_") {
+		t.Errorf("Bridge.SessionID() = %q, want sess_* prefix", bridgeSessionID)
+	}
+	wantOrder := []string{"outer:traced_tool", "inner", "handler"}
+	if diff := cmp.Diff(wantOrder, order); diff != "" {
+		t.Errorf("middleware order mismatch (-want +got):\n%s", diff)
+	}
+	wantMeta := ToolCallContext{
+		SessionID: bridgeSessionID,
+		CallID:    "call-ws-42",
+		ToolName:  "traced_tool",
+		Transport: ToolTransportWebSocket,
+	}
+	if diff := cmp.Diff(wantMeta, observedMeta); diff != "" {
+		t.Errorf("ToolCallContext mismatch (-want +got):\n%s", diff)
+	}
+	if wantTrace := "span-" + bridgeSessionID + "-call-ws-42"; observedTrace != wantTrace {
+		t.Errorf("propagated span context = %q, want %q", observedTrace, wantTrace)
+	}
+}

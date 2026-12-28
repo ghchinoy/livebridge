@@ -35,8 +35,8 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
   - `SessionHooks` (returned by `SessionSetup`): `Registry`, `Tools`, `ToolTimeout`, `AlertBus`, `FormatAlert`, `OnBridge`, `OnSetupComplete`, `OnSessionEnd`, `Close`
   - `ClassifyConnectError(err error) (int, string)` (maps upstream dial errors to RFC 6455 close codes + sanitized reason)
 - **Switchboard (`Bridge`):**
-  - `NewBridge(parentCtx context.Context, ws *SafeConn, upstream Session, cfg BridgeConfig) *Bridge` (`BridgeConfig.OnSessionEnd`)
-  - Methods: `Run()`, `Shutdown(code int, reason string)`, `Stats() SessionStats`, `Context()`, `WriteJSON(v any)`, `SendRealtime(...)`, `SendTextPrompt(text string)`, `SendToolResponses(...)`, `SendContextUpdate(genai.LiveClientContextUpdate) error`, `Forward(what string, send func() error)`
+  - `NewBridge(parentCtx context.Context, ws *SafeConn, upstream Session, cfg BridgeConfig) *Bridge` (`BridgeConfig.SessionID`, `BridgeConfig.OnSessionEnd`)
+  - Methods: `Run()`, `Shutdown(code int, reason string)`, `SessionID() string`, `Stats() SessionStats`, `Context()`, `WriteJSON(v any)`, `SendRealtime(...)`, `SendTextPrompt(text string)`, `SendToolResponses(...)`, `SendContextUpdate(genai.LiveClientContextUpdate) error`, `Forward(what string, send func() error)`
   - Telemetry & Helpers: `SessionStats{Turns, InterruptedTurns, ToolCalls, ToolCancellations, ToolCounts, DurationMs}`, `SafeConn` (`NewSafeConn`, `WriteJSON`, `WriteMessage`, `WriteClose`, `WriteCloseAndDrain`, `Close`), `TerminateGate` (`RequestTerminate`, `IsTerminating`, `OnInterrupted`, `OnTurnComplete`)
 - **Clients (`ClientPool`):**
   - Interfaces: `Session` (`SendRealtimeInput`, `SendToolResponse`, `Receive`, `Close`), `Connector` (`Connect`), `BackendReporter` (`Backend() genai.Backend`), `ContextUpdateSession` (`SendContextUpdate`)
@@ -45,7 +45,9 @@ Every symbol in this reference is exported verbatim by `github.com/ghchinoy/live
 ### Tools, Alerts, Media & Security (`tools.go`, `alerts.go`, `media.go`, `security.go`)
 
 - **Tools:**
-  - `NewFuncRegistry() *FuncRegistry`: `Register(decl, ToolFunc)`, `RegisterSpec(FuncSpec, ToolFunc)`, `RegisterWithMeta(FuncSpec, ToolFuncWithMeta)`, `Has(name)`, `Declarations()`, `Execute(ctx, name, args)`, `ExecuteWithMeta(ctx, name, args)`
+  - `NewFuncRegistry() *FuncRegistry`: `Use(...ToolMiddleware)`, `Register(decl, ToolFunc)`, `RegisterJSON(JSONToolSpec, JSONToolFunc)`, `RegisterSpec(FuncSpec, ToolFunc)`, `RegisterWithMeta(FuncSpec, ToolFuncWithMeta)`, `Has(name)`, `Declarations()`, `Execute(ctx, name, args)`, `ExecuteWithMeta(ctx, name, args)`
+  - `JSONToolSpec{Name, Description, InputSchema, Behavior, Scheduling}`, `JSONToolFunc`, `NormalizeJSONSchema(map[string]any) map[string]any`, `ToolMiddleware`
+  - `ToolCallContext{SessionID, InteractionID, CallID, ToolName, Transport}` (`ToolTransportWebSocket`, `ToolTransportWebRTC`), `WithToolCallContext(ctx, meta)`, `ToolCallContextFrom(ctx) (ToolCallContext, bool)`
   - `FuncSpec{Declaration, Behavior, Scheduling}`, `ToolResponseMeta{Scheduling, WillContinue, Parts}`
   - `VisualResultDelivery`: `VisualResultInlineParts` (`"inline_parts"`, default) | `VisualResultRealtimeVideo` (`"realtime_video"`)
   - `NewToolRunner(ToolRunnerConfig) *ToolRunner`: `Dispatch`, `CompletePageCall`, `CompletePageCallWithOptions(..., PageCallOptions)`, `SetSeeVisualResults`, `Cancel`, `CancelAll`, `Close`

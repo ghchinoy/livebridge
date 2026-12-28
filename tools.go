@@ -204,6 +204,136 @@ func DeclarationsFromPageTools(tools []PageTool, policy PageToolPolicy) (decls [
 // than dropping the session.
 type ToolFunc func(ctx context.Context, args map[string]any) (map[string]any, error)
 
+// JSONToolFunc executes a server-side Gemini Live tool using raw JSON
+// input/output payloads (for example Genkit Go ai.ToolAction.RunJSONWithTelemetry,
+// MCP tool handlers, or typed JSON unmarshalers). Non-object JSON outputs are
+// wrapped as {"result": value} so Gemini Live FunctionResponse payloads always
+// remain valid JSON objects.
+type JSONToolFunc func(ctx context.Context, input json.RawMessage) (json.RawMessage, error)
+
+// JSONToolSpec describes a server-side tool declared with a standard JSON
+// Schema map (passed via genai.FunctionDeclaration.ParametersJsonSchema) rather
+// than a hand-constructed *genai.Schema tree.
+type JSONToolSpec struct {
+	Name        string
+	Description string
+	// InputSchema is a standard JSON Schema object (such as Genkit Go's
+	// ToolDefinition.InputSchema or an MCP tool inputSchema). Empty/nil maps
+	// default to {"type":"object","properties":{}} and top-level meta-keywords
+	// ("$schema", "$id") are stripped automatically.
+	InputSchema map[string]any
+	// Behavior optionally sets Declaration.Behavior ("BLOCKING" or
+	// "NON_BLOCKING", case-insensitive).
+	Behavior string
+	// Scheduling sets the default FunctionResponse.Scheduling ("WHEN_IDLE",
+	// "INTERRUPT", or "SILENT", case-insensitive) applied to non-blocking
+	// server responses when ToolRunnerConfig.OmitScheduling is false.
+	Scheduling string
+}
+
+// Tool transport identifiers carried on ToolCallContext.Transport.
+const (
+	ToolTransportWebSocket = "websocket"
+	ToolTransportWebRTC    = "webrtc"
+)
+
+// ToolCallContext carries per-session and per-call correlation metadata on the
+// context.Context passed to FuncRegistry tool handlers and middleware.
+type ToolCallContext struct {
+	// SessionID identifies the live session (equal to InteractionID on WebRTC
+	// sessions, or Bridge.SessionID() on WebSocket sessions).
+	SessionID string
+	// InteractionID is the Gemini Live Interactions API ID on WebRTC sessions
+	// (empty on Bidi WebSocket sessions).
+	InteractionID string
+	// CallID is the model-assigned FunctionCall ID (or WebRTC callId).
+	CallID string
+	// ToolName is the registered tool name being invoked.
+	ToolName string
+	// Transport is ToolTransportWebSocket ("websocket") or
+	// ToolTransportWebRTC ("webrtc").
+	Transport string
+}
+
+type toolCallContextKey struct{}
+
+// WithToolCallContext returns a child context carrying meta for downstream
+// tool handlers, middleware, and OpenTelemetry span correlation.
+func WithToolCallContext(ctx context.Context, meta ToolCallContext) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, toolCallContextKey{}, meta)
+}
+
+// ToolCallContextFrom extracts the ToolCallContext attached by ToolRunner or
+// interactions.NewWebRTCHandler.
+func ToolCallContextFrom(ctx context.Context) (ToolCallContext, bool) {
+	if ctx == nil {
+		return ToolCallContext{}, false
+	}
+	meta, ok := ctx.Value(toolCallContextKey{}).(ToolCallContext)
+	return meta, ok
+}
+
+// NormalizeJSONSchema returns a deep-copied JSON Schema map ready for
+// genai.FunctionDeclaration.ParametersJsonSchema and interactions.BuildTools:
+// it strips top-level meta-keywords ("$schema", "$id"), normalizes uppercase
+// genai Schema type enums ("OBJECT", "STRING", ...) to lowercase JSON Schema
+// types, and ensures empty/object roots have {"type":"object","properties":{}}.
+func NormalizeJSONSchema(schema map[string]any) map[string]any {
+	out := cloneJSONSchemaMap(schema, true)
+	if out == nil {
+		out = map[string]any{}
+	}
+	if typ, _ := out["type"].(string); strings.TrimSpace(typ) == "" {
+		out["type"] = "object"
+	}
+	if typ, _ := out["type"].(string); typ == "object" {
+		if _, hasProps := out["properties"]; !hasProps {
+			out["properties"] = map[string]any{}
+		}
+	}
+	return out
+}
+
+func cloneJSONSchemaMap(in map[string]any, isRoot bool) map[string]any {
+	if len(in) == 0 {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if isRoot && (k == "$schema" || k == "$id") {
+			continue
+		}
+		if k == "type" {
+			if s, ok := v.(string); ok {
+				switch s {
+				case "OBJECT", "STRING", "NUMBER", "INTEGER", "BOOLEAN", "ARRAY", "NULL":
+					v = strings.ToLower(s)
+				}
+			}
+		}
+		out[k] = cloneJSONSchemaValue(v)
+	}
+	return out
+}
+
+func cloneJSONSchemaValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return cloneJSONSchemaMap(val, false)
+	case []any:
+		cp := make([]any, len(val))
+		for i, elem := range val {
+			cp[i] = cloneJSONSchemaValue(elem)
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
 // VisualResultDelivery controls how ToolRunner delivers page-relayed tool
 // result images when SeeVisualResults is enabled.
 type VisualResultDelivery string
@@ -232,6 +362,13 @@ type ToolResponseMeta struct {
 // optional FunctionResponse metadata alongside the JSON response payload.
 type ToolFuncWithMeta func(ctx context.Context, args map[string]any) (map[string]any, ToolResponseMeta, error)
 
+// ToolMiddleware wraps server-side tool execution (for example to start and
+// parent OpenTelemetry spans, emit metrics, or enforce per-tool policy) around
+// the underlying ToolFuncWithMeta. Middleware registered via FuncRegistry.Use
+// runs in FIFO order (first registered is outermost) and receives a context
+// already populated with ToolCallContextFrom(ctx).
+type ToolMiddleware func(next ToolFuncWithMeta) ToolFuncWithMeta
+
 // FuncSpec describes a server-side Gemini Live tool declaration together with
 // optional Behavior and default FunctionResponse.Scheduling.
 type FuncSpec struct {
@@ -248,9 +385,10 @@ type FuncSpec struct {
 // FuncRegistry stores server-side Gemini Live FunctionDeclarations and their
 // corresponding Go handlers.
 type FuncRegistry struct {
-	mu    sync.RWMutex
-	order []string
-	funcs map[string]registeredFunc
+	mu          sync.RWMutex
+	order       []string
+	funcs       map[string]registeredFunc
+	middlewares []ToolMiddleware
 }
 
 // NewFuncRegistry creates an empty server-side function registry.
@@ -258,9 +396,71 @@ func NewFuncRegistry() *FuncRegistry {
 	return &FuncRegistry{funcs: make(map[string]registeredFunc)}
 }
 
+// Use appends one or more ToolMiddleware wrappers invoked around every tool
+// executed through this registry (first registered runs outermost).
+func (r *FuncRegistry) Use(mw ...ToolMiddleware) {
+	if r == nil || len(mw) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, m := range mw {
+		if m != nil {
+			r.middlewares = append(r.middlewares, m)
+		}
+	}
+}
+
 // Register adds or replaces a server-side tool handler.
 func (r *FuncRegistry) Register(decl *genai.FunctionDeclaration, fn ToolFunc) {
 	r.RegisterSpec(FuncSpec{Declaration: decl}, fn)
+}
+
+// RegisterJSON registers a server-side tool backed by a standard JSON Schema
+// map (ParametersJsonSchema) and a raw JSON input/output handler. It eliminates
+// hand-written JSON-Schema-to-genai.Schema converters when bridging Genkit Go,
+// MCP, or other JSON-Schema-native tool frameworks.
+func (r *FuncRegistry) RegisterJSON(spec JSONToolSpec, fn JSONToolFunc) {
+	if r == nil || strings.TrimSpace(spec.Name) == "" || fn == nil {
+		return
+	}
+	decl := &genai.FunctionDeclaration{
+		Name:                 spec.Name,
+		Description:          spec.Description,
+		ParametersJsonSchema: NormalizeJSONSchema(spec.InputSchema),
+	}
+	r.RegisterSpec(FuncSpec{
+		Declaration: decl,
+		Behavior:    spec.Behavior,
+		Scheduling:  spec.Scheduling,
+	}, func(ctx context.Context, args map[string]any) (map[string]any, error) {
+		var rawIn json.RawMessage
+		if len(args) == 0 {
+			rawIn = json.RawMessage(`{}`)
+		} else {
+			b, err := json.Marshal(args)
+			if err != nil {
+				return nil, fmt.Errorf("encoding tool input JSON: %w", err)
+			}
+			rawIn = b
+		}
+		rawOut, err := fn(ctx, rawIn)
+		if err != nil {
+			return nil, err
+		}
+		trimmed := bytes.TrimSpace(rawOut)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return map[string]any{}, nil
+		}
+		var decoded any
+		if err := json.Unmarshal(trimmed, &decoded); err != nil {
+			return nil, fmt.Errorf("decoding tool output JSON: %w", err)
+		}
+		if obj, ok := decoded.(map[string]any); ok {
+			return obj, nil
+		}
+		return map[string]any{"result": decoded}, nil
+	})
 }
 
 // RegisterSpec adds or replaces a server-side tool handler configured via spec.
@@ -342,11 +542,24 @@ func (r *FuncRegistry) ExecuteWithMeta(ctx context.Context, name string, args ma
 	}
 	r.mu.RLock()
 	entry, ok := r.funcs[name]
+	var middlewares []ToolMiddleware
+	if len(r.middlewares) > 0 {
+		middlewares = make([]ToolMiddleware, len(r.middlewares))
+		copy(middlewares, r.middlewares)
+	}
 	r.mu.RUnlock()
 	if !ok {
 		return map[string]any{"status": "unknown_tool", "error": fmt.Sprintf("unrecognized tool %q", name)}, ToolResponseMeta{}
 	}
-	res, meta, err := entry.fn(ctx, args)
+	if meta, hasMeta := ToolCallContextFrom(ctx); !hasMeta || meta.ToolName == "" {
+		meta.ToolName = name
+		ctx = WithToolCallContext(ctx, meta)
+	}
+	invoke := entry.fn
+	for i := len(middlewares) - 1; i >= 0; i-- {
+		invoke = middlewares[i](invoke)
+	}
+	res, meta, err := invoke(ctx, args)
 	if err != nil {
 		res = map[string]any{"error": err.Error()}
 	} else if res == nil {
@@ -384,6 +597,11 @@ func copyRegistryEntries(dst, src *FuncRegistry) {
 		v.decl = &declCopy
 		entries[k] = v
 	}
+	var mws []ToolMiddleware
+	if len(src.middlewares) > 0 {
+		mws = make([]ToolMiddleware, len(src.middlewares))
+		copy(mws, src.middlewares)
+	}
 	src.mu.RUnlock()
 
 	dst.mu.Lock()
@@ -394,6 +612,7 @@ func copyRegistryEntries(dst, src *FuncRegistry) {
 		}
 		dst.funcs[name] = entries[name]
 	}
+	dst.middlewares = append(dst.middlewares, mws...)
 }
 
 func mergeFunctionDeclarations(base, overlay []*genai.FunctionDeclaration) []*genai.FunctionDeclaration {
@@ -488,6 +707,7 @@ type ToolRunner struct {
 	seeVisualResults bool
 	closed           bool
 	logger           *slog.Logger
+	sessionID        string
 	onTimeout        func()
 
 	wg sync.WaitGroup
@@ -516,7 +736,7 @@ func NewToolRunner(cfg ToolRunnerConfig) *ToolRunner {
 	}
 }
 
-func (tr *ToolRunner) attachBridgeTelemetry(logger *slog.Logger, onTimeout func()) {
+func (tr *ToolRunner) attachBridgeTelemetry(logger *slog.Logger, sessionID string, onTimeout func()) {
 	if tr == nil {
 		return
 	}
@@ -524,10 +744,20 @@ func (tr *ToolRunner) attachBridgeTelemetry(logger *slog.Logger, onTimeout func(
 	if tr.logger == nil && logger != nil {
 		tr.logger = logger
 	}
+	if tr.sessionID == "" && sessionID != "" {
+		tr.sessionID = sessionID
+	}
 	if onTimeout != nil {
 		tr.onTimeout = onTimeout
 	}
 	tr.mu.Unlock()
+}
+
+func (tr *ToolRunner) getSessionID() string {
+	tr.mu.Lock()
+	id := tr.sessionID
+	tr.mu.Unlock()
+	return id
 }
 
 func (tr *ToolRunner) log() *slog.Logger {
@@ -810,6 +1040,12 @@ func (tr *ToolRunner) dispatchServerCall(
 	onSendErr func(what string, err error),
 ) {
 	callCtx, cancel := context.WithTimeout(sessionCtx, tr.cfg.Timeout)
+	callCtx = WithToolCallContext(callCtx, ToolCallContext{
+		SessionID: tr.getSessionID(),
+		CallID:    call.ID,
+		ToolName:  call.Name,
+		Transport: ToolTransportWebSocket,
+	})
 
 	tr.mu.Lock()
 	if tr.closed {

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **JSON-Schema Tool Registration (`tools.go`):** Added `(*FuncRegistry).RegisterJSON(JSONToolSpec, JSONToolFunc)` and `NormalizeJSONSchema` so Genkit Go (`genkit.DefineTool`), MCP, and other JSON-Schema-native Go tools register directly via `ParametersJsonSchema` without hand-written `*genai.Schema` translators or new root dependencies.
+- **Session/Call Context Propagation & Tool Middleware (`tools.go`, `switchboard.go`, `interactions/handler.go`, `docs/recipes.md`):**
+  - Exported `ToolCallContext` (`SessionID`, `InteractionID`, `CallID`, `ToolName`, `Transport`), `WithToolCallContext`, `ToolCallContextFrom`, `BridgeConfig.SessionID` / `(*Bridge).SessionID()`, and `(*FuncRegistry).Use(...ToolMiddleware)` so OpenTelemetry / Genkit parent spans and per-call correlation propagate cleanly across both WebSocket `Bridge` and WebRTC `interactions` tool relays.
+  - Documented Genkit Go tool bridging, OTel span parenting, and `signal.NotifyContext` + `RunHTTPServer` `SIGTERM` shutdown in `docs/recipes.md` (Recipe 8).
+
 ## [0.15.0] - 2026-12-26
 
 ### Added

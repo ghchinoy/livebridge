@@ -444,3 +444,74 @@ session.addEventListener('change', () => {
 ```
 
 See [`examples/01-minimal-voice/index.html`](../examples/01-minimal-voice/index.html) and [`examples/06-managed-agent/index.html`](../examples/06-managed-agent/index.html).
+
+---
+
+## 8. Genkit Go Tools, OpenTelemetry Trace Correlation & Graceful `SIGTERM` Shutdown
+
+### Bridging Typed Genkit Go Tools (`FuncRegistry.RegisterJSON`)
+
+`FuncRegistry.RegisterJSON` accepts standard JSON Schema maps directly via `genai.FunctionDeclaration.ParametersJsonSchema` (stripping `$schema`/`$id` meta-keywords and defaulting empty `struct{}` schemas to `{"type":"object","properties":{}}`) and executes raw JSON handlers—eliminating hand-written `*genai.Schema` converters on both WebSocket Bidi and WebRTC Interactions (`livebridge/interactions`):
+
+```go
+func registerGenkitTool[In, Out any](reg *livebridge.FuncRegistry, tool *ai.ToolAction[In, Out]) {
+  def := tool.Definition()
+  reg.RegisterJSON(livebridge.JSONToolSpec{
+    Name:        def.Name,
+    Description: def.Description,
+    InputSchema: def.InputSchema,
+  }, func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+    out, err := tool.RunJSONWithTelemetry(ctx, input, nil)
+    if err != nil {
+      return nil, err
+    }
+    // Unwrap Genkit's {"output": ...} telemetry envelope when present.
+    var env struct {
+      Output json.RawMessage `json:"output"`
+    }
+    if json.Unmarshal(out.Result, &env) == nil && len(env.Output) > 0 {
+      return env.Output, nil
+    }
+    return out.Result, nil
+  })
+}
+```
+
+### Parenting OpenTelemetry / Genkit Spans (`FuncRegistry.Use` + `ToolCallContextFrom`)
+
+Both WebSocket (`ToolRunner`) and WebRTC (`interactions.NewWebRTCHandler`) automatically attach a `livebridge.ToolCallContext` (`SessionID`, `InteractionID`, `CallID`, `ToolName`, `Transport`) to `ctx` before invoking `FuncRegistry` middleware and handlers. Register an OpenTelemetry middleware once via `reg.Use(...)` so downstream `tool.RunJSONWithTelemetry(ctx, ...)` and `genkit.RunWithContext(ctx, ...)` spans automatically inherit the parent span:
+
+```go
+reg.Use(func(next livebridge.ToolFuncWithMeta) livebridge.ToolFuncWithMeta {
+  return func(ctx context.Context, args map[string]any) (map[string]any, livebridge.ToolResponseMeta, error) {
+    meta, _ := livebridge.ToolCallContextFrom(ctx)
+    ctx, span := tracer.Start(ctx, "livebridge.tool."+meta.ToolName,
+      trace.WithAttributes(
+        attribute.String("livebridge.session_id", meta.SessionID),
+        attribute.String("livebridge.interaction_id", meta.InteractionID),
+        attribute.String("livebridge.call_id", meta.CallID),
+        attribute.String("livebridge.transport", meta.Transport),
+      ),
+    )
+    defer span.End()
+    return next(ctx, args)
+  }
+})
+```
+
+### Graceful `SIGTERM` Shutdown with `genkit.Init(ctx)`
+
+`genkit.Init(ctx)` registers OS `SIGINT`/`SIGTERM` signal handlers for its reflection/telemetry runtime, which overrides Go's default process exit on `SIGTERM` and can leave a bare `srv.ListenAndServe()` hanging on shutdown. Share a single `signal.NotifyContext` between `genkit.Init(ctx)` and `livebridge.RunHTTPServer(ctx, srv)`:
+
+```go
+ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+defer stop()
+
+g := genkit.Init(ctx)
+// Register Genkit flows and tools on g, bridge tools into reg via RegisterJSON...
+
+srv := livebridge.NewHTTPServer(addr, handler)
+if err := livebridge.RunHTTPServer(ctx, srv); err != nil {
+  log.Fatal(err)
+}
+```

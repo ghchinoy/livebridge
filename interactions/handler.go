@@ -635,6 +635,13 @@ func (h *webrtcHandler) tools(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
+	ctx = livebridge.WithToolCallContext(ctx, livebridge.ToolCallContext{
+		SessionID:     claims.InteractionID,
+		InteractionID: claims.InteractionID,
+		CallID:        callID,
+		ToolName:      name,
+		Transport:     livebridge.ToolTransportWebRTC,
+	})
 
 	start := h.now()
 	type outcome struct{ res map[string]any }

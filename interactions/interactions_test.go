@@ -1336,3 +1336,91 @@ func TestCreateSession_RejectedOverridesAndToolExecMs(t *testing.T) {
 		t.Errorf("ToolResponse.ExecMs = %d, want >= 0", tr.ExecMs)
 	}
 }
+
+func TestWebRTCHandler_ToolsPropagatesToolCallContextAndRegisterJSON(t *testing.T) {
+	type spanCtxKey struct{}
+
+	reg := livebridge.NewFuncRegistry()
+	reg.Use(func(next livebridge.ToolFuncWithMeta) livebridge.ToolFuncWithMeta {
+		return func(ctx context.Context, args map[string]any) (map[string]any, livebridge.ToolResponseMeta, error) {
+			meta, _ := livebridge.ToolCallContextFrom(ctx)
+			ctx = context.WithValue(ctx, spanCtxKey{}, "otel:"+meta.InteractionID+":"+meta.CallID)
+			return next(ctx, args)
+		}
+	})
+	var gotMeta livebridge.ToolCallContext
+	var gotSpan string
+	reg.RegisterJSON(livebridge.JSONToolSpec{
+		Name:        "genkit_flow",
+		Description: "Bridged Genkit JSON-schema tool",
+		InputSchema: map[string]any{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"type":    "object",
+			"properties": map[string]any{
+				"topic": map[string]any{"type": "string"},
+			},
+			"required": []any{"topic"},
+		},
+	}, func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+		var ok bool
+		gotMeta, ok = livebridge.ToolCallContextFrom(ctx)
+		if !ok {
+			return nil, errors.New("missing ToolCallContext")
+		}
+		gotSpan, _ = ctx.Value(spanCtxKey{}).(string)
+		var in struct {
+			Topic string `json:"topic"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"topic": in.Topic, "span": gotSpan})
+	})
+
+	f := newFakeUpstream(t)
+	cfg := baseConfig(f)
+	cfg.Registry = reg
+	h := NewWebRTCHandler(cfg)
+
+	sess := createProxySession(t, h)
+	// Verify Interactions create request received normalized JSON Schema (without $schema).
+	toolsSlice, _ := f.createBody["tools"].([]any)
+	if len(toolsSlice) != 1 {
+		t.Fatalf("created tools = %+v, want 1 tool", f.createBody["tools"])
+	}
+	toolMap, _ := toolsSlice[0].(map[string]any)
+	params, _ := toolMap["parameters"].(map[string]any)
+	if params["type"] != "object" {
+		t.Errorf("tool parameters = %+v, want type=object", params)
+	}
+	if _, hasMeta := params["$schema"]; hasMeta {
+		t.Errorf("tool parameters retained $schema: %+v", params)
+	}
+
+	rec := postJSON(t, h, "/api/live/duplex/tools", map[string]any{
+		"callId":        "call-otel-1",
+		"name":          "genkit_flow",
+		"args":          map[string]any{"topic": "billing"},
+		"interactionId": testIID,
+	}, bearer(sess.SessionToken))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /tools status = %d: %s", rec.Code, rec.Body)
+	}
+	tr := decode[ToolResponse](t, rec)
+	if tr.IsError || tr.Result["topic"] != "billing" {
+		t.Fatalf("ToolResponse = %+v, want topic=billing", tr)
+	}
+	wantMeta := livebridge.ToolCallContext{
+		SessionID:     testIID,
+		InteractionID: testIID,
+		CallID:        "call-otel-1",
+		ToolName:      "genkit_flow",
+		Transport:     livebridge.ToolTransportWebRTC,
+	}
+	if gotMeta != wantMeta {
+		t.Errorf("ToolCallContext = %+v, want %+v", gotMeta, wantMeta)
+	}
+	if wantSpan := "otel:" + testIID + ":call-otel-1"; gotSpan != wantSpan {
+		t.Errorf("span context = %q, want %q", gotSpan, wantSpan)
+	}
+}
