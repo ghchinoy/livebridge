@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-27
+
 ### Added
 
 - **Embedded Strict-CSP AudioWorklet Asset (`browser/`, `vite.bundle.config.ts`, `docs/deployment.md`):** Emitted `browser/dist/pcm-processor.js` directly from `PCM_PROCESSOR_WORKLET_SOURCE` during `make bundle` and exported `browser.WorkletHandler()`, `browser.WorkletJS()`, and `browser.WorkletETag()` (plus `@ghchinoy/livebridge/worklet` subpath) so Zero-Node Go apps enforce strict CSP without `blob:` workers in one line.
@@ -16,7 +18,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Caller-Owned `MediaStreamTrack` Preservation on WebRTC `disconnect()` (`ts/live-webrtc.ts`):** Added `micStream` and `stopMicTracksOnDisconnect` to `LiveWebRTCTransportOptions` so persistent Web Audio graphs (`MediaStreamDestination`) remain `readyState === 'live'` across two-layer WebRTC reconnects while transport-acquired `getUserMedia` tracks continue to stop cleanly.
 - **WebRTC Google Search Grounding & `interaction.status_update` Usage Relay (`ts/live-webrtc.ts`):** Parsed `step.delta` (`google_search_call` → `webSearchQueries`, `google_search_result` → `searchEntryPoint`) into `onGroundingMetadata`, parsed `interaction.status_update.usage` (including `grounding_tool_count`) into `session.usage` without clobbering partial updates, and documented Bidi WS vs. WebRTC citation granularity.
-
 - **Cloud Run `ALLOWED_HOSTS` Template Defaults (`deploy/cloudrun/deploy.sh`, `deploy/cloudrun/service.sidecar.yaml`, `deploy/cloudrun/verify.sh`, `docs/deployment.md`):** Derived default `ALLOWED_HOSTS` (`*.run.app` plus hostnames parsed from `ALLOWED_ORIGINS`) when `--allowed-hosts` is omitted and added `BIND_ADDR` + `ALLOWED_HOSTS` to `service.sidecar.yaml` so Cloud Run services do not reject browser traffic with `421 Misdirected Request`.
 - **TypeScript `SessionSpec` Wire Parity (`ts/live-session.ts`):** Aligned `SessionSpec` 1:1 with Go `livebridge.SessionSpec` JSON wire tags (replacing `triggerTokens` with `compressionTriggerTokens`, removing non-wire/server-only fields, and adding `activityHandling`, `topP`, and `topK`).
 - **`WebmcpToolHost.mount()` Teardown & `ToolSource` Cleanup (`ts/webmcp-host.ts`, `examples/04-ops-watchtower`, `docs/webmcp-adapter.md`):** Updated `mount()` to wire both `pagehide` and `beforeunload`, call `close()` (aborting internal `ToolSource` observers), and return `{ ready, dispose, unmount }` matching the docs; updated `04-ops-watchtower` to call `toolHost.close()`.
@@ -504,6 +505,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.17.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.17.0
 [0.16.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.16.0
 [0.15.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.15.0
 [0.14.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.14.0
