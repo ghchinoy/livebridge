@@ -14,6 +14,7 @@
 
 import type {
   ContextUpdatePayload,
+  GroundingMetadataEvent,
   InteractionStatus,
   SendToolResultOptions,
 } from './live-socket.js';
@@ -81,6 +82,22 @@ export interface LiveWebRTCTransportOptions extends LiveWebRTCCallbacks {
   rtcConfiguration?: RTCConfiguration;
   /** Capture the microphone on connect (default `true`). */
   captureMic?: boolean;
+  /**
+   * Optional caller-owned microphone `MediaStream` (for example from a
+   * persistent Web Audio `MediaStreamDestination`). When supplied, the
+   * transport attaches it directly without calling `getUserMedia` and leaves
+   * its tracks live on `disconnect()` / `cleanup()` so callers can reconnect
+   * across two-layer sessions without recreating their audio graph.
+   */
+  micStream?: MediaStream;
+  /**
+   * Controls whether `disconnect()` / `cleanup()` calls `.stop()` on the
+   * attached microphone stream's tracks. Defaults to `false` when `micStream`
+   * is supplied (caller-owned) and `true` when acquired via `getUserMedia`.
+   * Set to `false` when supplying a persistent stream via a custom
+   * `getUserMedia` factory.
+   */
+  stopMicTracksOnDisconnect?: boolean;
   /**
    * Negotiate a send-only video transceiver so `setVideoTrack()` can attach a
    * native VP8 track via `RTCRtpSender.replaceTrack()` (default `true`).
@@ -195,6 +212,7 @@ export class LiveWebRTCTransport implements LiveTransport {
 
   private micStream: MediaStream | null = null;
   private micTrack: MediaStreamTrack | null = null;
+  private ownsMicStream = false;
   private micMuted = false;
   private audioContext: AudioContext | null = null;
   private rmsTimer: ReturnType<typeof setInterval> | null = null;
@@ -584,6 +602,7 @@ export class LiveWebRTCTransport implements LiveTransport {
         break;
       case 'step.delta':
         (this.options.onStep ?? this.settings.onStep)?.(ev);
+        this.handleStepGrounding(ev);
         break;
       case 'interaction.requires_reconnection':
         void this.warmReconnect();
@@ -597,6 +616,9 @@ export class LiveWebRTCTransport implements LiveTransport {
           this.interactionStatus = status;
           this.options.onInteractionStatus?.(status);
           this.options.onStateChange?.();
+        }
+        if (asRecord(ev.usage)) {
+          this.handleUsage(ev);
         }
         break;
       }
@@ -643,28 +665,111 @@ export class LiveWebRTCTransport implements LiveTransport {
     this.options.onStateChange?.();
   }
 
+  private handleStepGrounding(ev: Record<string, unknown>): void {
+    const delta = asRecord(ev.delta);
+    if (!delta) return;
+    const deltaType = str(delta.type);
+    if (deltaType === 'google_search_call') {
+      const args = asRecord(delta.arguments);
+      const rawQueries = Array.isArray(args?.queries) ? args.queries : [];
+      const webSearchQueries = rawQueries.filter(
+        (q): q is string => typeof q === 'string' && q.length > 0,
+      );
+      if (webSearchQueries.length > 0) {
+        this.options.onGroundingMetadata?.({ webSearchQueries }, ev);
+      }
+      return;
+    }
+    if (deltaType === 'google_search_result') {
+      const results = Array.isArray(delta.result) ? delta.result : [];
+      const meta: GroundingMetadataEvent = {};
+      const chunks: Array<{ web?: { title?: string; uri?: string } }> = [];
+      for (const entry of results) {
+        const item = asRecord(entry);
+        if (!item) continue;
+        const suggestions =
+          str(item.search_suggestions) || str(item.rendered_content);
+        if (suggestions && !meta.searchEntryPoint) {
+          meta.searchEntryPoint = { renderedContent: suggestions };
+        }
+        const uri = str(item.uri) || str(item.url);
+        const title = str(item.title);
+        if (uri || title) {
+          chunks.push({
+            web: {
+              ...(title ? { title } : {}),
+              ...(uri ? { uri } : {}),
+            },
+          });
+        }
+      }
+      if (chunks.length > 0) {
+        meta.groundingChunks = chunks;
+      }
+      if (meta.searchEntryPoint || meta.groundingChunks) {
+        this.options.onGroundingMetadata?.(meta, ev);
+      }
+    }
+  }
+
   private handleUsage(ev: Record<string, unknown>): void {
     const u = asRecord(ev.usage) ?? ev;
-    const pick = (...keys: string[]): number => {
+    const pick = (fallback: number, ...keys: string[]): number => {
       for (const k of keys) {
         if (typeof u[k] === 'number') return num(u[k]);
       }
-      return 0;
+      return fallback;
     };
+    let googleSearches = pick(
+      -1,
+      'total_google_searches',
+      'google_searches',
+      'total_google_search_calls',
+    );
+    if (googleSearches < 0 && Array.isArray(u.grounding_tool_count)) {
+      let sum = 0;
+      let matched = false;
+      for (const entry of u.grounding_tool_count) {
+        const rec = asRecord(entry);
+        if (
+          rec &&
+          str(rec.type) === 'google_search' &&
+          typeof rec.count === 'number'
+        ) {
+          sum += num(rec.count);
+          matched = true;
+        }
+      }
+      if (matched) googleSearches = sum;
+    }
     this.legUsage = {
-      audioSeconds: pick('total_audio_seconds', 'audio_seconds'),
+      audioSeconds: pick(
+        this.legUsage.audioSeconds,
+        'total_audio_seconds',
+        'audio_seconds',
+      ),
       audioVideoSeconds: pick(
+        this.legUsage.audioVideoSeconds,
         'total_audio_video_seconds',
         'audio_video_seconds',
       ),
-      inputTokens: pick('total_input_tokens', 'input_tokens'),
-      outputTokens: pick('total_output_tokens', 'output_tokens'),
-      thoughtTokens: pick('total_thought_tokens', 'thought_tokens'),
-      googleSearches: pick(
-        'total_google_searches',
-        'google_searches',
-        'total_google_search_calls',
+      inputTokens: pick(
+        this.legUsage.inputTokens,
+        'total_input_tokens',
+        'input_tokens',
       ),
+      outputTokens: pick(
+        this.legUsage.outputTokens,
+        'total_output_tokens',
+        'output_tokens',
+      ),
+      thoughtTokens: pick(
+        this.legUsage.thoughtTokens,
+        'total_thought_tokens',
+        'thought_tokens',
+      ),
+      googleSearches:
+        googleSearches >= 0 ? googleSearches : this.legUsage.googleSearches,
       legs: 0,
     };
     const snapshot = this.usage;
@@ -858,17 +963,23 @@ export class LiveWebRTCTransport implements LiveTransport {
     }
     try {
       if (!this.micStream) {
-        const getUserMedia =
-          this.settings.getUserMedia ??
-          ((c: MediaStreamConstraints) =>
-            navigator.mediaDevices.getUserMedia(c));
-        this.micStream = await getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
+        if (this.settings.micStream) {
+          this.micStream = this.settings.micStream;
+          this.ownsMicStream = false;
+        } else {
+          const getUserMedia =
+            this.settings.getUserMedia ??
+            ((c: MediaStreamConstraints) =>
+              navigator.mediaDevices.getUserMedia(c));
+          this.micStream = await getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          this.ownsMicStream = true;
+        }
         this.micTrack = this.micStream.getAudioTracks()[0] ?? null;
         if (this.micTrack) {
           this.micTrack.enabled = !this.micMuted;
@@ -1181,10 +1292,13 @@ export class LiveWebRTCTransport implements LiveTransport {
       void this.audioContext.close().catch(() => {});
       this.audioContext = null;
     }
-    if (this.micStream) {
+    const shouldStopTracks =
+      this.settings.stopMicTracksOnDisconnect ?? this.ownsMicStream;
+    if (this.micStream && shouldStopTracks) {
       this.micStream.getTracks().forEach((t) => t.stop());
     }
     this.micStream = null;
     this.micTrack = null;
+    this.ownsMicStream = false;
   }
 }

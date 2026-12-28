@@ -1179,13 +1179,13 @@ function I(e) {
 function L(e) {
 	return typeof e == "string" ? e : "";
 }
-function at(e) {
+function R(e) {
 	return typeof e == "number" && Number.isFinite(e) ? e : 0;
 }
-function R(e) {
+function z(e) {
 	return e && typeof e == "object" && !Array.isArray(e) ? e : null;
 }
-function z() {
+function B() {
 	return {
 		audioSeconds: 0,
 		audioVideoSeconds: 0,
@@ -1196,12 +1196,12 @@ function z() {
 		legs: 0
 	};
 }
-function B(e) {
+function V(e) {
 	return e instanceof Error ? e.message : String(e);
 }
-var V = class {
+var H = class {
 	constructor(e = {}) {
-		this.kind = "webrtc", this.transcriptAssembler = new E(), this.rollingCaptions = new k(), this.status = "Idle", this.isTerminating = !1, this.sessionMode = "voice", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.options = {}, this.session = null, this.pc = null, this.clientDC = null, this.generation = 0, this.connectToken = 0, this.inbox = Promise.resolve(), this.micStream = null, this.micTrack = null, this.micMuted = !1, this.audioContext = null, this.rmsTimer = null, this.audioEl = null, this.muted = !1, this.videoSender = null, this.videoTrack = null, this.committedUsage = z(), this.legUsage = z(), this.legCount = 0, this.reconnecting = !1, this.tokenRevoked = !1, this.finalized = !1, this.notifiedDisconnect = !1, this.completionWaiter = null, this.terminateTimer = null, this.seenCalls = /* @__PURE__ */ new Set(), this.settings = e, e.audioElement && (this.audioEl = e.audioElement);
+		this.kind = "webrtc", this.transcriptAssembler = new E(), this.rollingCaptions = new k(), this.status = "Idle", this.isTerminating = !1, this.sessionMode = "voice", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.options = {}, this.session = null, this.pc = null, this.clientDC = null, this.generation = 0, this.connectToken = 0, this.inbox = Promise.resolve(), this.micStream = null, this.micTrack = null, this.ownsMicStream = !1, this.micMuted = !1, this.audioContext = null, this.rmsTimer = null, this.audioEl = null, this.muted = !1, this.videoSender = null, this.videoTrack = null, this.committedUsage = B(), this.legUsage = B(), this.legCount = 0, this.reconnecting = !1, this.tokenRevoked = !1, this.finalized = !1, this.notifiedDisconnect = !1, this.completionWaiter = null, this.terminateTimer = null, this.seenCalls = /* @__PURE__ */ new Set(), this.settings = e, e.audioElement && (this.audioEl = e.audioElement);
 	}
 	get capabilities() {
 		let e = this.sessionModel.trim().startsWith("gemini-live-duplex");
@@ -1244,12 +1244,12 @@ var V = class {
 	async connect(e) {
 		this.release(!1);
 		let t = ++this.connectToken;
-		this.options = e, this.finalized = !1, this.notifiedDisconnect = !1, this.tokenRevoked = !1, this.isTerminating = !1, this.status = "Connecting...", this.sessionModel = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.session = null, this.committedUsage = z(), this.legUsage = z(), this.legCount = 0, this.seenCalls.clear(), this.transcriptAssembler.reset(), this.rollingCaptions.reset(), this.options.onStateChange?.();
+		this.options = e, this.finalized = !1, this.notifiedDisconnect = !1, this.tokenRevoked = !1, this.isTerminating = !1, this.status = "Connecting...", this.sessionModel = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.session = null, this.committedUsage = B(), this.legUsage = B(), this.legCount = 0, this.seenCalls.clear(), this.transcriptAssembler.reset(), this.rollingCaptions.reset(), this.options.onStateChange?.();
 		try {
 			let n = e.endpoint ?? e.url;
 			if (!n) throw Error("LiveWebRTCTransport requires an endpoint.");
 			if (await this.openPeer(async (t) => {
-				let r = R(e.initialPayload) ?? {}, i = await this.resolveHeaders(), a = await this.postJson(n, {
+				let r = z(e.initialPayload) ?? {}, i = await this.resolveHeaders(), a = await this.postJson(n, {
 					...r,
 					offerSdp: t
 				}, i), o = {
@@ -1280,7 +1280,7 @@ var V = class {
 			this.legCount = 1, this.status = this.isConnected ? "Connected" : "Negotiating...", this.options.onStateChange?.();
 		} catch (e) {
 			if (t !== this.connectToken) return;
-			this.status = "Error connecting", this.options.onWarning?.(`WebRTC connection failed: ${B(e)}`), this.finalize("Error connecting");
+			this.status = "Error connecting", this.options.onWarning?.(`WebRTC connection failed: ${V(e)}`), this.finalize("Error connecting");
 		}
 	}
 	async openPeer(e, t) {
@@ -1343,7 +1343,7 @@ var V = class {
 			} catch {}
 			throw Error(`HTTP ${r.status}${e ? `: ${e}` : ""}`);
 		}
-		return R(await r.json()) ?? {};
+		return z(await r.json()) ?? {};
 	}
 	waitForIce(e) {
 		return e.iceGatheringState === "complete" ? Promise.resolve() : new Promise((t) => {
@@ -1396,7 +1396,7 @@ var V = class {
 				this.handleUsage(e);
 				break;
 			case "step.delta":
-				(this.options.onStep ?? this.settings.onStep)?.(e);
+				(this.options.onStep ?? this.settings.onStep)?.(e), this.handleStepGrounding(e);
 				break;
 			case "interaction.requires_reconnection":
 				this.warmReconnect();
@@ -1406,14 +1406,14 @@ var V = class {
 				break;
 			case "interaction.status_update": {
 				let t = L(e.status);
-				t && (this.interactionStatus = t, this.options.onInteractionStatus?.(t), this.options.onStateChange?.());
+				t && (this.interactionStatus = t, this.options.onInteractionStatus?.(t), this.options.onStateChange?.()), z(e.usage) && this.handleUsage(e);
 				break;
 			}
 			case "proactive_alert":
 				this.options.onProactiveAlert?.(e);
 				break;
 			case "error": {
-				let t = R(e.error);
+				let t = z(e.error);
 				this.options.onWarning?.(L(t?.message) || L(e.message) || "Live interaction error.");
 				break;
 			}
@@ -1431,30 +1431,61 @@ var V = class {
 			role: r
 		}) : this.transcriptAssembler.stopStreamTurn(n)), this.rollingCaptions.handleEvent(t), this.options.onStateChange?.();
 	}
+	handleStepGrounding(e) {
+		let t = z(e.delta);
+		if (!t) return;
+		let n = L(t.type);
+		if (n === "google_search_call") {
+			let n = z(t.arguments), r = (Array.isArray(n?.queries) ? n.queries : []).filter((e) => typeof e == "string" && e.length > 0);
+			r.length > 0 && this.options.onGroundingMetadata?.({ webSearchQueries: r }, e);
+		} else if (n === "google_search_result") {
+			let n = Array.isArray(t.result) ? t.result : [], r = {}, i = [];
+			for (let e of n) {
+				let t = z(e);
+				if (!t) continue;
+				let n = L(t.search_suggestions) || L(t.rendered_content);
+				n && !r.searchEntryPoint && (r.searchEntryPoint = { renderedContent: n });
+				let a = L(t.uri) || L(t.url), o = L(t.title);
+				(a || o) && i.push({ web: {
+					...o ? { title: o } : {},
+					...a ? { uri: a } : {}
+				} });
+			}
+			i.length > 0 && (r.groundingChunks = i), (r.searchEntryPoint || r.groundingChunks) && this.options.onGroundingMetadata?.(r, e);
+		}
+	}
 	handleUsage(e) {
-		let t = R(e.usage) ?? e, n = (...e) => {
-			for (let n of e) if (typeof t[n] == "number") return at(t[n]);
-			return 0;
-		};
+		let t = z(e.usage) ?? e, n = (e, ...n) => {
+			for (let e of n) if (typeof t[e] == "number") return R(t[e]);
+			return e;
+		}, r = n(-1, "total_google_searches", "google_searches", "total_google_search_calls");
+		if (r < 0 && Array.isArray(t.grounding_tool_count)) {
+			let e = 0, n = !1;
+			for (let r of t.grounding_tool_count) {
+				let t = z(r);
+				t && L(t.type) === "google_search" && typeof t.count == "number" && (e += R(t.count), n = !0);
+			}
+			n && (r = e);
+		}
 		this.legUsage = {
-			audioSeconds: n("total_audio_seconds", "audio_seconds"),
-			audioVideoSeconds: n("total_audio_video_seconds", "audio_video_seconds"),
-			inputTokens: n("total_input_tokens", "input_tokens"),
-			outputTokens: n("total_output_tokens", "output_tokens"),
-			thoughtTokens: n("total_thought_tokens", "thought_tokens"),
-			googleSearches: n("total_google_searches", "google_searches", "total_google_search_calls"),
+			audioSeconds: n(this.legUsage.audioSeconds, "total_audio_seconds", "audio_seconds"),
+			audioVideoSeconds: n(this.legUsage.audioVideoSeconds, "total_audio_video_seconds", "audio_video_seconds"),
+			inputTokens: n(this.legUsage.inputTokens, "total_input_tokens", "input_tokens"),
+			outputTokens: n(this.legUsage.outputTokens, "total_output_tokens", "output_tokens"),
+			thoughtTokens: n(this.legUsage.thoughtTokens, "total_thought_tokens", "thought_tokens"),
+			googleSearches: r >= 0 ? r : this.legUsage.googleSearches,
 			legs: 0
 		};
-		let r = this.usage;
-		(this.options.onUsage ?? this.settings.onUsage)?.(r);
+		let i = this.usage;
+		(this.options.onUsage ?? this.settings.onUsage)?.(i);
 	}
 	handleFunctionCall(e) {
 		let t = L(e.call_id) || L(e.id), n = L(e.name);
 		if (!t || !n || this.seenCalls.has(t)) return;
 		this.seenCalls.add(t);
-		let r = R(e.arguments);
+		let r = z(e.arguments);
 		if (!r && typeof e.arguments == "string") try {
-			r = R(JSON.parse(e.arguments));
+			r = z(JSON.parse(e.arguments));
 		} catch {
 			r = null;
 		}
@@ -1481,9 +1512,9 @@ var V = class {
 				name: n,
 				args: r
 			}, i);
-			typeof s.execMs == "number" && Number.isFinite(s.execMs) && (o = s.execMs), a = R(s.result) ?? s;
+			typeof s.execMs == "number" && Number.isFinite(s.execMs) && (o = s.execMs), a = z(s.result) ?? s;
 		} catch (e) {
-			a = { error: B(e) };
+			a = { error: V(e) };
 		}
 		let s = Math.max(0, Math.round(performance.now() - i));
 		this.transcriptAssembler.setToolCallResult(t, a), this.options.onStateChange?.(), this.options.onToolTiming?.({
@@ -1551,17 +1582,21 @@ var V = class {
 		if (this.settings.captureMic === !1) e.addTransceiver("audio", { direction: "recvonly" });
 		else try {
 			if (!this.micStream) {
-				let e = this.settings.getUserMedia ?? ((e) => navigator.mediaDevices.getUserMedia(e));
-				this.micStream = await e({ audio: {
-					echoCancellation: !0,
-					noiseSuppression: !0,
-					autoGainControl: !0
-				} }), this.micTrack = this.micStream.getAudioTracks()[0] ?? null, this.micTrack && (this.micTrack.enabled = !this.micMuted, (typeof this.micTrack.getSettings == "function" ? this.micTrack.getSettings() : void 0)?.echoCancellation === !1 && this.options.onWarning?.("Microphone track has echoCancellation disabled; speakerphone echo may leak into USER_ASR during the opening seconds before server-side AEC converges.")), this.startMeter();
+				if (this.settings.micStream) this.micStream = this.settings.micStream, this.ownsMicStream = !1;
+				else {
+					let e = this.settings.getUserMedia ?? ((e) => navigator.mediaDevices.getUserMedia(e));
+					this.micStream = await e({ audio: {
+						echoCancellation: !0,
+						noiseSuppression: !0,
+						autoGainControl: !0
+					} }), this.ownsMicStream = !0;
+				}
+				this.micTrack = this.micStream.getAudioTracks()[0] ?? null, this.micTrack && (this.micTrack.enabled = !this.micMuted, (typeof this.micTrack.getSettings == "function" ? this.micTrack.getSettings() : void 0)?.echoCancellation === !1 && this.options.onWarning?.("Microphone track has echoCancellation disabled; speakerphone echo may leak into USER_ASR during the opening seconds before server-side AEC converges.")), this.startMeter();
 			}
 			if (!this.micTrack) throw Error("no audio track");
 			e.addTrack(this.micTrack, this.micStream);
 		} catch (t) {
-			this.options.onWarning?.(`Microphone unavailable: ${B(t)}`), e.addTransceiver("audio", { direction: "recvonly" });
+			this.options.onWarning?.(`Microphone unavailable: ${V(t)}`), e.addTransceiver("audio", { direction: "recvonly" });
 		}
 	}
 	startMeter() {
@@ -1582,7 +1617,7 @@ var V = class {
 				this.emitRms(e);
 			}, this.settings.rmsIntervalMs ?? 50);
 		} catch (e) {
-			this.options.onWarning?.(`Mic metering unavailable: ${B(e)}`);
+			this.options.onWarning?.(`Mic metering unavailable: ${V(e)}`);
 		}
 	}
 	setMicMuted(e) {
@@ -1630,7 +1665,7 @@ var V = class {
 			this.legCount++, this.status = this.isConnected ? "Connected" : "Negotiating...", this.options.onStateChange?.();
 		} catch (e) {
 			if (t !== this.connectToken) return;
-			this.options.onWarning?.(`WebRTC reconnect failed: ${B(e)}`), this.finalize();
+			this.options.onWarning?.(`WebRTC reconnect failed: ${V(e)}`), this.finalize();
 		} finally {
 			this.reconnecting = !1;
 		}
@@ -1645,7 +1680,7 @@ var V = class {
 			thoughtTokens: e.thoughtTokens + t.thoughtTokens,
 			googleSearches: e.googleSearches + t.googleSearches,
 			legs: 0
-		}, this.legUsage = z();
+		}, this.legUsage = B();
 	}
 	terminate() {
 		if (this.isTerminating || this.finalized) return;
@@ -1702,10 +1737,12 @@ var V = class {
 		} catch {}
 	}
 	releaseMic() {
-		this.rmsTimer !== null && (clearInterval(this.rmsTimer), this.rmsTimer = null, this.emitRms(0)), this.audioContext &&= (this.audioContext.close().catch(() => {}), null), this.micStream && this.micStream.getTracks().forEach((e) => e.stop()), this.micStream = null, this.micTrack = null;
+		this.rmsTimer !== null && (clearInterval(this.rmsTimer), this.rmsTimer = null, this.emitRms(0)), this.audioContext &&= (this.audioContext.close().catch(() => {}), null);
+		let e = this.settings.stopMicTracksOnDisconnect ?? this.ownsMicStream;
+		this.micStream && e && this.micStream.getTracks().forEach((e) => e.stop()), this.micStream = null, this.micTrack = null, this.ownsMicStream = !1;
 	}
-}, ot = "\n      class PcmProcessor extends AudioWorkletProcessor {\n        constructor() {\n          super();\n          this.bufferSize = 2048;\n          this.buffer = new Int16Array(this.bufferSize);\n          this.offset = 0;\n        }\n\n        process(inputs) {\n          const input = inputs[0];\n          if (input && input.length > 0) {\n            const channel = input[0];\n            for (let i = 0; i < channel.length; i++) {\n              const s = Math.max(-1, Math.min(1, channel[i]));\n              this.buffer[this.offset] = s < 0 ? s * 0x8000 : s * 0x7FFF;\n              this.offset++;\n\n              if (this.offset >= this.bufferSize) {\n                this.port.postMessage(this.buffer);\n                this.offset = 0;\n              }\n            }\n          }\n          return true;\n        }\n      }\n      registerProcessor('pcm-processor', PcmProcessor);\n    ";
-async function H(e = {}) {
+}, at = "\n      class PcmProcessor extends AudioWorkletProcessor {\n        constructor() {\n          super();\n          this.bufferSize = 2048;\n          this.buffer = new Int16Array(this.bufferSize);\n          this.offset = 0;\n        }\n\n        process(inputs) {\n          const input = inputs[0];\n          if (input && input.length > 0) {\n            const channel = input[0];\n            for (let i = 0; i < channel.length; i++) {\n              const s = Math.max(-1, Math.min(1, channel[i]));\n              this.buffer[this.offset] = s < 0 ? s * 0x8000 : s * 0x7FFF;\n              this.offset++;\n\n              if (this.offset >= this.bufferSize) {\n                this.port.postMessage(this.buffer);\n                this.offset = 0;\n              }\n            }\n          }\n          return true;\n        }\n      }\n      registerProcessor('pcm-processor', PcmProcessor);\n    ";
+async function U(e = {}) {
 	let t = new AudioContext({ sampleRate: 16e3 }), n = e.workletUrl?.trim(), r = n || URL.createObjectURL(new Blob(["\n      class PcmProcessor extends AudioWorkletProcessor {\n        constructor() {\n          super();\n          this.bufferSize = 2048;\n          this.buffer = new Int16Array(this.bufferSize);\n          this.offset = 0;\n        }\n\n        process(inputs) {\n          const input = inputs[0];\n          if (input && input.length > 0) {\n            const channel = input[0];\n            for (let i = 0; i < channel.length; i++) {\n              const s = Math.max(-1, Math.min(1, channel[i]));\n              this.buffer[this.offset] = s < 0 ? s * 0x8000 : s * 0x7FFF;\n              this.offset++;\n\n              if (this.offset >= this.bufferSize) {\n                this.port.postMessage(this.buffer);\n                this.offset = 0;\n              }\n            }\n          }\n          return true;\n        }\n      }\n      registerProcessor('pcm-processor', PcmProcessor);\n    "], { type: "application/javascript" }));
 	try {
 		await t.audioWorklet.addModule(r);
@@ -1716,28 +1753,28 @@ async function H(e = {}) {
 	}
 	return t;
 }
-var st = new Uint8Array(new Uint16Array([258]).buffer)[0] === 2, U = 8192;
-function W(e) {
-	if (st) return new Uint8Array(e.buffer, e.byteOffset, e.byteLength);
+var ot = new Uint8Array(new Uint16Array([258]).buffer)[0] === 2, W = 8192;
+function G(e) {
+	if (ot) return new Uint8Array(e.buffer, e.byteOffset, e.byteLength);
 	let t = new ArrayBuffer(e.byteLength), n = new DataView(t);
 	for (let t = 0; t < e.length; t++) n.setInt16(t * 2, e[t], !0);
 	return new Uint8Array(t);
 }
-function G(e) {
+function K(e) {
 	let t = e.byteLength;
 	if (t === 0) return "";
 	if (function(e) {
 		return typeof e.toBase64 == "function";
 	}(e)) return e.toBase64();
-	if (t <= U) return btoa(String.fromCharCode.apply(null, e));
+	if (t <= W) return btoa(String.fromCharCode.apply(null, e));
 	let n = [];
-	for (let r = 0; r < t; r += U) {
-		let i = Math.min(r + U, t);
+	for (let r = 0; r < t; r += W) {
+		let i = Math.min(r + W, t);
 		n.push(String.fromCharCode.apply(null, e.subarray(r, i)));
 	}
 	return btoa(n.join(""));
 }
-function K(e) {
+function st(e) {
 	if (e.length === 0) return 0;
 	let t = 0;
 	for (let n = 0; n < e.length; n++) {
@@ -1769,7 +1806,7 @@ var ct = class {
 				return;
 			}
 			if (this.mediaStream && this.mediaStream.getTracks().forEach((e) => e.stop()), this.mediaStream = n, !this.audioContext) {
-				let e = await H({ workletUrl: this.callbacks.workletUrl });
+				let e = await U({ workletUrl: this.callbacks.workletUrl });
 				if (t !== this.startToken) {
 					e.close().catch(() => {}), this.stop({ emitAudioStreamEnd: !1 });
 					return;
@@ -1787,7 +1824,7 @@ var ct = class {
 					return;
 				}
 				let n = t.data;
-				this.callbacks.onRmsLevel?.(K(n)), e(G(W(n)));
+				this.callbacks.onRmsLevel?.(st(n)), e(K(G(n)));
 			}, r.connect(this.audioWorkletNode), this.isRecording = !0, this.callbacks.onStateChange?.(!0);
 		} catch (e) {
 			this.stop({ emitAudioStreamEnd: !1 }), this.callbacks.onError?.(e);
@@ -1924,10 +1961,10 @@ var ct = class {
 		return this.activeTransport.transcript;
 	}
 	get rollingCaptions() {
-		return this.activeTransport instanceof V ? this.activeTransport.rollingCaptions : null;
+		return this.activeTransport instanceof H ? this.activeTransport.rollingCaptions : null;
 	}
 	get usage() {
-		return this.activeTransport instanceof V ? this.activeTransport.usage : null;
+		return this.activeTransport instanceof H ? this.activeTransport.usage : null;
 	}
 	get sessionModel() {
 		return this.activeTransport.sessionModel;
@@ -1945,10 +1982,10 @@ var ct = class {
 		return this.activeTransport.resumable;
 	}
 	get isRecording() {
-		return this.activeTransport instanceof V ? this.activeTransport.isConnected && !this.activeTransport.isMicMuted : this.mic.isRecording;
+		return this.activeTransport instanceof H ? this.activeTransport.isConnected && !this.activeTransport.isMicMuted : this.mic.isRecording;
 	}
 	get isMuted() {
-		return this.activeTransport instanceof V ? this.activeTransport.isMuted : this.mode === "avatar" ? this.attachedVideoEl?.muted ?? !1 : this.pcmPlayer.isMuted;
+		return this.activeTransport instanceof H ? this.activeTransport.isMuted : this.mode === "avatar" ? this.attachedVideoEl?.muted ?? !1 : this.pcmPlayer.isMuted;
 	}
 	get isCameraActive() {
 		return this.vision.isCameraActive;
@@ -1960,14 +1997,14 @@ var ct = class {
 		this.attachedVideoEl = e, e ? this.fmp4Player.attach(e) : this.fmp4Player.destroy();
 	}
 	createHudChannel(e) {
-		if (this.activeTransport instanceof V) {
+		if (this.activeTransport instanceof H) {
 			let t = this.activeTransport.createHudChannel(e);
 			return this.hudChannels.add(t), t;
 		}
 		return null;
 	}
 	async setVideoTrack(e) {
-		this.activeTransport instanceof V && (await this.activeTransport.setVideoTrack(e), this.emitChange());
+		this.activeTransport instanceof H && (await this.activeTransport.setVideoTrack(e), this.emitChange());
 	}
 	resolveTransportKind(e) {
 		return e.transport === "webrtc" || e.transport === "websocket" ? e.transport : e.transport === "auto" ? e.duplex !== void 0 || e.webrtc !== void 0 || typeof e.endpoint == "string" && e.endpoint.startsWith("/api/") || typeof e.initialPayload?.liveModel == "string" && e.initialPayload.liveModel.trim().startsWith("gemini-live-duplex") ? "webrtc" : "websocket" : this.initOpts.transport?.kind === "webrtc" ? "webrtc" : "websocket";
@@ -1998,13 +2035,13 @@ var ct = class {
 		}, o = (t) => {
 			e.webrtc?.onStep?.(t), e.onStep?.(t), this.dispatchEvent(new CustomEvent("step", { detail: t }));
 		};
-		this.resolveTransportKind(e) === "webrtc" ? (this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new V({
+		this.resolveTransportKind(e) === "webrtc" ? (this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new H({
 			...e.webrtc,
 			onRmsLevel: n,
 			onUsage: i,
 			onStep: o
 		})) : this.activeTransport.kind !== "websocket" && (this.activeTransport.cleanup(), this.activeTransport = this.socketTransport);
-		let s = this.activeTransport instanceof V ? this.activeTransport : null;
+		let s = this.activeTransport instanceof H ? this.activeTransport : null;
 		s && (this.mic.stop({ emitAudioStreamEnd: !1 }), s.setMicMuted(e.autoStartMic === !1)), e.videoElement === void 0 ? !s && this.mode === "avatar" && this.attachedVideoEl && this.fmp4Player.attach(this.attachedVideoEl) : this.attachVideoElement(e.videoElement), !s && this.mode === "audio" && this.pcmPlayer.init(24e3);
 		let c = {};
 		e.thinkingBudget !== void 0 && (c.thinkingBudget = e.thinkingBudget), e.thinkingLevel !== void 0 && (c.thinkingLevel = e.thinkingLevel), e.includeThoughts !== void 0 && (c.includeThoughts = e.includeThoughts), e.sessionResumption !== void 0 && (c.sessionResumption = e.sessionResumption), e.resumptionHandle !== void 0 && (c.resumptionHandle = e.resumptionHandle), e.resumptionTransparent !== void 0 && (c.resumptionTransparent = e.resumptionTransparent), e.turnCoverage !== void 0 && (c.turnCoverage = e.turnCoverage), e.mediaResolution !== void 0 && (c.mediaResolution = e.mediaResolution), e.duplex && (e.duplex.backchannel && (c.backchannel = e.duplex.backchannel), e.duplex.interruption && (c.interruption = e.duplex.interruption), e.duplex.silentSeedInput !== void 0 && (c.silentSeedInput = e.duplex.silentSeedInput), e.duplex.enableVisualHud !== void 0 && (c.enableVisualHud = e.duplex.enableVisualHud), e.duplex.greetFirst !== void 0 && (c.greetFirst = e.duplex.greetFirst), e.duplex.standbyIdleTimeoutSeconds !== void 0 && (c.standbyIdleTimeoutSeconds = e.duplex.standbyIdleTimeoutSeconds));
@@ -2109,7 +2146,7 @@ var ct = class {
 				e.onGoAway?.(t), this.dispatchEvent(new CustomEvent("goaway", { detail: t }));
 			},
 			onProactiveAlert: (t) => {
-				if (this.mode === "audio" && !(this.activeTransport instanceof V) && (this.pcmPlayer.init(24e3), this.pcmPlayer.context)) {
+				if (this.mode === "audio" && !(this.activeTransport instanceof H) && (this.pcmPlayer.init(24e3), this.pcmPlayer.context)) {
 					let e = this.chime.playAmbientCue(this.pcmPlayer.context);
 					this.pcmPlayer.deferPlayback(e);
 				}
@@ -2142,16 +2179,16 @@ var ct = class {
 		t === this.connectGeneration && !s && e.autoStartMic !== !1 && await this.startMic();
 	}
 	async startMic() {
-		this.activeTransport instanceof V ? (this.activeTransport.setMicMuted(!1), this.emitChange()) : await this.mic.start((e) => this.activeTransport.sendAudioChunk(e));
+		this.activeTransport instanceof H ? (this.activeTransport.setMicMuted(!1), this.emitChange()) : await this.mic.start((e) => this.activeTransport.sendAudioChunk(e));
 	}
 	stopMic() {
-		this.activeTransport instanceof V ? (this.activeTransport.setMicMuted(!0), this.emitChange()) : this.mic.stop();
+		this.activeTransport instanceof H ? (this.activeTransport.setMicMuted(!0), this.emitChange()) : this.mic.stop();
 	}
 	async toggleMic() {
-		this.activeTransport instanceof V ? (this.activeTransport.setMicMuted(!this.activeTransport.isMicMuted), this.emitChange()) : await this.mic.toggle((e) => this.activeTransport.sendAudioChunk(e));
+		this.activeTransport instanceof H ? (this.activeTransport.setMicMuted(!this.activeTransport.isMicMuted), this.emitChange()) : await this.mic.toggle((e) => this.activeTransport.sendAudioChunk(e));
 	}
 	setMuted(e) {
-		this.activeTransport instanceof V && this.activeTransport.setMuted(e), this.pcmPlayer.setMuted(e), this.attachedVideoEl && (this.attachedVideoEl.muted = e), this.emitChange();
+		this.activeTransport instanceof H && this.activeTransport.setMuted(e), this.pcmPlayer.setMuted(e), this.attachedVideoEl && (this.attachedVideoEl.muted = e), this.emitChange();
 	}
 	toggleMute() {
 		this.setMuted(!this.isMuted);
@@ -2822,4 +2859,4 @@ function ui(e) {
 }
 // ts/index.ts
 var di = "0.16.0";
-export { l as AVATAR_LANDSCAPE, c as AVATAR_PORTRAIT, h as CHIME_PRESETS, _ as ChimeSynth, t as DEFAULT_AUTH_CONFIG_ENDPOINT, on as DEFAULT_GEMINI_API_MODEL, le as DEFAULT_HUD_MAX_BYTES, sn as DEFAULT_MODEL, ir as DEFAULT_SPEAKER_LABELS, e as DEFAULT_TICKET_QUERY_PARAM, an as DEFAULT_VERTEX_AI_MODEL, tt as DUPLEX_MODEL, rr as DUPLEX_PRESETS, w as Fmp4Player, ce as HUD_STREAM_ID, ut as LiveSession, D as LiveSocketClient, O as LiveSocketTransport, V as LiveWebRTCTransport, en as MODEL_GEMINI_3_8_LIVE, rn as MODEL_GEMINI_4_LIVE, tn as MODEL_GEMINI_LIVE_1, nn as MODEL_GEMINI_LIVE_DUPLEX_1, ot as PCM_PROCESSOR_WORKLET_SOURCE, ln as PREBUILT_VOICES, cn as PRESET_AVATARS, un as PRESET_AVATAR_VOICES, ct as PcmMic, lt as PcmPlayer, k as RollingCaptionAssembler, E as TranscriptAssembler, di as VERSION, s as VisionCapture, et as VisualHudChannel, r as WebSocketTicketError, ni as WebmcpCallEvent, X as WebmcpLifecycleEvent, Y as WebmcpToolError, ci as WebmcpToolHost, ri as annotationsFor, a as appendTicketToUrl, Q as asObject, A as base64ByteLength, ae as base64ToArrayBuffer, Z as canonicalJSON, o as canvasToJpegBase64, K as computeInt16Rms, H as createPcmCaptureContext, N as decodeDataChannelPayload, tr as defaultVoiceForAvatar, ie as describeCloseEvent, J as detectWebmcpSurface, n as fetchAuthConfig, i as fetchWebSocketTicket, q as getSpeakerLabel, W as int16ArrayToLittleEndianBytes, er as isPrebuiltVoice, dn as isPresetAvatar, T as joinTranscriptDelta, ti as nativeModelContext, g as normalizeChimePreset, M as normalizeWebRTCAnswerSdp, re as parseToolCallItem, u as pickAvatarTarget, f as prepareAvatarImage, nr as presetAvatarImageUrl, p as resizeAndCropImage, m as resizeToMaxDimension, ei as syncRollingCaptions, ur as syncTranscriptLog, G as uint8ArrayToBase64, P as unpackInteractionsEvents };
+export { l as AVATAR_LANDSCAPE, c as AVATAR_PORTRAIT, h as CHIME_PRESETS, _ as ChimeSynth, t as DEFAULT_AUTH_CONFIG_ENDPOINT, on as DEFAULT_GEMINI_API_MODEL, le as DEFAULT_HUD_MAX_BYTES, sn as DEFAULT_MODEL, ir as DEFAULT_SPEAKER_LABELS, e as DEFAULT_TICKET_QUERY_PARAM, an as DEFAULT_VERTEX_AI_MODEL, tt as DUPLEX_MODEL, rr as DUPLEX_PRESETS, w as Fmp4Player, ce as HUD_STREAM_ID, ut as LiveSession, D as LiveSocketClient, O as LiveSocketTransport, H as LiveWebRTCTransport, en as MODEL_GEMINI_3_8_LIVE, rn as MODEL_GEMINI_4_LIVE, tn as MODEL_GEMINI_LIVE_1, nn as MODEL_GEMINI_LIVE_DUPLEX_1, at as PCM_PROCESSOR_WORKLET_SOURCE, ln as PREBUILT_VOICES, cn as PRESET_AVATARS, un as PRESET_AVATAR_VOICES, ct as PcmMic, lt as PcmPlayer, k as RollingCaptionAssembler, E as TranscriptAssembler, di as VERSION, s as VisionCapture, et as VisualHudChannel, r as WebSocketTicketError, ni as WebmcpCallEvent, X as WebmcpLifecycleEvent, Y as WebmcpToolError, ci as WebmcpToolHost, ri as annotationsFor, a as appendTicketToUrl, Q as asObject, A as base64ByteLength, ae as base64ToArrayBuffer, Z as canonicalJSON, o as canvasToJpegBase64, st as computeInt16Rms, U as createPcmCaptureContext, N as decodeDataChannelPayload, tr as defaultVoiceForAvatar, ie as describeCloseEvent, J as detectWebmcpSurface, n as fetchAuthConfig, i as fetchWebSocketTicket, q as getSpeakerLabel, G as int16ArrayToLittleEndianBytes, er as isPrebuiltVoice, dn as isPresetAvatar, T as joinTranscriptDelta, ti as nativeModelContext, g as normalizeChimePreset, M as normalizeWebRTCAnswerSdp, re as parseToolCallItem, u as pickAvatarTarget, f as prepareAvatarImage, nr as presetAvatarImageUrl, p as resizeAndCropImage, m as resizeToMaxDimension, ei as syncRollingCaptions, ur as syncTranscriptLog, K as uint8ArrayToBase64, P as unpackInteractionsEvents };

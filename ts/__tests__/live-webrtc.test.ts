@@ -1289,4 +1289,115 @@ describe('LiveWebRTCTransport teardown', () => {
     });
     h.t.disconnect();
   });
+
+  it('preserves caller-owned micStream and stopMicTracksOnDisconnect:false tracks across disconnect (livebridge-jtu)', async () => {
+    const audioCtx = new AudioContext();
+    const dest = audioCtx.createMediaStreamDestination();
+    const callerTrack = dest.stream.getAudioTracks()[0];
+    expect(callerTrack.readyState).toBe('live');
+
+    // 1. Caller-owned micStream is attached without calling getUserMedia and stays live after disconnect().
+    const h1 = makeHarness(PROXIED, { micStream: dest.stream });
+    await connect(h1);
+    expect(h1.gum).not.toHaveBeenCalled();
+    h1.t.disconnect();
+    expect(callerTrack.readyState).toBe('live');
+
+    // Reconnecting a second transport on the same MediaStreamDestination works cleanly.
+    const h2 = makeHarness(PROXIED, { micStream: dest.stream });
+    await connect(h2);
+    expect(callerTrack.readyState).toBe('live');
+    h2.t.disconnect();
+    expect(callerTrack.readyState).toBe('live');
+
+    // 2. Explicit stopMicTracksOnDisconnect:false also preserves custom getUserMedia tracks.
+    const h3 = makeHarness(PROXIED, {
+      getUserMedia: vi.fn(async () => dest.stream),
+      stopMicTracksOnDisconnect: false,
+    });
+    await connect(h3);
+    h3.t.disconnect();
+    expect(callerTrack.readyState).toBe('live');
+
+    callerTrack.stop();
+    await audioCtx.close();
+  });
+
+  it('relays step.delta Google Search grounding and interaction.status_update usage (livebridge-mbv)', async () => {
+    const h = makeHarness(PROXIED);
+    const grounding: Array<Record<string, unknown>> = [];
+    const steps: Array<Record<string, unknown>> = [];
+    const usages: Array<Record<string, unknown>> = [];
+    await connect(h, {
+      onGroundingMetadata: (m) =>
+        grounding.push(m as unknown as Record<string, unknown>),
+      onStep: (s) => steps.push(s),
+      onUsage: (u) => usages.push(u as unknown as Record<string, unknown>),
+    });
+
+    const server = h.pc().openServerChannel();
+    server.emit(
+      toBuf({
+        event_type: 'step.delta',
+        index: 0,
+        delta: {
+          type: 'google_search_call',
+          arguments: { queries: ['Mount Fuji height meters'] },
+        },
+      }),
+    );
+    server.emit(
+      toBuf({
+        event_type: 'step.delta',
+        index: 1,
+        delta: {
+          type: 'google_search_result',
+          result: [{ search_suggestions: '<div>Search Chip</div>' }],
+        },
+      }),
+    );
+    server.emit(
+      toBuf({
+        event_type: 'interaction.status_update',
+        status: 'in_progress',
+        usage: {
+          grounding_tool_count: [{ type: 'google_search', count: 1 }],
+          total_audio_seconds: 15,
+        },
+      }),
+    );
+    server.emit(
+      toBuf({
+        event_type: 'interaction.status_update',
+        status: 'in_progress',
+        usage: {
+          total_input_tokens: 1787,
+          total_output_tokens: 105,
+          total_thought_tokens: 157,
+          grounding_tool_count: [{ type: 'google_search', count: 2 }],
+        },
+      }),
+    );
+
+    await vi.waitFor(() => expect(grounding).toHaveLength(2));
+    expect(steps).toHaveLength(2);
+    expect(grounding[0]).toEqual({
+      webSearchQueries: ['Mount Fuji height meters'],
+    });
+    expect(grounding[1]).toEqual({
+      searchEntryPoint: { renderedContent: '<div>Search Chip</div>' },
+    });
+
+    await vi.waitFor(() => expect(usages.length).toBeGreaterThanOrEqual(2));
+    expect(h.t.usage).toEqual({
+      audioSeconds: 15,
+      audioVideoSeconds: 0,
+      inputTokens: 1787,
+      outputTokens: 105,
+      thoughtTokens: 157,
+      googleSearches: 2,
+      legs: 1,
+    });
+    h.t.disconnect();
+  });
 });

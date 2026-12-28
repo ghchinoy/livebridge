@@ -8,7 +8,7 @@ Explanation and best-practice guide for engineers choosing between the two `live
 > - **Explanation & Best Practices:** *You are here*
 > - **Architecture Decision Guide:** [Developer Guide](developers-guide.md)
 > - **Reference (Framing & Close Codes):** [Wire Protocol & API Reference](wire-protocol.md)
-> - **Design Record:** [ADR 0001 — Multi-Transport WebRTC & Full-Duplex Architecture](adr/0001-webrtc-live-interactions.md)
+> - **Design Records:** [ADR 0001 — Multi-Transport WebRTC & Full-Duplex Architecture](adr/0001-webrtc-live-interactions.md) · [ADR 0002 — Server-to-Server Live Interactions WS for Telephony/SIP](adr/0002-interactions-ws-telephony.md)
 
 > [!NOTE]
 > This guide covers the publicly available Gemini Live APIs: `BidiGenerateContent` (Vertex AI `v1beta1` and Gemini Developer API `v1beta`) and the Live Interactions API (`v1beta`, Gemini Developer API). `livebridge` keeps its transport and broker abstractions extensible so if additional backends (such as Vertex AI) add Live Interactions or Duplex support in the future, they can slot in without changing public Go or TypeScript signatures.
@@ -45,6 +45,7 @@ Both transports sit behind the same `LiveSession` API. The `LiveTransport` seam 
 | **Echo cancellation & jitter** | App-level (PCM worklets, ~250 ms playback buffer) | Native browser AEC/NS/AGC, Opus jitter buffer |
 | **Cloud Run (HTTPS only)** | WebSocket ingress | HTTPS only; Go never terminates UDP |
 | **Server `AlertBus` / `FuncRegistry`** | In-process | `POST /tools` relay + `VisualHudChannel` (see §5) |
+| **Google Search Grounding Citations** | **Full `grounding_metadata`**: `webSearchQueries`, `groundingChunks` (`uri` + `title`), `searchEntryPoint` | **Partial via `step.delta`**: `webSearchQueries` + `searchEntryPoint` (`search_suggestions` HTML) relayed to `onGroundingMetadata`; **no structured `groundingChunks` URLs/titles today** |
 
 **Rules of thumb**
 
@@ -97,7 +98,19 @@ Empirical benchmarks on `gemini-live-duplex-1` show that **asymmetric** `(Backch
 - **Captions are best-effort for numerals:** `output.transcript.delta` can occasionally omit a spoken numeral across a silence gap (e.g., `"Water boils at exactly "` followed by `" degrees Celsius"`). Treat `output_transcript` as display captions rather than exact ground truth; use **function calling** (`FuncRegistry` / `WebmcpToolHost`) whenever your application needs structured values or numbers.
 - **Non-Latin (CJK) overlap during English speech:** When `languageCode` is unset, Latin-script overlapping commands (e.g., German, Spanish) during English narration transcribe reliably, whereas non-Latin (e.g., Japanese) overlapping interruptions can drop `USER_ASR`. Set `SessionSpec.LanguageCode` when targeting non-Latin languages.
 - **Keep browser `echoCancellation` enabled:** Server-side AEC on `gemini-live-duplex-1` is strong in steady state, but speakerphone bleed during the model's opening 1–2 seconds can leak into `USER_ASR` before server AEC converges. `LiveWebRTCTransport` enables `echoCancellation: true` by default and emits an `onWarning` alert if a custom `getUserMedia` stream explicitly reports `echoCancellation: false`.
-- **Rhythmic monologue steering inertia:** Once `gemini-live-duplex-1` enters a tightly rhythmic monologue (such as counting `1..30`), spoken mid-monologue steering can be transcribed verbatim without mutating the active trajectory (tracked in [#21](https://github.com/ghchinoy/livebridge/issues/21)).
+- **Rhythmic monologue steering inertia:** Once `gemini-live-duplex-1` enters a tightly rhythmic monologue (such as counting `1..30`), neither spoken mid-monologue steering nor silent `VisualHudChannel` frames (`0/4` in empirical testing) reliably break the active trajectory (tracked in [#21](https://github.com/ghchinoy/livebridge/issues/21)). Silent `hud` cards *do* reliably wake an **idle or reconnected** `duplex-1` session, whereas turn-based `gemini-live-1` queues HUD cues until the next turn boundary. Use an explicit barge-in / turn reset when guaranteed mid-monologue trajectory shifts are required.
+
+### Empirical Duplex 1 Production Guidance (Phases 3–5 Benchmarks)
+
+1. **`thinkingLevel` × Built-In Google Search Latency Pareto:**
+   - Enabling `thinkingLevel` (`LOW` / `MEDIUM` / `HIGH`) alongside built-in Google Search on `gemini-live-duplex-1` produces **`5–16 s` time-to-substance (`TTSb`) stalls** masked behind immediate `1.1–1.4 s` verbal filler (*"Right, looking up those details..."*) followed by silence (`~16 s` under `HIGH`).
+   - **Recommendation:** Prefer `thinkingLevel: 'LOW'` (or omit `thinkingLevel`) for voice search, or offload retrieval and multi-step reasoning to **non-blocking server / Genkit Go async tools** (`FuncRegistry.RegisterJSON` returning `<10 ms` job acknowledgements) paired with `VisualHudChannel` completion cards (see [Recipe 8](recipes.md#8-genkit-go-tools-opentelemetry-trace-correlation--graceful-sigterm-shutdown)).
+2. **Google Search Grounding & Citation Auditing (`onGroundingMetadata`):**
+   - On `BidiGenerateContent` WebSocket, `Bridge` relays full `ServerContent.GroundingMetadata` (`webSearchQueries`, `groundingChunks` with source `uri`/`title`, and `searchEntryPoint`) on 100% of grounded turns.
+   - On Live Interactions WebRTC, `LiveWebRTCTransport` parses `step.delta` (`google_search_call` → `webSearchQueries`, `google_search_result` → `searchEntryPoint.renderedContent`) and surfaces them through the same `onGroundingMetadata` / `'grounding'` event, and reads `interaction.status_update.usage.grounding_tool_count` into `session.usage.googleSearches`. However, upstream Live Interactions WebRTC currently omits structured `groundingChunks` source URLs/titles—so applications requiring strict citation URL auditing should use the **Bidi WebSocket** transport.
+3. **Proactive 1 FPS Vision Spotting (`sendVideoFrame`):**
+   - `gemini-live-duplex-1` proactively spots and announces live visual state changes streamed via `session.sendVideoFrame(...)` at 1 FPS in **~984 ms** with zero spoken user prompt (`4/4` trials), making it the right transport for real-time visual monitoring, coaching, or workbench copilot UX.
+   - Turn-based `gemini-live-1` (`0/4` unprompted announcements) does not proactively speak on visual changes alone and requires a spoken turn or explicit prompt to inspect frames.
 
 | Capability | WebSocket | WebRTC (`duplex-1`) |
 | :--- | :--- | :--- |
@@ -190,7 +203,9 @@ Muting **audio** with `track.enabled = false` is fine: it is the correct way to 
 | Page tools | `WebmcpToolHost` runs concurrently over the DataChannels (`function_call` on `id=1`, `function_result` on `id=0`) |
 | Non-verbal alerts and cues | `VisualHudChannel` (`stream_id: "hud"`), or `interaction.update` when the opt-in API-key SDP proxy is enabled (§6) |
 
-**Multi-leg billing.** When the server sends `interaction.requires_reconnection`, `livebridge` reconnects warm on the same `interaction.id`, preserving the model's memory. On each new leg `output.audio.start` is not re-emitted, and the `total_audio_seconds` and `total_audio_video_seconds` counters **reset**. `LiveWebRTCTransport` accumulates committed usage from prior legs so the totals you show or log stay cumulative.
+**Multi-leg billing & two-layer reconnect track ownership.** When the server sends `interaction.requires_reconnection`, `livebridge` reconnects warm on the same `interaction.id`, preserving the model's memory. On each new leg `output.audio.start` is not re-emitted, and the `total_audio_seconds` and `total_audio_video_seconds` counters **reset**. `LiveWebRTCTransport` accumulates committed usage from prior legs (including `interaction.status_update.usage` and `grounding_tool_count`) so the totals you show or log stay cumulative.
+
+When implementing a **two-layer reconnect** (tearing down one `LiveWebRTCTransport` via `disconnect()` and opening a fresh session seeded with durable server state on a persistent Web Audio graph such as `MediaStreamDestination`), pass your stream via **`micStream`** (or set **`stopMicTracksOnDisconnect: false`** when injecting it through a custom `getUserMedia`). Caller-owned streams remain `readyState === 'live'` across `disconnect()`, whereas internally acquired `getUserMedia` tracks continue to be stopped cleanly on teardown.
 
 **Pitfalls**
 
