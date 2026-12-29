@@ -55,10 +55,14 @@
 // # Tools & Proactive Alerts
 //
 //   - [FuncRegistry] registers server-side Gemini Live function declarations
-//     and Go handlers (including NON_BLOCKING [FuncSpec] tools and multimodal
-//     [ToolResponseMeta] responses). [ToolRunner] executes server tools and
-//     relays allowlisted WebMCP browser tools ([DeclarationsFromPageTools])
-//     with optional same-turn visual grounding ([VisualResultInlineParts]).
+//     and Go handlers—via typed `*genai.Schema` ([FuncRegistry.Register],
+//     [FuncRegistry.RegisterWithMeta]) or raw JSON Schema
+//     ([FuncRegistry.RegisterJSON], [NormalizeJSONSchema]) for Genkit Go and
+//     MCP bridges—with composable [FuncRegistry.Use] middleware and
+//     [ToolCallContext] correlation ([ToolCallContextFrom]). [ToolRunner]
+//     executes server tools and relays allowlisted WebMCP browser tools
+//     ([DeclarationsFromPageTools]) with optional same-turn visual grounding
+//     ([VisualResultInlineParts]).
 //   - [AlertBus] (alias for [AlertBusOf][Alert]) fans out background
 //     operational notifications to active sessions without blocking publishers,
 //     and [FormatUntrustedAlert] wraps untrusted alert payloads in randomized
@@ -67,10 +71,12 @@
 // # Subpackages
 //
 //   - [github.com/ghchinoy/livebridge/browser] embeds the compiled
-//     @ghchinoy/livebridge ES module for zero-Node single-binary Go apps.
+//     @ghchinoy/livebridge ES module (`Handler`) and strict-CSP AudioWorklet
+//     (`WorkletHandler`) for zero-Node single-binary Go apps.
 //   - [github.com/ghchinoy/livebridge/auth] provides zero-trust IAP JWT
-//     verification, single-use WebSocket tickets, DNS-rebinding guards, and
-//     per-IP / concurrency limits.
+//     verification, single-use WebSocket tickets, provider-namespaced tenant
+//     identity helpers (`OwnerKey`, `OwnerHash`), DNS-rebinding guards, and
+//     per-IP / concurrency limits (`ServerGuard`).
 //   - [github.com/ghchinoy/livebridge/managedagent] bridges live sessions to
 //     stateful Gemini Managed Agents sandboxes and write-only credentials.
 //   - [github.com/ghchinoy/livebridge/interactions] brokers direct browser

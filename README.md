@@ -142,10 +142,10 @@ See [WebSocket vs. WebRTC Best Practices](https://github.com/ghchinoy/livebridge
 
 ### Package Entry Points
 
-- **[`github.com/ghchinoy/livebridge`](https://pkg.go.dev/github.com/ghchinoy/livebridge)** — `NewFixedHandler`, `NewDynamicHandler`, `SessionHooks`, `SessionStats` ([observability recipe](https://github.com/ghchinoy/livebridge/blob/main/docs/recipes.md#7-privacy-safe-session-telemetry--accessible-live-transcripts)), `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry`, `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `RunHTTPServer`, `WebmcpHeaders`, `SniffMP4`, `ParseImageDimensions`.
+- **[`github.com/ghchinoy/livebridge`](https://pkg.go.dev/github.com/ghchinoy/livebridge)** — `NewFixedHandler`, `NewDynamicHandler`, `SessionHooks`, `SessionStats` ([observability recipe](https://github.com/ghchinoy/livebridge/blob/main/docs/recipes.md#7-privacy-safe-session-telemetry--accessible-live-transcripts)), `ClientOverridePolicy`, `SessionSpec`, `MergeSessionSpecWithPolicy`, `BuildConnectConfig`, `Bridge`, `ClientPool`, `FuncRegistry` (`RegisterJSON`, `NormalizeJSONSchema`, `Use`, `ToolCallContext`), `ToolRunner`, `DeclarationsFromPageTools`, `AlertBusOf[T]` / `AlertBus`, `FormatUntrustedAlert`, `OriginPolicy`, `NewHTTPServer`, `RunHTTPServer`, `WebmcpHeaders`, `SniffMP4`, `ParseImageDimensions`.
 - **[`github.com/ghchinoy/livebridge/interactions`](https://pkg.go.dev/github.com/ghchinoy/livebridge/interactions)** — `NewWebRTCHandler` (`OnSessionStart`, `OnToolCall`, `OnSessionEnd` with `SessionStartEvent`, `ToolCallEvent`, `SessionEndEvent`; [WebRTC recipe](https://github.com/ghchinoy/livebridge/blob/main/docs/recipes.md#6-brokered-direct-webrtc-with-gemini-live-duplex-1-full-duplex--visual-hud)), `Client`, `NewClientFromEnv`, `BuildInteractionRequest`, `SteeringBlock`, `DuplexOptions`, `PresetResponsiveAssistant`, `PresetStoryteller`, `ClientDuplexPolicy`, `ModelDuplex` (`gemini-live-duplex-1`), `ModelLive` (`gemini-live-1`).
-- **[`github.com/ghchinoy/livebridge/browser`](https://pkg.go.dev/github.com/ghchinoy/livebridge/browser)** — `browser.Handler()` and `browser.JS()` serving the embedded `@ghchinoy/livebridge` ES module with SHA-256 `ETag` (`304 Not Modified`) caching.
-- **[`github.com/ghchinoy/livebridge/auth`](https://pkg.go.dev/github.com/ghchinoy/livebridge/auth)** — Composable zero-trust HTTP and WebSocket authentication, DNS-rebinding defenses, and quota guardrails (`ServerGuard` / `NewServerGuardFromEnv`, `IAPAuthenticator`, single-use HMAC `TicketStore` / `NewTicketStoreFromEnv`, `HostGuard`, `LoopbackBootstrap`, `IPRateLimiter`, `SessionCap`).
+- **[`github.com/ghchinoy/livebridge/browser`](https://pkg.go.dev/github.com/ghchinoy/livebridge/browser)** — `browser.Handler()` / `browser.JS()` (embedded `@ghchinoy/livebridge` ES module) and `browser.WorkletHandler()` / `browser.WorkletJS()` (same-origin strict-CSP AudioWorklet) with SHA-256 `ETag` (`304 Not Modified`) caching.
+- **[`github.com/ghchinoy/livebridge/auth`](https://pkg.go.dev/github.com/ghchinoy/livebridge/auth)** — Composable zero-trust HTTP and WebSocket authentication, DNS-rebinding defenses, tenant identity helpers, and quota guardrails (`ServerGuard` / `NewServerGuardFromEnv`, `OwnerKey`, `OwnerHash`, `IAPAuthenticator`, single-use HMAC `TicketStore` / `NewTicketStoreFromEnv`, `HostGuard`, `LoopbackBootstrap`, `IPRateLimiter`, `SessionCap`).
 - **[`github.com/ghchinoy/livebridge/managedagent`](https://pkg.go.dev/github.com/ghchinoy/livebridge/managedagent)** — Stateful [Gemini Managed Agents](https://aistudio.google.com/docs/managed-agents-quickstart) bridge (`NewSessionSetup`, `GenAIRunner`, `Coordinator`, bounded HTTP `ArtifactStore`, and write-only egress-proxy `GenAICredentialsClient` / `BuildCredentialEnvironment`).
 - **`@ghchinoy/livebridge`** *(0 runtime dependencies)* — `LiveSession` (built-in `authConfigEndpoint` / `ticketEndpoint` / `getTicket` + `headers`, `isConnecting`, `sendVideoFrame`, `clearWarning`, typed `onToolTiming`/`onSandboxStep`/`onSandboxArtifact`/`onToolsRejected`), `LiveSocketClient`, `LiveWebRTCTransport`, `DUPLEX_PRESETS`, `RollingCaptionAssembler`, `VisualHudChannel` (auto-stopped on disconnect), `normalizeWebRTCAnswerSdp`, `joinTranscriptDelta`, `syncTranscriptLog`, `syncRollingCaptions`, `getSpeakerLabel` ([accessible transcript recipe](https://github.com/ghchinoy/livebridge/blob/main/docs/recipes.md#7-privacy-safe-session-telemetry--accessible-live-transcripts)), `fetchAuthConfig`, `fetchWebSocketTicket`, `appendTicketToUrl`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, `VisionCapture`, `prepareAvatarImage` (data URL or `Blob`/`File`), `WebmcpToolHost` (dual-surface `window.toolManager` + `document.modelContext`, `mount()`, `detectWebmcpSurface`, `WebmcpLifecycleEvent`), `TranscriptAssembler`, `ChimeSynth`.
 - **`@ghchinoy/livebridge/lit`** *(optional `lit ^3.0.0` peer dependency)* — `LiveSessionController`, `LiveSocketController`, `PcmMicController`, `PcmPlayerController`, `Fmp4PlayerController`, `VisionCaptureController`.
@@ -171,7 +171,7 @@ Compared against the minimal, runnable raw `genai.Live.Connect` voice baseline i
 | :--- | :--- | ---: | ---: | :--- |
 | [`benchmarks/raw-minimal-voice`](https://github.com/ghchinoy/livebridge/tree/main/benchmarks/raw-minimal-voice) | 2 files | 796 | 738 | Raw `genai.Live.Connect` + `gorilla/websocket` + inline Web Audio (`main.go`, `index.html`). |
 | [`examples/01-minimal-voice`](https://github.com/ghchinoy/livebridge/tree/main/examples/01-minimal-voice) | 2 files | 244 | 227 | Same 24 kHz voice assistant on `livebridge` + `livebridge/browser` (`main.go`, `index.html`). |
-| [`examples/03-code-assistant`](https://github.com/ghchinoy/livebridge/tree/main/examples/03-code-assistant) | 3 files | 914 | 857 | Sandboxed workspace tools (`os.OpenRoot`), Graphviz diagrams, Google Search, `auth.ServerGuard`, and optional avatar mode (`main.go`, `tools.go`, `index.html`). |
+| [`examples/03-code-assistant`](https://github.com/ghchinoy/livebridge/tree/main/examples/03-code-assistant) | 3 files | 917 | 860 | Sandboxed workspace tools (`os.OpenRoot`), Graphviz diagrams, Google Search, `auth.ServerGuard`, and optional avatar mode (`main.go`, `tools.go`, `index.html`). |
 | [`benchmarks/raw-duplex-webrtc`](https://github.com/ghchinoy/livebridge/tree/main/benchmarks/raw-duplex-webrtc) | 2 files | 1545 | 1454 | Raw Interactions `v1beta` REST/AES-GCM broker + direct `RTCPeerConnection`, `:webrtc` SDP normalizer, dual DataChannels, rolling captions, and HUD (`main.go`, `index.html`). |
 | [`examples/05-duplex-webrtc`](https://github.com/ghchinoy/livebridge/tree/main/examples/05-duplex-webrtc) | 2 files | 807 | 753 | Same full-duplex `gemini-live-duplex-1` app on `livebridge/interactions` + `livebridge/browser` (`main.go`, `index.html`). |
 
@@ -191,7 +191,7 @@ Minimal, single-concept modules wired into [`go.work`](https://github.com/ghchin
 | **[`02-avatar-desk`](https://github.com/ghchinoy/livebridge/tree/main/examples/02-avatar-desk)** | `:8082` / Vite `:5174` | `NewDynamicHandler` + Vite TS (`@ghchinoy/livebridge`); preset & custom `704x1280` / `1280x704` avatars (`prepareAvatarImage`), `Fmp4Player`, 1 FPS camera & screen `VisionCapture`. |
 | **[`03-code-assistant`](https://github.com/ghchinoy/livebridge/tree/main/examples/03-code-assistant)** | `:8083` | `FuncRegistry` (`list_directory` & `read_file` confined via `os.OpenRoot`, `generate_diagram`) + `GoogleSearch` + `livebridge/browser`; voice or `?avatar=Kira` video mode. |
 | **[`04-ops-watchtower`](https://github.com/ghchinoy/livebridge/tree/main/examples/04-ops-watchtower)** | `:8084` / Vite `:5175` | Lit 3 (`@ghchinoy/livebridge/lit` `LiveSessionController`), `WebmcpToolHost` `<canvas>` tools (`SeeVisualResults`), `AlertBus` + `FormatUntrustedAlert` + `ChimeSynth`. |
-| **[`05-duplex-webrtc`](https://github.com/ghchinoy/livebridge/tree/main/examples/05-duplex-webrtc)** | `:8085` | Zero-Node Go (`interactions.NewWebRTCHandler` + `livebridge/browser`) + `LiveSession({ transport: 'webrtc' })`; `gemini-live-duplex-1` full-duplex voice, `BC`/`INT` steering, `RollingCaptionAssembler` + `syncRollingCaptions`, `VisualHudChannel`, `FuncRegistry` HMAC `/tools` + WebMCP `add_note`, multi-leg usage. |
+| **[`05-duplex-webrtc`](https://github.com/ghchinoy/livebridge/tree/main/examples/05-duplex-webrtc)** | `:8085` | Zero-Node Go (`interactions.NewWebRTCHandler` + `livebridge/browser`) + `LiveSession` (`connect({ transport: 'webrtc' })`); `gemini-live-duplex-1` full-duplex voice, `BC`/`INT` steering, `RollingCaptionAssembler` + `syncRollingCaptions`, `VisualHudChannel`, `FuncRegistry` HMAC `/tools` + WebMCP `add_note`, multi-leg usage. |
 | **[`06-managed-agent`](https://github.com/ghchinoy/livebridge/tree/main/examples/06-managed-agent)** | `:8086` | Zero-Node Go (`managedagent.NewSessionSetup` + `auth.ServerGuard` + `livebridge/browser`); delegates Python/chart sandbox jobs via `delegate_sandbox_task`, streams `onSandboxStep` & `onSandboxArtifact` previews, and serves bounded HTTP artifacts. |
 
 ### 2. Companion Multi-Framework Showcase ([`ghchinoy/livebridge-examples`](https://github.com/ghchinoy/livebridge-examples))
@@ -233,7 +233,7 @@ npm install
 # Build dist/ + embedded browser/dist/livebridge.esm.js
 make bundle
 
-# Run Go race tests, Vitest headless Chromium tests, and all 5 example builds
+# Run Go race tests, Vitest headless Chromium tests, and all 6 example builds
 make lint
 make test
 
@@ -268,14 +268,14 @@ make lint
 make test
 
 # 2. Tag and push the Go module release (browser/dist/livebridge.esm.js is committed)
-git tag v0.8.0
+git tag v0.17.0
 git push origin main --tags
 
-# 3. Trigger pkg.go.dev indexing and confirm Apache-2.0 license recognition
-GOPROXY=proxy.golang.org go list -m github.com/ghchinoy/livebridge@v0.8.0
-curl -fsS "https://pkg.go.dev/v1/package/github.com/ghchinoy/livebridge@v0.8.0?licenses=true"
+# 3. Trigger Go module proxy & pkg.go.dev indexing
+GOPROXY=proxy.golang.org go list -m github.com/ghchinoy/livebridge@v0.17.0
+curl -fsS -I "https://pkg.go.dev/github.com/ghchinoy/livebridge@v0.17.0"
 
-# 4. Publish @ghchinoy/livebridge to npm (prepublishOnly runs npm run build)
+# 4. Publish @ghchinoy/livebridge to npm (prepack runs build:esm + build:browser)
 npm publish --access public
 ```
 

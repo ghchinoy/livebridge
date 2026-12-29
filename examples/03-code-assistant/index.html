@@ -170,6 +170,7 @@
         await session.connect({
           mode: isAvatar ? 'avatar' : 'audio',
           endpoint: `/ws${qs}`,
+          authConfigEndpoint: '/api/auth-config',
           videoElement: isAvatar ? el('avatar') : null,
           onToolCall: (msg) => {
             const r = msg.result ?? {};

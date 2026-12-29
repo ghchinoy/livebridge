@@ -39,13 +39,15 @@ func ExampleTicketStore() {
 	if err != nil {
 		panic(err)
 	}
+	// Tickets preserve the originating Identity.Provider so auth.OwnerKey
+	// stays identical across IAP HTTP requests and ticket WebSockets.
 	fmt.Println("verified:", id.Subject, id.Provider)
 
 	// Tickets are single-use; replaying the same token is rejected.
 	_, err = store.VerifyAndConsume(token)
 	fmt.Println("replay rejected:", errors.Is(err, auth.ErrTokenReplayed))
 	// Output:
-	// verified: user-42 ticket
+	// verified: user-42 iap
 	// replay rejected: true
 }
 

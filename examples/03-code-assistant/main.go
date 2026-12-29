@@ -56,6 +56,7 @@ func main() {
 	}
 	guard, err := auth.NewServerGuardFromEnv(auth.ServerGuardConfig{
 		MaxConcurrentSessions: defaultMaxSessions,
+		EnableAuthConfig:      true,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -100,6 +101,7 @@ func newAppHandler(connector livebridge.Connector, rootDir, diagramsDir, default
 	if guard == nil {
 		guard = auth.NewServerGuard(auth.ServerGuardConfig{
 			MaxConcurrentSessions: defaultMaxSessions,
+			EnableAuthConfig:      true,
 		})
 	}
 

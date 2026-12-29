@@ -82,6 +82,39 @@ func TestNewTicketStoreFromEnv(t *testing.T) {
 	})
 }
 
+func TestTicketStore_PreservesOriginatingProviderForOwnerKey(t *testing.T) {
+	store := NewTicketStore(TicketConfig{
+		Secret: []byte("owner-key-parity-secret"),
+		TTL:    time.Minute,
+	})
+
+	iapIdentity := Identity{
+		Subject:  "accounts.google.com:1042",
+		Email:    "alice@example.com",
+		Provider: "iap",
+	}
+	token, _, err := store.Issue(iapIdentity)
+	if err != nil {
+		t.Fatalf("Issue(iap) failed: %v", err)
+	}
+	wsIdentity, err := store.VerifyAndConsume(token)
+	if err != nil {
+		t.Fatalf("VerifyAndConsume(iap) failed: %v", err)
+	}
+	if wsIdentity.Provider != "iap" {
+		t.Fatalf("ticket Provider = %q, want %q", wsIdentity.Provider, "iap")
+	}
+
+	httpCtx := WithIdentity(t.Context(), iapIdentity)
+	wsCtx := WithIdentity(t.Context(), wsIdentity)
+	if OwnerKey(httpCtx) != OwnerKey(wsCtx) {
+		t.Fatalf("OwnerKey mismatch across HTTP and WS ticket: http=%q ws=%q", OwnerKey(httpCtx), OwnerKey(wsCtx))
+	}
+	if OwnerHash(httpCtx) != OwnerHash(wsCtx) {
+		t.Fatalf("OwnerHash mismatch across HTTP and WS ticket: http=%q ws=%q", OwnerHash(httpCtx), OwnerHash(wsCtx))
+	}
+}
+
 func TestTicketStore_BoundedExpiredSweep(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	store := NewTicketStore(TicketConfig{

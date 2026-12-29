@@ -34,7 +34,10 @@
 //     IAPConfig or the IAP_AUDIENCE environment variable).
 //   - TicketStore issues short-lived, single-use HMAC-SHA256 WebSocket tickets
 //     via POST /api/ticket (IssueHandler) and validates them on WebSocket
-//     upgrade via ?ticket= or Authorization: Bearer headers.
+//     upgrade via ?ticket= or Authorization: Bearer headers while preserving
+//     the originating Identity.Provider for cross-transport OwnerKey parity.
+//   - OwnerKey and OwnerHash derive canonical provider-namespaced tenant keys
+//     and filesystem-safe 16-hex SHA-256 directory prefixes from ctx.
 //   - IPRateLimiter enforces bounded per-IP token-bucket rate limits without
 //     unbounded memory growth under IP churn.
 //   - SessionCap bounds concurrent active HTTP/WebSocket sessions with

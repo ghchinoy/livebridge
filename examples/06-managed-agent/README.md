@@ -19,7 +19,7 @@ Open that URL in your browser to redeem the one-time token into an `HttpOnly; Sa
 
 ## Security & Configuration
 
-- **Loopback default:** Uses `auth.LoopbackAddr(port)` (`127.0.0.1:<PORT>`) by default. Set `LISTEN_ADDR` (for example `LISTEN_ADDR=:8086`) only when intentionally exposing the server behind a reverse proxy or load balancer.
+- **Loopback default:** Uses `guard.ResolveBindAddr(port)` (`127.0.0.1:<PORT>`) by default. Set `BIND_ADDR` (for example `BIND_ADDR=:8086`) only when intentionally exposing the server behind a reverse proxy or load balancer.
 - **DNS-rebinding defense:** Wrapped with `auth.NewHostGuardFromEnv()`, allowing `localhost`, IP literals, `*.ts.net`, and any comma-separated hosts in `ALLOWED_HOSTS`.
 - **Authenticated routes & quota limits:** `GET /ws/live` and `GET /api/artifacts/{id}` require authentication via `livebridge/auth`, and `GET /ws/live` is additionally protected by `auth.IPRateLimiter` and `auth.SessionCap`.
 - **Cloud Run / IAP mode:** When `IAP_AUDIENCE` is set, the server switches from `auth.LoopbackBootstrap` to `auth.IAPAuthenticator` + `auth.NewTicketStoreFromEnv()` (exposing `POST /api/ticket`; requires `TICKET_HMAC_SECRET`).

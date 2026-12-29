@@ -6,10 +6,10 @@ Verify exact application line counts (excluding `main_test.go` and this README) 
 
 | File | Total Lines | Non-Empty Lines | Role |
 | :--- | ---: | ---: | :--- |
-| `main.go` | 183 | 164 | HTTP server, `livebridge.NewFixedHandler`, `auth.ServerGuard` (loopback/IAP/ticket auth, `HostGuard`, `IPRateLimiter`, `SessionCap`), confined diagram route |
+| `main.go` | 185 | 166 | HTTP server, `livebridge.NewFixedHandler`, `auth.ServerGuard` (loopback/IAP/ticket auth, `HostGuard`, `IPRateLimiter`, `SessionCap`), confined diagram route |
 | `tools.go` | 532 | 505 | `FuncRegistry` tools (`list_directory`, `read_file` via `os.OpenRoot`, `generate_diagram` with comment/concat/HTML-label DOT validation, per-user isolation, and pruning) |
-| `index.html` | 199 | 188 | UI shell importing `LiveSession` from `/livebridge.js` |
-| **Total (3 files)** | **914** | **857** | Complete single-binary Go + browser application |
+| `index.html` | 200 | 189 | UI shell importing `LiveSession` from `/livebridge.js` |
+| **Total (3 files)** | **917** | **860** | Complete single-binary Go + browser application |
 
 ## Capabilities
 

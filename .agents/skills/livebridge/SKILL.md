@@ -50,7 +50,7 @@ Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler en
 
 | Frontend Tier | Packages | When to Choose |
 | :--- | :--- | :--- |
-| **Zero-Node Single-Binary Go** | `github.com/ghchinoy/livebridge` + `github.com/ghchinoy/livebridge/browser` | CLI companions, internal ops tools, embedded HTML apps. Mount `mux.Handle("GET /livebridge.js", browser.Handler())` and `import { LiveSession } from '/livebridge.js'`—zero `package.json` or bundler. |
+| **Zero-Node Single-Binary Go** | `github.com/ghchinoy/livebridge` + `github.com/ghchinoy/livebridge/browser` | CLI companions, internal ops tools, embedded HTML apps. Mount `mux.Handle("GET /livebridge.js", browser.Handler())` (plus `mux.Handle("GET /pcm-processor.js", browser.WorkletHandler())` with `workletUrl: '/pcm-processor.js'` for strict CSP without `blob:` workers) and `import { LiveSession } from '/livebridge.js'`—zero `package.json` or bundler. |
 | **Vite + Lit 3** | `@ghchinoy/livebridge` + `@ghchinoy/livebridge/lit` (`lit ^3.0.0`) | Web Component UIs using `LiveSessionController` (or granular `LiveSocketController`, `PcmMicController`, `PcmPlayerController`, `Fmp4PlayerController`, `VisionCaptureController`) for automatic `host.requestUpdate()` and `hostDisconnected()` cleanup. |
 | **Vite + Vanilla TS / React / Svelte** | `@ghchinoy/livebridge` (`0` runtime deps) | Framework-idiomatic apps subscribing to `LiveSession` (`EventTarget`: `'change'`, `'rms'`, `'warning'`, `'alert'`, `'thought'`, `'usage'`, `'step'`, `'disconnect'`) or composing `LiveSocketClient`, `LiveWebRTCTransport`, `PcmMic`, `PcmPlayer`, `Fmp4Player`, and `VisionCapture`. |
 
@@ -67,7 +67,7 @@ Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler en
 1. **Create `ClientPool` (`NewClientPoolFromEnv`) & `NewHTTPServer`:**
    - **Vertex AI (`GOOGLE_CLOUD_PROJECT`, SDK `v1beta1`):** Default `gemini-3.8-live` in `us-central1` (`DefaultVertexAIModel` / `DefaultModel`, `DefaultLocation`). Required for `ModeAvatar` (`PresetAvatars` and allowlisted `CustomizedAvatar`).
    - **Gemini Developer API (`GEMINI_API_KEY` / `GOOGLE_API_KEY`, `DefaultGeminiAPIVersion = "v1beta"`):** Default `gemini-live-1` (`DefaultGeminiAPIModel` via `DefaultModelForBackend`); also supports `gemini-4-live` and `gemini-3.8-live` `ModeAudio` + tool sessions (`v1` does not serve `BidiGenerateContent`; `ClientPool` forces `v1beta` automatically). Note: `gemini-live-duplex-1` is Interactions WebRTC-only and rejected pre-dial on Bidi WebSocket.
-   - Always serve with `livebridge.NewHTTPServer(addr, handler)`—never set `http.Server.ReadTimeout` or `WriteTimeout`, which kill upgraded ~10-minute WebSockets.
+   - Always serve with `livebridge.NewHTTPServer(addr, handler)` and `livebridge.RunHTTPServer(ctx, srv)` (backed by `signal.NotifyContext`)—never set `http.Server.ReadTimeout` or `WriteTimeout`, which kill upgraded ~10-minute WebSockets.
 
 2. **Opt in explicitly to `ClientOverridePolicy` (Default-Deny since `v0.2.0`):**
    `DynamicHandlerConfig.ClientOverridePolicy` (and `MergeSessionSpec`) denies all policy-sensitive client overrides by default. Enable only the groups your UI requires:
@@ -122,15 +122,16 @@ Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler en
    - Read `session.capabilities` (`fullDuplex`, `supportsTextInput`, `supportsAvatar`, `supportsVisualHud`) to hide unsupported controls (e.g. mid-session text input is unsupported on `duplex-1`).
    - Render overlapping speech with `RollingCaptionAssembler` (`session.rollingCaptions?.rows` / `.history`).
    - Send non-verbal visual cues via `VisualHudChannel` (`const hud = session.createHudChannel(); await hud?.sendBurst({ text: 'SLOW DOWN', urgent: false });`) on `stream_id: "hud"`.
+   - Pass a persistent caller-owned `MediaStream` via `webrtc: { micStream }` (or `stopMicTracksOnDisconnect: false`) to preserve live microphone tracks across two-layer WebRTC reconnects.
    - Read cumulative multi-leg stats from `session.usage` (`audioSeconds`, `audioVideoSeconds`, `inputTokens`, `outputTokens`, `thoughtTokens`, `googleSearches`, `legs`).
 
 ---
 
 ## 3. Wire Server Tools, Dec 2026 WebMCP & Hybrid VAD
 
-### Server-Side Go Tools (`FuncRegistry` + `NON_BLOCKING`)
+### Server-Side Go Tools (`FuncRegistry`, `RegisterJSON`, `Use` Middleware & `NON_BLOCKING`)
 
-Register synchronous or `NON_BLOCKING` server tools on `livebridge.NewFuncRegistry()`. Confine filesystem tools with `os.OpenRoot`, `filepath.IsLocal`, and `io.LimitReader`:
+Register synchronous or `NON_BLOCKING` server tools on `livebridge.NewFuncRegistry()`. Use `RegisterJSON` + `NormalizeJSONSchema` to bridge JSON-Schema-native frameworks (Genkit Go `genkit.DefineTool`, MCP) without manual `*genai.Schema` translators, and attach cross-cutting telemetry/OTel spans via `reg.Use(...)` + `livebridge.ToolCallContextFrom(ctx)`. Confine filesystem tools with `os.OpenRoot`, `filepath.IsLocal`, and `io.LimitReader`:
 
 ```go
 reg := livebridge.NewFuncRegistry()
@@ -158,13 +159,13 @@ reg.RegisterWithMeta(livebridge.FuncSpec{
 ### Browser Dec 2026 W3C WebMCP (`WebmcpToolHost` + `WebmcpHeaders`)
 
 1. **Go HTTP Middleware:** Wrap your mux with `livebridge.WebmcpHeaders(livebridge.NewWebmcpHeadersFromEnv(), mux)` to emit `Permissions-Policy: tools=(self)` (`DefaultWebmcpPermissionsPolicy`) and multi-origin `Origin-Trial` headers from `WEBMCP_OT_TOKEN`. Restrict accepted tool names on `DynamicHandlerConfig` via `PageToolPolicy{AllowedNames: map[string]bool{...}}`.
-2. **Dual-Surface Browser Registration & Visual Grounding:** `WebmcpToolHost` automatically probes `window.toolManager` + `document.modelContext` (Dec 2026 W3C CG split-surface draft: `naturalLanguageProperties`, `Tool#execute()`, parsed/string JSON results, `toolactivated`/`toolcancel` `WebmcpLifecycleEvent`s) first, falling back to legacy Chrome 154–159 `document.modelContext` and the in-app registry. Inspect `toolHost.diagnostics.surface` (`'window.toolManager' | 'document.modelContext' | 'fallback'`) and `toolHost.diagnostics.execMethod` (`'Tool.execute()' | 'executeTool()' | null`). Register tools with `title`, `inputSchema`, `outputSchema`, `behavior`, and `waitForToolsUntil`, and clean up via `unregisterAll()` on teardown. When `SeeVisualResults: true`, returning `imageDataUrl` (`canvas.toDataURL('image/jpeg', 0.85)`) embeds the snapshot inline in `FunctionResponse.Parts` (`VisualResultInlineParts` default; set `VisualResultDelivery: VisualResultRealtimeVideo` only for legacy `{Video}` fallback):
+2. **Dual-Surface Browser Registration & Visual Grounding:** `WebmcpToolHost` automatically probes `window.toolManager` + `document.modelContext` + W3C `ToolSource` (Dec 2026 W3C CG split-surface draft: `naturalLanguageProperties`, `exposedToOrigins`, `Tool#execute()`, `ToolExecutionError.cause`, `toolactivated`/`toolcancel` `WebmcpLifecycleEvent`s) first, falling back to legacy Chrome 154–159 `document.modelContext` and the in-app registry. Inspect `toolHost.diagnostics.surface` (`'window.toolManager' | 'document.modelContext' | 'fallback'`) and `toolHost.diagnostics.execMethod` (`'Tool.execute()' | 'executeTool()' | null`). Prefer `const { ready, dispose } = toolHost.mount([...])` (which registers tools, wires `waitForToolsUntil`, and automatically calls `close()` on `pagehide`/`beforeunload`) and always call `dispose()` / `toolHost.close()` on component teardown so internal `ToolSource` observers are aborted cleanly. When `SeeVisualResults: true`, returning `imageDataUrl` (`canvas.toDataURL('image/jpeg', 0.85)`) embeds the snapshot inline in `FunctionResponse.Parts` (`VisualResultInlineParts` default; set `VisualResultDelivery: VisualResultRealtimeVideo` only for legacy `{Video}` fallback):
 
 ```ts
 import { LiveSession, WebmcpToolHost, WebmcpToolError } from '@ghchinoy/livebridge';
 
 const toolHost = new WebmcpToolHost();
-const ready = toolHost.register([
+const mounted = toolHost.mount([
   {
     name: 'update_canvas',
     title: 'Update Canvas Diagram',
@@ -194,12 +195,20 @@ const ready = toolHost.register([
     },
   },
 ]);
-toolHost.waitForToolsUntil(ready);
+await mounted.ready;
 
-const session = new LiveSession({ mode: 'audio', toolHost });
-await session.connect({ endpoint: '/ws/live', advertisePageTools: true });
+const session = new LiveSession({
+  mode: 'audio',
+  toolHost,
+  workletUrl: '/pcm-processor.js', // Optional: strict CSP same-origin worklet
+});
+await session.connect({
+  endpoint: '/ws/live',
+  authConfigEndpoint: '/api/auth-config',
+  advertisePageTools: true,
+});
 // On component disconnectedCallback / unmount:
-// toolHost.unregisterAll();
+// mounted.dispose(); // Calls toolHost.close() (unregisters tools + aborts ToolSource observers)
 // session.disconnect();
 ```
 
@@ -211,48 +220,33 @@ await session.connect({ endpoint: '/ws/live', advertisePageTools: true });
 
 ## 4. Zero-Trust Auth (`livebridge/auth`) & Managed Agents (`livebridge/managedagent`)
 
-### A. Public / Cloud Run Zero-Trust Stack (`import "github.com/ghchinoy/livebridge/auth"`)
+### A. Zero-Trust Auth & DNS-Rebinding Guard (`auth.NewServerGuardFromEnv`)
 
-Browser `WebSocket` constructors cannot attach custom auth headers, so pair Google Cloud IAP (`IAPAuthenticator`) with single-use HMAC-SHA256 tickets (`TicketStore`), per-IP token buckets (`IPRateLimiter`), and concurrent session limits (`SessionCap`). For multi-instance Cloud Run deployments, inject a shared `TICKET_HMAC_SECRET` from Secret Manager (via `auth.NewTicketStoreFromEnv()`, or `auth.NewTicketStore(auth.TicketConfig{Secret: []byte(os.Getenv("TICKET_HMAC_SECRET"))})` when customizing TTL/limits) and deploy with `--session-affinity` so `POST /api/ticket` and `GET /ws/live?ticket=` land on the same instance:
+Prefer `auth.NewServerGuardFromEnv` over hand-wiring `IAPAuthenticator`, `TicketStore`, `IPRateLimiter`, `SessionCap`, `HostGuard`, and `LoopbackBootstrap` individually. It automatically selects `AuthModeIAPTicket` (Cloud Run with `IAP_AUDIENCE` + `TICKET_HMAC_SECRET`), `AuthModeIAP`, `AuthModeTicket`, or `AuthModeLoopback` (local `127.0.0.1` + one-time bootstrap URL). Always set `EnableAuthConfig: true` when browser clients use `authConfigEndpoint: '/api/auth-config'`, wrap the entire mux with `guard.GuardMux(mux)` (DNS-rebinding `421` defense including `/healthz`), and scope per-tenant state with `auth.OwnerKey(ctx)` / `auth.OwnerHash(ctx)` (consistent across IAP HTTP and ticket-upgraded WebSockets):
 
 ```go
-iapAuth, err := auth.NewIAPAuthenticatorFromEnv() // Reads IAP_AUDIENCE; verifies X-Goog-IAP-JWT-Assertion
-if err != nil {
-  log.Fatal(err)
-}
-tickets, err := auth.NewTicketStoreFromEnv() // Reads TICKET_HMAC_SECRET from Secret Manager; fails closed if unset
-if err != nil {
-  log.Fatal(err)
-}
-limiter := auth.NewIPRateLimiter(auth.RateLimitConfig{
-  RequestsPerMinute: 60,
-  Burst:             20,
-  TrustProxyHeaders: true, // Cloud Run / GCLB appends client IP at right of X-Forwarded-For
-  TrustedProxyHops:  1,
+guard, err := auth.NewServerGuardFromEnv(auth.ServerGuardConfig{
+  MaxConcurrentSessions: 32,
+  EnableAuthConfig:      true, // Exposes GET /api/auth-config for LiveSession authConfigEndpoint
 })
-capGuard := auth.NewSessionCap(50)
+if err != nil {
+  log.Fatal(err)
+}
+addr, err := guard.ResolveBindAddr(os.Getenv("PORT"))
+if err != nil {
+  log.Fatal(err)
+}
+guard.MountAuthRoutes(mux) // Mounts bootstrap/ticket/auth-config routes
+mux.Handle("GET /ws/live", guard.ProtectWS(wsHandler))
+guard.PrintStartupNotice(os.Stderr, "My Live App", addr)
 
-mux.Handle("POST /api/ticket", limiter.Middleware(tickets.IssueHandler(iapAuth)))
-mux.Handle("GET /ws/live", limiter.Middleware(
-  auth.Middleware(auth.AnyAuthenticator(iapAuth, tickets), capGuard.Middleware(wsHandler)),
-))
+srv := livebridge.NewHTTPServer(addr, guard.GuardMux(mux))
+log.Fatal(livebridge.RunHTTPServer(ctx, srv))
 ```
 
-### B. Localhost / CLI Companion Stack (`LoopbackAddr` + `HostGuard` + `LoopbackBootstrap`)
+For multi-instance Cloud Run deployments, inject a shared `TICKET_HMAC_SECRET` from Secret Manager and deploy with `--session-affinity` so `POST /api/ticket` and `GET /ws/live?ticket=` land on the same instance.
 
-Never bind local-first developer tools to `:8080` (`0.0.0.0`) without DNS-rebinding and process-boundary guards:
-
-```go
-addr := auth.LoopbackAddr(os.Getenv("PORT")) // "127.0.0.1:8080"
-hostGuard := auth.NewHostGuardFromEnv()      // Permits localhost, IP literals, *.ts.net, ALLOWED_HOSTS (421 otherwise)
-bootstrap := auth.NewLoopbackBootstrap(auth.LoopbackBootstrapConfig{})
-fmt.Fprintf(os.Stderr, "Open one-time session URL: %s\n", bootstrap.BootstrapURL("http://"+addr))
-
-secured := hostGuard.Middleware(bootstrap.Middleware(mux))
-log.Fatal(livebridge.NewHTTPServer(addr, secured).ListenAndServe())
-```
-
-### C. Stateful Sandbox Delegation (`import "github.com/ghchinoy/livebridge/managedagent"`)
+### B. Stateful Sandbox Delegation (`import "github.com/ghchinoy/livebridge/managedagent"`)
 
 Keep the `livebridge` voice/avatar server stateless and distroless while delegating code execution, chart generation, and 3rd-party API calls to Gemini Managed Agents:
 

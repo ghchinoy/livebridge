@@ -205,7 +205,11 @@ func (s *TicketStore) Issue(id Identity) (string, time.Time, error) {
 	storedID := id.clone()
 	storedID.Subject = sub
 	storedID.Email = payload.Email
-	storedID.Provider = "ticket"
+	if prov := strings.TrimSpace(id.Provider); prov != "" {
+		storedID.Provider = prov
+	} else {
+		storedID.Provider = "ticket"
+	}
 
 	s.mu.Lock()
 	s.sweepExpiredLocked(now, defaultTicketSweepLimit)

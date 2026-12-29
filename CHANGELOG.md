@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cross-Transport `auth.OwnerKey` Parity on WebSocket Tickets (`auth/ticket.go`, `examples/03-code-assistant`):** Preserved non-empty originating `Identity.Provider` (such as `"iap"`) inside `TicketStore.Issue` (defaulting to `"ticket"` only when `Identity.Provider` is empty) so `auth.OwnerKey(ctx)` and `auth.OwnerHash(ctx)` stay identical across IAP HTTP routes and ticket-upgraded WebSocket sessions; enabled `EnableAuthConfig: true` + `authConfigEndpoint: '/api/auth-config'` in `examples/03-code-assistant`.
+- **Docs, Skill & npm Discovery Polish (`README.md`, `doc.go`, `auth/doc.go`, `package.json`, `.agents/skills/livebridge/SKILL.md`, `examples/06-managed-agent/README.md`):** Corrected `LiveSession` `connect({ transport: 'webrtc' })` snippet, `pkg.go.dev` indexing URL, and `BIND_ADDR` docs; updated `SKILL.md` to teach `ServerGuard` (`GuardMux`, `EnableAuthConfig`, `OwnerKey`/`OwnerHash`), `browser.WorkletHandler()`, `RegisterJSON`/`Use`, and `WebmcpToolHost.mount()`/`close()`; added WebRTC/duplex/voice/realtime/typescript npm keywords and `v0.16`–`v0.17` GoDoc summaries.
+
 ## [0.17.0] - 2026-12-27
 
 ### Added

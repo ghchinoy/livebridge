@@ -1,0 +1,293 @@
+{
+  "version": "0.17.0",
+  "gitCommit": "0bbf321",
+  "goVersion": "go1.27.4",
+  "platform": "darwin/arm64",
+  "timestamp": "2026-12-29T21:43:15Z",
+  "footprint": {
+    "targets": [
+      {
+        "name": "benchmarks/raw-minimal-voice",
+        "files": 2,
+        "totalLines": 796,
+        "nonEmptyLines": 738,
+        "goLines": 455
+      },
+      {
+        "name": "examples/01-minimal-voice",
+        "files": 2,
+        "totalLines": 244,
+        "nonEmptyLines": 227,
+        "goLines": 80
+      },
+      {
+        "name": "examples/03-code-assistant",
+        "files": 3,
+        "totalLines": 917,
+        "nonEmptyLines": 860,
+        "goLines": 717
+      },
+      {
+        "name": "benchmarks/raw-duplex-webrtc",
+        "files": 2,
+        "totalLines": 1545,
+        "nonEmptyLines": 1454,
+        "goLines": 792
+      },
+      {
+        "name": "examples/05-duplex-webrtc",
+        "files": 2,
+        "totalLines": 807,
+        "nonEmptyLines": 753,
+        "goLines": 257
+      }
+    ],
+    "minimalVoiceReductionPct": 69,
+    "duplexWebRTCReductionPct": 48,
+    "duplexGoServerReductionPct": 68,
+    "browserBundleRawBytes": 127340,
+    "browserBundleGzipBytes": 32964,
+    "npmRuntimeDeps": 0
+  },
+  "guardrails": [
+    {
+      "name": "pre_dial_avatar_api_key_blocked",
+      "passed": true,
+      "durationMs": 0.01,
+      "detail": "ModeAvatar + BackendGeminiAPI rejected pre-dial (0 upstream dials)"
+    },
+    {
+      "name": "pre_dial_square_avatar_blocked",
+      "passed": true,
+      "durationMs": 0.06,
+      "detail": "1024x1024 square custom avatar rejected pre-dial (prevents 1007)"
+    },
+    {
+      "name": "pre_dial_invalid_vad_omitted",
+      "passed": true,
+      "durationMs": 0.24,
+      "detail": "Invalid VAD sensitivity strings omit empty AutomaticActivityDetection struct"
+    },
+    {
+      "name": "bridge_idle_ctx_shutdown",
+      "passed": true,
+      "durationMs": 0.19,
+      "detail": "Idle Bridge exited in 0.19ms with 1001 Going Away (vs 9m55s SessionCap)",
+      "metric": 0.19,
+      "metricUnit": "ms"
+    },
+    {
+      "name": "coordinator_cancel_active",
+      "passed": true,
+      "durationMs": 0,
+      "detail": "CancelActive returned in 0.00ms under hung remote Cancel (vs 5000ms blocking)",
+      "metricUnit": "ms"
+    },
+    {
+      "name": "server_guard_fail_closed",
+      "passed": true,
+      "durationMs": 0.1,
+      "detail": "non-loopback rejected=true, unauth=401, rebindHost=421"
+    },
+    {
+      "name": "oversized_page_tools_alloc",
+      "passed": true,
+      "durationMs": 0.01,
+      "detail": "100k invalid page tools allocated 5.5 KiB (cap \u003c 4096 KiB; pre-fix ~60,300 KiB)",
+      "metric": 5.55,
+      "metricUnit": "KiB"
+    }
+  ],
+  "benchmarks": [
+    {
+      "name": "BenchmarkMergeSessionSpecWithPolicy",
+      "samples": 1,
+      "nsPerOp": 153.4,
+      "bytesPerOp": 112,
+      "allocsPerOp": 3
+    },
+    {
+      "name": "BenchmarkBuildConnectConfig_Audio",
+      "samples": 1,
+      "nsPerOp": 1075,
+      "bytesPerOp": 1376,
+      "allocsPerOp": 23
+    },
+    {
+      "name": "BenchmarkDeclarationsFromPageTools_Oversized100k",
+      "samples": 1,
+      "nsPerOp": 16962,
+      "bytesPerOp": 14413,
+      "allocsPerOp": 173
+    },
+    {
+      "name": "BenchmarkParseImageDimensions_PNG",
+      "samples": 1,
+      "nsPerOp": 1600,
+      "bytesPerOp": 5280,
+      "allocsPerOp": 5
+    },
+    {
+      "name": "BenchmarkSniffMP4/64KiB",
+      "samples": 1,
+      "nsPerOp": 554.9,
+      "bytesPerOp": 210,
+      "allocsPerOp": 11
+    },
+    {
+      "name": "BenchmarkSniffMP4/256KiB",
+      "samples": 1,
+      "nsPerOp": 552,
+      "bytesPerOp": 210,
+      "allocsPerOp": 11
+    },
+    {
+      "name": "BenchmarkSniffMP4/1MiB",
+      "samples": 1,
+      "nsPerOp": 532.2,
+      "bytesPerOp": 210,
+      "allocsPerOp": 11
+    },
+    {
+      "name": "BenchmarkSniffMP4/4MiB",
+      "samples": 1,
+      "nsPerOp": 588.6,
+      "bytesPerOp": 210,
+      "allocsPerOp": 11
+    },
+    {
+      "name": "BenchmarkValidRealtimeAudioMIME/lowercase",
+      "samples": 1,
+      "nsPerOp": 40.69,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    {
+      "name": "BenchmarkValidRealtimeAudioMIME/mixed_case",
+      "samples": 1,
+      "nsPerOp": 58.05,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    {
+      "name": "BenchmarkValidRealtimeAudioMIME/parameterless",
+      "samples": 1,
+      "nsPerOp": 17.48,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    {
+      "name": "BenchmarkValidRealtimeAudioMIME/multi_param",
+      "samples": 1,
+      "nsPerOp": 40.53,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    {
+      "name": "BenchmarkParsePCMSampleRate/lowercase",
+      "samples": 1,
+      "nsPerOp": 37.69,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    {
+      "name": "BenchmarkParsePCMSampleRate/mixed_case",
+      "samples": 1,
+      "nsPerOp": 50.52,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    {
+      "name": "BenchmarkParsePCMSampleRate/multi_param",
+      "samples": 1,
+      "nsPerOp": 27.52,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    {
+      "name": "BenchmarkTicketStore_IssueAndConsume",
+      "samples": 1,
+      "nsPerOp": 4029,
+      "bytesPerOp": 2536,
+      "allocsPerOp": 29
+    },
+    {
+      "name": "BenchmarkTicketStore_Issue_10kExpiredBurst",
+      "samples": 1,
+      "nsPerOp": 5386,
+      "bytesPerOp": 2327,
+      "allocsPerOp": 29
+    },
+    {
+      "name": "BenchmarkIPRateLimiter_Allow",
+      "samples": 1,
+      "nsPerOp": 81.39,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    {
+      "name": "BenchmarkArtifactStore_Put/1MiB",
+      "samples": 1,
+      "nsPerOp": 129455,
+      "bytesPerOp": 1048592,
+      "allocsPerOp": 1
+    },
+    {
+      "name": "BenchmarkArtifactStore_Put/10MiB",
+      "samples": 1,
+      "nsPerOp": 815540,
+      "bytesPerOp": 10485765,
+      "allocsPerOp": 1
+    },
+    {
+      "name": "BenchmarkArtifactStore_Handler/HEAD_1MiB",
+      "samples": 1,
+      "nsPerOp": 344.6,
+      "bytesPerOp": 88,
+      "allocsPerOp": 6
+    },
+    {
+      "name": "BenchmarkArtifactStore_Handler/GET_1MiB",
+      "samples": 1,
+      "nsPerOp": 373.1,
+      "bytesPerOp": 88,
+      "allocsPerOp": 6
+    },
+    {
+      "name": "BenchmarkArtifactStore_Handler/HEAD_10MiB",
+      "samples": 1,
+      "nsPerOp": 307.2,
+      "bytesPerOp": 88,
+      "allocsPerOp": 6
+    },
+    {
+      "name": "BenchmarkArtifactStore_Handler/GET_10MiB",
+      "samples": 1,
+      "nsPerOp": 304.6,
+      "bytesPerOp": 88,
+      "allocsPerOp": 6
+    },
+    {
+      "name": "BenchmarkArtifactStore_List/32x1MiB",
+      "samples": 1,
+      "nsPerOp": 1045,
+      "bytesPerOp": 5376,
+      "allocsPerOp": 1
+    },
+    {
+      "name": "BenchmarkArtifactStore_List/32x10MiB",
+      "samples": 1,
+      "nsPerOp": 1850,
+      "bytesPerOp": 5376,
+      "allocsPerOp": 1
+    }
+  ],
+  "browser": {
+    "filesPassed": 11,
+    "testsPassed": 129,
+    "testsFailed": 0,
+    "durationMs": 5433.06,
+    "fmp4Tests": 11,
+    "fmp4DurationMs": 3043.1
+  }
+}
