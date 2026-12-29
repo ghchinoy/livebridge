@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-29
+
 ### Fixed
 
 - **Cross-Transport `auth.OwnerKey` Parity on WebSocket Tickets (`auth/ticket.go`, `examples/03-code-assistant`):** Preserved non-empty originating `Identity.Provider` (such as `"iap"`) inside `TicketStore.Issue` (defaulting to `"ticket"` only when `Identity.Provider` is empty) so `auth.OwnerKey(ctx)` and `auth.OwnerHash(ctx)` stay identical across IAP HTTP routes and ticket-upgraded WebSocket sessions; enabled `EnableAuthConfig: true` + `authConfigEndpoint: '/api/auth-config'` in `examples/03-code-assistant`.
@@ -510,6 +512,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.17.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.17.1
 [0.17.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.17.0
 [0.16.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.16.0
 [0.15.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.15.0
