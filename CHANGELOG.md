@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Composable HTTP CSRF Middleware (`security.go`):** Exported `(*OriginPolicy).ProtectMutation(requireJSON, next)` enforcing `Origin`/`Sec-Fetch-Site` validation (`403`), `Vary: Origin`, and optional `application/json` content-type validation (`415`) on state-changing HTTP routes.
+- **Single-Call WebRTC Mount & `TransformSpec` Diagnostics (`interactions/handler.go`):** Exported `interactions.MountWebRTC(mux, basePath, handler)` to register both `<base>` and `<base>/` in one call, and surfaced bounded `TransformSpec` error reasons in server logs and HTTP `400` responses.
+- **Zero-Dependency Typed Go Tool Registration (`tools_typed.go`):** Exported `livebridge.RegisterTyped[In, Out]` and `livebridge.RegisterTypedSpec[In, Out]` deriving JSON Schema directly from Go struct tags (`json`, `description`/`jsonschema_description`, `enum`, `omitempty`) via stdlib `reflect`.
+- **`LiveSession` Mic-Preserving Reconnect & `VisualHudChannel` Speech Gating (`ts/live-session.ts`, `ts/live-webrtc.ts`, `ts/visual-hud.ts`):** Added `LiveSession.disconnect({ preserveMic: true })` + `LiveWebRTCTransport.detachMicStream()` for automatic mic reuse across two-layer WebRTC reconnects, and added `deferWhileSpeaking` / `rmsThreshold` speech gating (auto-fed by `LiveSession`'s RMS stream) on `VisualHudChannel`.
+
+### Fixed
+
+- **WebRTC StrictMode Mic Leak, Connect Error Propagation & Autoplay Diagnostics (`ts/live-webrtc.ts`):** Added cancellation guards immediately after `getUserMedia()` so unmounting while mic capture is pending stops tracks cleanly, propagated `connect()` errors to callers after `onWarning`/`finalize`, and surfaced `audioEl.play()` autoplay rejections via `onWarning`.
+- **`LiveSocketClient` Endpoint Normalization & `fetchAuthConfig` HTML Fallback (`ts/live-socket.ts`, `ts/auth.ts`):** Accepted full `ws://`/`wss://`/`http://`/`https://` URLs and slashless relative paths in `LiveSocketClient.resolveEndpointUrl`, and returned `{ ticketAuth: false }` when `/api/auth-config` yields an HTML fallback page instead of throwing a raw JSON parse error.
+
+### Security
+
+- **`managedagent.ArtifactStore` Per-Owner Isolation (`managedagent/coordinator.go`):** Scoped artifact FIFO eviction and HTTP `GET`/`HEAD` authorization by `auth.OwnerKey(ctx)` (automatically stamped by `Coordinator` on authenticated sessions), preventing cross-user artifact reads and cross-user FIFO eviction under multi-user IAP.
+
 ## [0.17.1] - 2026-12-29
 
 ### Fixed

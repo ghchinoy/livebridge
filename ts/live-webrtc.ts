@@ -389,6 +389,7 @@ export class LiveWebRTCTransport implements LiveTransport {
       this.status = 'Error connecting';
       this.options.onWarning?.(`WebRTC connection failed: ${errMessage(err)}`);
       this.finalize('Error connecting');
+      throw err;
     }
   }
 
@@ -421,7 +422,12 @@ export class LiveWebRTCTransport implements LiveTransport {
       const el = this.ensureAudioElement();
       el.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
       el.muted = this.muted;
-      void el.play?.().catch(() => {});
+      void el.play?.().catch((err: unknown) => {
+        if (gen !== this.generation || this.finalized) return;
+        this.options.onWarning?.(
+          `Remote audio playback blocked: ${errMessage(err)}`,
+        );
+      });
     });
     pc.addEventListener('connectionstatechange', () => {
       if (gen !== this.generation) return;
@@ -432,18 +438,23 @@ export class LiveWebRTCTransport implements LiveTransport {
       }
     });
 
-    await this.attachMic(pc);
+    await this.attachMic(pc, token, gen);
+    if (token !== this.connectToken || gen !== this.generation) return;
     if (this.settings.videoTransceiver !== false) {
       const tr = pc.addTransceiver('video', { direction: 'sendonly' });
       this.videoSender = tr.sender;
       if (this.videoTrack) {
         await tr.sender.replaceTrack(this.videoTrack);
+        if (token !== this.connectToken || gen !== this.generation) return;
       }
     }
 
     const offer = await pc.createOffer();
+    if (token !== this.connectToken || gen !== this.generation) return;
     await pc.setLocalDescription(offer);
+    if (token !== this.connectToken || gen !== this.generation) return;
     await this.waitForIce(pc);
+    if (token !== this.connectToken || gen !== this.generation) return;
     const offerSdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
 
     const answer = await exchange(offerSdp);
@@ -956,7 +967,11 @@ export class LiveWebRTCTransport implements LiveTransport {
 
   // ---- Media ---------------------------------------------------------------
 
-  private async attachMic(pc: RTCPeerConnection): Promise<void> {
+  private async attachMic(
+    pc: RTCPeerConnection,
+    token: number,
+    gen: number,
+  ): Promise<void> {
     if (this.settings.captureMic === false) {
       pc.addTransceiver('audio', { direction: 'recvonly' });
       return;
@@ -971,13 +986,26 @@ export class LiveWebRTCTransport implements LiveTransport {
             this.settings.getUserMedia ??
             ((c: MediaStreamConstraints) =>
               navigator.mediaDevices.getUserMedia(c));
-          this.micStream = await getUserMedia({
+          const acquired = await getUserMedia({
             audio: {
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,
             },
           });
+          // Guard against disconnect/unmount while getUserMedia was pending
+          // (e.g. React StrictMode double-mount) so tracks never leak live.
+          if (
+            token !== this.connectToken ||
+            gen !== this.generation ||
+            this.finalized
+          ) {
+            if (this.settings.stopMicTracksOnDisconnect ?? true) {
+              for (const t of acquired.getTracks()) t.stop();
+            }
+            return;
+          }
+          this.micStream = acquired;
           this.ownsMicStream = true;
         }
         this.micTrack = this.micStream.getAudioTracks()[0] ?? null;
@@ -1280,6 +1308,28 @@ export class LiveWebRTCTransport implements LiveTransport {
         // already closed
       }
     }
+  }
+
+  /**
+   * Detaches and returns the currently active microphone `MediaStream` without
+   * stopping its tracks, so callers (including `LiveSession.disconnect({
+   * preserveMic: true })`) can reuse live tracks across two-layer reconnects.
+   */
+  detachMicStream(): MediaStream | null {
+    const stream = this.micStream;
+    if (this.rmsTimer !== null) {
+      clearInterval(this.rmsTimer);
+      this.rmsTimer = null;
+      this.emitRms(0);
+    }
+    if (this.audioContext) {
+      void this.audioContext.close().catch(() => {});
+      this.audioContext = null;
+    }
+    this.micStream = null;
+    this.micTrack = null;
+    this.ownsMicStream = false;
+    return stream;
   }
 
   private releaseMic(): void {

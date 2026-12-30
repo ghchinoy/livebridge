@@ -35,6 +35,7 @@ import (
 	"google.golang.org/genai/interactions/models/interactions"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 const (
@@ -80,32 +81,44 @@ type Artifact struct {
 	Data          []byte    `json:"-"`
 	SizeBytes     int       `json:"sizeBytes"`
 	CreatedAt     time.Time `json:"createdAt"`
+	// OwnerKey optionally binds this artifact to an authenticated principal
+	// (such as auth.OwnerKey(ctx)). When non-empty (and not "anonymous"),
+	// ArtifactStore isolates FIFO eviction per owner and ArtifactStore.Handler
+	// rejects cross-owner reads with 404 Not Found.
+	OwnerKey string `json:"-"`
 }
 
 // ArtifactStore is a concurrency-safe, bounded in-memory FIFO store and HTTP
 // handler for visual sandbox artifacts. It may be used per-session via
 // [Coordinator] or shared across sessions on a single HTTP route.
+//
+// When artifacts carry a non-empty OwnerKey (stamped automatically by
+// [Coordinator] from authenticated request contexts via auth.OwnerKey), both
+// bounded FIFO eviction and HTTP read authorization are isolated per owner.
 type ArtifactStore struct {
-	mu       sync.RWMutex
-	maxItems int
-	order    []string
-	items    map[string]Artifact
+	mu         sync.RWMutex
+	maxItems   int
+	order      []string
+	ownerOrder map[string][]string
+	items      map[string]Artifact
 }
 
 // NewArtifactStore creates a bounded in-memory artifact store retaining at most
-// maxItems artifacts (defaulting to [DefaultMaxArtifacts] when maxItems <= 0).
+// maxItems artifacts per owner (defaulting to [DefaultMaxArtifacts] when
+// maxItems <= 0).
 func NewArtifactStore(maxItems int) *ArtifactStore {
 	if maxItems <= 0 {
 		maxItems = DefaultMaxArtifacts
 	}
 	return &ArtifactStore{
-		maxItems: maxItems,
-		items:    make(map[string]Artifact, maxItems),
+		maxItems:   maxItems,
+		ownerOrder: make(map[string][]string),
+		items:      make(map[string]Artifact, maxItems),
 	}
 }
 
 // Put stores art in the bounded ring buffer, assigning a random unguessable ID
-// when art.ID is empty and evicting the oldest entry when full.
+// when art.ID is empty and evicting the oldest entry for art.OwnerKey when full.
 //
 // Put defensively clones art.Data on ingress so subsequent caller mutations do
 // not affect stored bytes. The returned Artifact.Data slice is a read-only view
@@ -118,21 +131,53 @@ func (s *ArtifactStore) Put(art Artifact) Artifact {
 	if art.CreatedAt.IsZero() {
 		art.CreatedAt = time.Now().UTC()
 	}
+	art.OwnerKey = strings.TrimSpace(art.OwnerKey)
 	art.Data = bytesClone(art.Data)
 	art.SizeBytes = len(art.Data)
 
 	s.mu.Lock()
-	if _, exists := s.items[art.ID]; !exists {
-		if len(s.order) >= s.maxItems {
-			evictID := s.order[0]
-			s.order = s.order[1:]
+	if prev, exists := s.items[art.ID]; !exists {
+		owner := art.OwnerKey
+		q := s.ownerOrder[owner]
+		if len(q) >= s.maxItems {
+			evictID := q[0]
+			q = q[1:]
 			delete(s.items, evictID)
+			s.removeFromGlobalOrderLocked(evictID)
 		}
+		s.ownerOrder[owner] = append(q, art.ID)
 		s.order = append(s.order, art.ID)
+	} else if prev.OwnerKey != art.OwnerKey {
+		s.removeFromOwnerOrderLocked(prev.OwnerKey, art.ID)
+		s.ownerOrder[art.OwnerKey] = append(s.ownerOrder[art.OwnerKey], art.ID)
 	}
 	s.items[art.ID] = art
 	s.mu.Unlock()
 	return art
+}
+
+func (s *ArtifactStore) removeFromGlobalOrderLocked(id string) {
+	for i, existing := range s.order {
+		if existing == id {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			return
+		}
+	}
+}
+
+func (s *ArtifactStore) removeFromOwnerOrderLocked(owner, id string) {
+	q := s.ownerOrder[owner]
+	for i, existing := range q {
+		if existing == id {
+			q = append(q[:i], q[i+1:]...)
+			if len(q) == 0 {
+				delete(s.ownerOrder, owner)
+			} else {
+				s.ownerOrder[owner] = q
+			}
+			return
+		}
+	}
 }
 
 // Get retrieves an artifact by ID, returning a defensive copy of Artifact.Data
@@ -205,6 +250,12 @@ func (s *ArtifactStore) Handler() http.Handler {
 		if !ok || len(art.Data) == 0 {
 			http.NotFound(w, r)
 			return
+		}
+		if art.OwnerKey != "" && art.OwnerKey != "anonymous" {
+			if auth.OwnerKey(r.Context()) != art.OwnerKey {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		h := w.Header()
 		h.Set("Content-Type", art.MIMEType)
@@ -813,6 +864,10 @@ func (c *Coordinator) runPreparedJob(
 
 	var stored Artifact
 	if len(res.ArtifactBytes) > 0 && livebridge.RealtimeVideoMIMETypes[res.ArtifactMIME] {
+		ownerKey := ""
+		if _, hasIdentity := auth.IdentityFromContext(c.baseCtx); hasIdentity {
+			ownerKey = auth.OwnerKey(c.baseCtx)
+		}
 		stored = c.store.Put(Artifact{
 			JobID:         jobID,
 			InteractionID: res.InteractionID,
@@ -820,6 +875,7 @@ func (c *Coordinator) runPreparedJob(
 			Path:          res.ArtifactPath,
 			MIMEType:      res.ArtifactMIME,
 			Data:          res.ArtifactBytes,
+			OwnerKey:      ownerKey,
 		})
 		artURL := c.artifactURL(stored.ID)
 		c.emitBrowserJSON(map[string]any{

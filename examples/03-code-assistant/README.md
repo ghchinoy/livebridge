@@ -24,7 +24,7 @@ export GOOGLE_CLOUD_PROJECT="your-gcp-project"
 WORKSPACE_ROOT="../.." go run .
 ```
 
-Open <http://localhost:8083>, click **Connect**, and try asking:
+Open the one-time loopback bootstrap URL printed to stderr (for example `http://127.0.0.1:8083/?bootstrap=<token>`), click **Connect**, and try asking:
 - *"List the files in the root directory and explain what `handler.go` does."*
 - *"Generate an architecture diagram showing how `Bridge`, `ToolRunner`, and `AlertBus` interact."*
 

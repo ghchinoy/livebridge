@@ -54,6 +54,16 @@ export interface VisualHudOptions {
   jpegQualities?: number[];
   /** Continuous-mode and default burst interval in ms (default 1000). */
   intervalMs?: number;
+  /**
+   * When true, non-urgent `sendBurst()` cues wait until the caller's reported
+   * microphone RMS (`updateMicRms(rms)`) drops at or below `rmsThreshold`
+   * (default `0.025`), preventing cue cards from colliding with active user
+   * speech (Exp 36 guardrail). Urgent cues (`urgent: true` or `kind: 'alert'`)
+   * always dispatch immediately.
+   */
+  deferWhileSpeaking?: boolean;
+  /** Microphone RMS ceiling above which non-urgent bursts defer (default 0.025). */
+  rmsThreshold?: number;
   /** Invoked when a card cannot be rendered under the byte ceiling. */
   onWarning?: (message: string) => void;
 }
@@ -129,12 +139,21 @@ export class VisualHudChannel {
 
   private readonly sender: HudFrameSender;
   private readonly qualities: number[];
+  private readonly deferWhileSpeaking: boolean;
+  private readonly rmsThreshold: number;
   private readonly onWarning?: (message: string) => void;
   private canvas: HTMLCanvasElement | null = null;
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private burstToken = 0;
   private burstTimer: ReturnType<typeof setTimeout> | null = null;
   private burstResolve: (() => void) | null = null;
+  private latestRms = 0;
+  private deferredBursts: Array<{
+    cue: HudCue;
+    options: HudBurstOptions;
+    resolve: (sent: number) => void;
+  }> = [];
+  private flushingDeferred = false;
   private continuousCue: HudCue | null = null;
   private continuousFrame: string | null = null;
 
@@ -145,11 +164,31 @@ export class VisualHudChannel {
     this.height = options.height ?? 360;
     this.maxBytes = options.maxBytes ?? DEFAULT_HUD_MAX_BYTES;
     this.intervalMs = options.intervalMs ?? 1000;
+    this.deferWhileSpeaking = options.deferWhileSpeaking === true;
+    this.rmsThreshold = options.rmsThreshold ?? 0.025;
     this.qualities =
       options.jpegQualities && options.jpegQualities.length > 0
         ? [...options.jpegQualities]
         : [0.72, 0.5];
     this.onWarning = options.onWarning;
+  }
+
+  /**
+   * Feeds the latest local microphone RMS level in `[0, 1]`. Wired
+   * automatically by `LiveSession.createHudChannel()`. When `deferWhileSpeaking`
+   * is enabled and RMS drops at or below `rmsThreshold`, any queued non-urgent
+   * bursts flush automatically in FIFO order.
+   */
+  updateMicRms(rms: number): void {
+    this.latestRms = Number.isFinite(rms) ? Math.max(0, rms) : 0;
+    if (
+      this.deferWhileSpeaking &&
+      this.latestRms <= this.rmsThreshold &&
+      this.deferredBursts.length > 0 &&
+      !this.flushingDeferred
+    ) {
+      void this.flushDeferredBursts();
+    }
   }
 
   /** True while continuous mode (`start`) is running. */
@@ -249,6 +288,39 @@ export class VisualHudChannel {
    * `start`, or `stop` cancels a burst in flight.
    */
   async sendBurst(cue: HudCue, options: HudBurstOptions = {}): Promise<number> {
+    if (
+      this.deferWhileSpeaking &&
+      !isUrgent(cue) &&
+      this.latestRms > this.rmsThreshold
+    ) {
+      return new Promise<number>((resolve) => {
+        this.deferredBursts.push({ cue, options, resolve });
+      });
+    }
+    return this.executeBurst(cue, options);
+  }
+
+  private async flushDeferredBursts(): Promise<void> {
+    if (this.flushingDeferred) return;
+    this.flushingDeferred = true;
+    try {
+      while (
+        this.deferredBursts.length > 0 &&
+        this.latestRms <= this.rmsThreshold
+      ) {
+        const next = this.deferredBursts.shift()!;
+        const sent = await this.executeBurst(next.cue, next.options);
+        next.resolve(sent);
+      }
+    } finally {
+      this.flushingDeferred = false;
+    }
+  }
+
+  private async executeBurst(
+    cue: HudCue,
+    options: HudBurstOptions = {},
+  ): Promise<number> {
     const frames = Math.max(1, options.frames ?? 3);
     const gap = Math.max(0, options.intervalMs ?? this.intervalMs);
     this.cancelBurst();
@@ -292,7 +364,7 @@ export class VisualHudChannel {
     }
   }
 
-  /** Stops continuous mode and cancels any burst in flight. */
+  /** Stops continuous mode, cancels any burst in flight, and clears deferred cues. */
   stop(): void {
     if (this.intervalId !== null) {
       clearInterval(this.intervalId);
@@ -300,6 +372,9 @@ export class VisualHudChannel {
     }
     this.continuousCue = null;
     this.continuousFrame = null;
+    while (this.deferredBursts.length > 0) {
+      this.deferredBursts.shift()!.resolve(0);
+    }
     this.cancelBurst();
   }
 

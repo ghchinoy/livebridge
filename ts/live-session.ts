@@ -275,6 +275,7 @@ export class LiveSession extends EventTarget {
   private onFirstVideoChunkCb: (() => void) | undefined;
   private readonly inFlightPageTools = new Map<string, AbortController>();
   private readonly hudChannels = new Set<VisualHudChannel>();
+  private preservedMicStream: MediaStream | null = null;
   private connectGeneration = 0;
   private preConnectStatus = '';
   private ticketAbortController: AbortController | null = null;
@@ -512,6 +513,9 @@ export class LiveSession extends EventTarget {
 
   private handleRmsLevel(rms: number): void {
     this.micRms = rms;
+    for (const channel of this.hudChannels) {
+      channel.updateMicRms(rms);
+    }
     this.initOpts.onRmsLevel?.(rms);
     this.dispatchEvent(new CustomEvent<number>('rms', { detail: rms }));
   }
@@ -578,19 +582,30 @@ export class LiveSession extends EventTarget {
 
     const targetKind = this.resolveTransportKind(options);
     if (targetKind === 'webrtc') {
+      const reusableMic =
+        options.webrtc?.micStream ??
+        (this.preservedMicStream &&
+        this.preservedMicStream
+          .getAudioTracks()
+          .some((t) => t.readyState !== 'ended')
+          ? this.preservedMicStream
+          : undefined);
       if (
         this.activeTransport.kind !== 'webrtc' ||
-        options.webrtc !== undefined
+        options.webrtc !== undefined ||
+        reusableMic !== undefined
       ) {
         this.activeTransport.cleanup();
         this.activeTransport = new LiveWebRTCTransport({
           ...options.webrtc,
+          ...(reusableMic !== undefined ? { micStream: reusableMic } : {}),
           onRmsLevel,
           onUsage,
           onStep,
         });
       }
     } else if (this.activeTransport.kind !== 'websocket') {
+      this.releasePreservedMic();
       this.activeTransport.cleanup();
       this.activeTransport = this.socketTransport;
     }
@@ -1098,15 +1113,44 @@ export class LiveSession extends EventTarget {
     this.preConnectStatus = '';
     this.abortTicketFetch();
     this.stopHudChannels();
+    this.releasePreservedMic();
     this.activeTransport.terminate();
   }
 
-  disconnect(): void {
+  /**
+   * Disconnects the active transport and stops media. Pass
+   * `{ preserveMic: true }` during planned two-layer WebRTC reconnects to keep
+   * the active microphone `MediaStream` live and automatically reattach it on
+   * the next `connect({ transport: 'webrtc' })` call.
+   */
+  disconnect(options?: { preserveMic?: boolean }): void {
     this.connectGeneration++;
     this.preConnectStatus = '';
     this.abortTicketFetch();
     this.stopHudChannels();
+    if (
+      options?.preserveMic &&
+      this.activeTransport instanceof LiveWebRTCTransport
+    ) {
+      const detached = this.activeTransport.detachMicStream();
+      if (detached) {
+        if (this.preservedMicStream && this.preservedMicStream !== detached) {
+          this.releasePreservedMic();
+        }
+        this.preservedMicStream = detached;
+      }
+    } else {
+      this.releasePreservedMic();
+    }
     this.activeTransport.disconnect();
+  }
+
+  private releasePreservedMic(): void {
+    if (!this.preservedMicStream) return;
+    for (const track of this.preservedMicStream.getTracks()) {
+      track.stop();
+    }
+    this.preservedMicStream = null;
   }
 
   private async resolveAuthConfig(

@@ -459,8 +459,16 @@ export class LiveSocketClient {
   }
 
   private resolveEndpointUrl(endpoint = '/ws'): string {
+    const trimmed = endpoint.trim() || '/ws';
+    if (/^wss?:\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+    if (/^https?:\/\//i.test(trimmed)) {
+      return trimmed.replace(/^http/i, 'ws');
+    }
+    const path = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${wsProtocol}//${window.location.host}${endpoint}`;
+    return `${wsProtocol}//${window.location.host}${path}`;
   }
 
   private handleJsonMessage(msg: Record<string, unknown>): void {

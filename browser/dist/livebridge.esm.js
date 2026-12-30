@@ -10,14 +10,20 @@ async function n(e = t, n) {
 	});
 	if (i.status === 404) return { ticketAuth: !1 };
 	if (!i.ok) throw Error(`Auth config request failed (${i.status}).`);
-	let a = await i.json();
-	if (!a || typeof a != "object" || Array.isArray(a)) throw Error("Auth config response must be a JSON object.");
-	let o = a, s = o.ticketAuth === !0, c = typeof o.mode == "string" && o.mode.trim() ? o.mode.trim() : void 0, l = typeof o.ticketEndpoint == "string" && o.ticketEndpoint.trim() ? o.ticketEndpoint.trim() : void 0, u = typeof o.ticketQueryParam == "string" && o.ticketQueryParam.trim() ? o.ticketQueryParam.trim() : void 0;
+	let a = (i.headers.get("content-type") ?? "").toLowerCase(), o;
+	if (a.includes("text/html")) return { ticketAuth: !1 };
+	try {
+		o = await i.json();
+	} catch {
+		throw Error(`Auth config response was not valid JSON${a ? ` (content-type: ${a})` : ""}.`);
+	}
+	if (!o || typeof o != "object" || Array.isArray(o)) throw Error("Auth config response must be a JSON object.");
+	let s = o, c = s.ticketAuth === !0, l = typeof s.mode == "string" && s.mode.trim() ? s.mode.trim() : void 0, u = typeof s.ticketEndpoint == "string" && s.ticketEndpoint.trim() ? s.ticketEndpoint.trim() : void 0, d = typeof s.ticketQueryParam == "string" && s.ticketQueryParam.trim() ? s.ticketQueryParam.trim() : void 0;
 	return {
-		ticketAuth: s,
-		...c === void 0 ? {} : { mode: c },
-		...l === void 0 ? {} : { ticketEndpoint: l },
-		...u === void 0 ? {} : { ticketQueryParam: u }
+		ticketAuth: c,
+		...l === void 0 ? {} : { mode: l },
+		...u === void 0 ? {} : { ticketEndpoint: u },
+		...d === void 0 ? {} : { ticketQueryParam: d }
 	};
 }
 var r = class extends Error {
@@ -804,7 +810,11 @@ var D = class {
 		}
 	}
 	resolveEndpointUrl(e = "/ws") {
-		return `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${e}`;
+		let t = e.trim() || "/ws";
+		if (/^wss?:\/\//i.test(t)) return t;
+		if (/^https?:\/\//i.test(t)) return t.replace(/^http/i, "ws");
+		let n = t.startsWith("/") ? t : `/${t}`;
+		return `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${n}`;
 	}
 	handleJsonMessage(e) {
 		let t = e.type;
@@ -1070,7 +1080,10 @@ function de(e, t, n, r) {
 }
 var et = class {
 	constructor(e, t = {}) {
-		this.lastQuality = 0, this.lastBytes = 0, this.canvas = null, this.intervalId = null, this.burstToken = 0, this.burstTimer = null, this.burstResolve = null, this.continuousCue = null, this.continuousFrame = null, this.sender = e, this.streamId = t.streamId ?? "hud", this.width = t.width ?? 640, this.height = t.height ?? 360, this.maxBytes = t.maxBytes ?? 46e3, this.intervalMs = t.intervalMs ?? 1e3, this.qualities = t.jpegQualities && t.jpegQualities.length > 0 ? [...t.jpegQualities] : [.72, .5], this.onWarning = t.onWarning;
+		this.lastQuality = 0, this.lastBytes = 0, this.canvas = null, this.intervalId = null, this.burstToken = 0, this.burstTimer = null, this.burstResolve = null, this.latestRms = 0, this.deferredBursts = [], this.flushingDeferred = !1, this.continuousCue = null, this.continuousFrame = null, this.sender = e, this.streamId = t.streamId ?? "hud", this.width = t.width ?? 640, this.height = t.height ?? 360, this.maxBytes = t.maxBytes ?? 46e3, this.intervalMs = t.intervalMs ?? 1e3, this.deferWhileSpeaking = t.deferWhileSpeaking === !0, this.rmsThreshold = t.rmsThreshold ?? .025, this.qualities = t.jpegQualities && t.jpegQualities.length > 0 ? [...t.jpegQualities] : [.72, .5], this.onWarning = t.onWarning;
+	}
+	updateMicRms(e) {
+		this.latestRms = Number.isFinite(e) ? Math.max(0, e) : 0, this.deferWhileSpeaking && this.latestRms <= this.rmsThreshold && this.deferredBursts.length > 0 && !this.flushingDeferred && this.flushDeferredBursts();
 	}
 	get isActive() {
 		return this.intervalId !== null;
@@ -1116,6 +1129,28 @@ var et = class {
 		return t !== null && this.sender(t, this.streamId) === !0;
 	}
 	async sendBurst(e, t = {}) {
+		return this.deferWhileSpeaking && !ue(e) && this.latestRms > this.rmsThreshold ? new Promise((n) => {
+			this.deferredBursts.push({
+				cue: e,
+				options: t,
+				resolve: n
+			});
+		}) : this.executeBurst(e, t);
+	}
+	async flushDeferredBursts() {
+		if (!this.flushingDeferred) {
+			this.flushingDeferred = !0;
+			try {
+				for (; this.deferredBursts.length > 0 && this.latestRms <= this.rmsThreshold;) {
+					let e = this.deferredBursts.shift(), t = await this.executeBurst(e.cue, e.options);
+					e.resolve(t);
+				}
+			} finally {
+				this.flushingDeferred = !1;
+			}
+		}
+	}
+	async executeBurst(e, t = {}) {
 		let n = Math.max(1, t.frames ?? 3), r = Math.max(0, t.intervalMs ?? this.intervalMs);
 		this.cancelBurst();
 		let i = ++this.burstToken, a = this.renderJpeg(e);
@@ -1132,7 +1167,8 @@ var et = class {
 		this.cancelBurst(), this.continuousCue = e, this.continuousFrame = this.renderJpeg(e), this.pushContinuous(), this.intervalId === null && (this.intervalId = setInterval(() => this.pushContinuous(), this.intervalMs));
 	}
 	stop() {
-		this.intervalId !== null && (clearInterval(this.intervalId), this.intervalId = null), this.continuousCue = null, this.continuousFrame = null, this.cancelBurst();
+		for (this.intervalId !== null && (clearInterval(this.intervalId), this.intervalId = null), this.continuousCue = null, this.continuousFrame = null; this.deferredBursts.length > 0;) this.deferredBursts.shift().resolve(0);
+		this.cancelBurst();
 	}
 	dispose() {
 		this.stop();
@@ -1280,7 +1316,7 @@ var H = class {
 			this.legCount = 1, this.status = this.isConnected ? "Connected" : "Negotiating...", this.options.onStateChange?.();
 		} catch (e) {
 			if (t !== this.connectToken) return;
-			this.status = "Error connecting", this.options.onWarning?.(`WebRTC connection failed: ${V(e)}`), this.finalize("Error connecting");
+			throw this.status = "Error connecting", this.options.onWarning?.(`WebRTC connection failed: ${V(e)}`), this.finalize("Error connecting"), e;
 		}
 	}
 	async openPeer(e, t) {
@@ -1292,15 +1328,18 @@ var H = class {
 		}), n.addEventListener("track", (e) => {
 			if (r !== this.generation || e.track.kind !== "audio") return;
 			let t = this.ensureAudioElement();
-			t.srcObject = e.streams[0] ?? new MediaStream([e.track]), t.muted = this.muted, t.play?.().catch(() => {});
+			t.srcObject = e.streams[0] ?? new MediaStream([e.track]), t.muted = this.muted, t.play?.().catch((e) => {
+				r !== this.generation || this.finalized || this.options.onWarning?.(`Remote audio playback blocked: ${V(e)}`);
+			});
 		}), n.addEventListener("connectionstatechange", () => {
 			r === this.generation && (n.connectionState === "failed" ? this.handleUnexpectedDrop("WebRTC connection failed.") : n.connectionState === "closed" && this.handleUnexpectedDrop("WebRTC connection closed."));
-		}), await this.attachMic(n), this.settings.videoTransceiver !== !1) {
+		}), await this.attachMic(n, t, r), t !== this.connectToken || r !== this.generation) return;
+		if (this.settings.videoTransceiver !== !1) {
 			let e = n.addTransceiver("video", { direction: "sendonly" });
-			this.videoSender = e.sender, this.videoTrack && await e.sender.replaceTrack(this.videoTrack);
+			if (this.videoSender = e.sender, this.videoTrack && (await e.sender.replaceTrack(this.videoTrack), t !== this.connectToken || r !== this.generation)) return;
 		}
 		let a = await n.createOffer();
-		await n.setLocalDescription(a), await this.waitForIce(n);
+		if (t !== this.connectToken || r !== this.generation || (await n.setLocalDescription(a), t !== this.connectToken || r !== this.generation) || (await this.waitForIce(n), t !== this.connectToken || r !== this.generation)) return;
 		let o = await e(n.localDescription?.sdp ?? a.sdp ?? "");
 		t === this.connectToken && r === this.generation && await n.setRemoteDescription({
 			type: "answer",
@@ -1578,18 +1617,22 @@ var H = class {
 	sendContextUpdate(e) {
 		return !1;
 	}
-	async attachMic(e) {
+	async attachMic(e, t, n) {
 		if (this.settings.captureMic === !1) e.addTransceiver("audio", { direction: "recvonly" });
 		else try {
 			if (!this.micStream) {
 				if (this.settings.micStream) this.micStream = this.settings.micStream, this.ownsMicStream = !1;
 				else {
-					let e = this.settings.getUserMedia ?? ((e) => navigator.mediaDevices.getUserMedia(e));
-					this.micStream = await e({ audio: {
+					let e = await (this.settings.getUserMedia ?? ((e) => navigator.mediaDevices.getUserMedia(e)))({ audio: {
 						echoCancellation: !0,
 						noiseSuppression: !0,
 						autoGainControl: !0
-					} }), this.ownsMicStream = !0;
+					} });
+					if (t !== this.connectToken || n !== this.generation || this.finalized) {
+						if (this.settings.stopMicTracksOnDisconnect ?? !0) for (let t of e.getTracks()) t.stop();
+						return;
+					}
+					this.micStream = e, this.ownsMicStream = !0;
 				}
 				this.micTrack = this.micStream.getAudioTracks()[0] ?? null, this.micTrack && (this.micTrack.enabled = !this.micMuted, (typeof this.micTrack.getSettings == "function" ? this.micTrack.getSettings() : void 0)?.echoCancellation === !1 && this.options.onWarning?.("Microphone track has echoCancellation disabled; speakerphone echo may leak into USER_ASR during the opening seconds before server-side AEC converges.")), this.startMeter();
 			}
@@ -1735,6 +1778,10 @@ var H = class {
 		if (this.pc = null, this.clientDC = null, e) try {
 			e.close();
 		} catch {}
+	}
+	detachMicStream() {
+		let e = this.micStream;
+		return this.rmsTimer !== null && (clearInterval(this.rmsTimer), this.rmsTimer = null, this.emitRms(0)), this.audioContext &&= (this.audioContext.close().catch(() => {}), null), this.micStream = null, this.micTrack = null, this.ownsMicStream = !1, e;
 	}
 	releaseMic() {
 		this.rmsTimer !== null && (clearInterval(this.rmsTimer), this.rmsTimer = null, this.emitRms(0)), this.audioContext &&= (this.audioContext.close().catch(() => {}), null);
@@ -1902,7 +1949,7 @@ var ct = class {
 	}
 }, ut = class extends EventTarget {
 	constructor(e = {}) {
-		super(), this.micRms = 0, this.lastWarning = "", this.attachedVideoEl = null, this.inFlightPageTools = /* @__PURE__ */ new Map(), this.hudChannels = /* @__PURE__ */ new Set(), this.connectGeneration = 0, this.preConnectStatus = "", this.ticketAbortController = null, this.authConfigCache = /* @__PURE__ */ new Map(), this.initOpts = e, this.mode = e.mode ?? "audio", e.transport ? (this.activeTransport = e.transport, e.transport instanceof O ? (this.socket = e.transport.client, this.socketTransport = e.transport) : (this.socket = new D(), this.socketTransport = new O(this.socket))) : (this.socket = new D(), this.socketTransport = new O(this.socket), this.activeTransport = this.socketTransport), this.chime = new _(e.chimePreset ?? "soft"), this.toolHost = e.toolHost ?? null, this.mic = new ct({
+		super(), this.micRms = 0, this.lastWarning = "", this.attachedVideoEl = null, this.inFlightPageTools = /* @__PURE__ */ new Map(), this.hudChannels = /* @__PURE__ */ new Set(), this.preservedMicStream = null, this.connectGeneration = 0, this.preConnectStatus = "", this.ticketAbortController = null, this.authConfigCache = /* @__PURE__ */ new Map(), this.initOpts = e, this.mode = e.mode ?? "audio", e.transport ? (this.activeTransport = e.transport, e.transport instanceof O ? (this.socket = e.transport.client, this.socketTransport = e.transport) : (this.socket = new D(), this.socketTransport = new O(this.socket))) : (this.socket = new D(), this.socketTransport = new O(this.socket), this.activeTransport = this.socketTransport), this.chime = new _(e.chimePreset ?? "soft"), this.toolHost = e.toolHost ?? null, this.mic = new ct({
 			workletUrl: e.workletUrl,
 			onStateChange: () => {
 				this.mic.isRecording || (this.micRms = 0), this.emitChange();
@@ -2010,7 +2057,9 @@ var ct = class {
 		return e.transport === "webrtc" || e.transport === "websocket" ? e.transport : e.transport === "auto" ? e.duplex !== void 0 || e.webrtc !== void 0 || typeof e.endpoint == "string" && e.endpoint.startsWith("/api/") || typeof e.initialPayload?.liveModel == "string" && e.initialPayload.liveModel.trim().startsWith("gemini-live-duplex") ? "webrtc" : "websocket" : this.initOpts.transport?.kind === "webrtc" ? "webrtc" : "websocket";
 	}
 	handleRmsLevel(e) {
-		this.micRms = e, this.initOpts.onRmsLevel?.(e), this.dispatchEvent(new CustomEvent("rms", { detail: e }));
+		this.micRms = e;
+		for (let t of this.hudChannels) t.updateMicRms(e);
+		this.initOpts.onRmsLevel?.(e), this.dispatchEvent(new CustomEvent("rms", { detail: e }));
 	}
 	clearAuthConfigCache() {
 		this.authConfigCache.clear();
@@ -2035,12 +2084,16 @@ var ct = class {
 		}, o = (t) => {
 			e.webrtc?.onStep?.(t), e.onStep?.(t), this.dispatchEvent(new CustomEvent("step", { detail: t }));
 		};
-		this.resolveTransportKind(e) === "webrtc" ? (this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new H({
-			...e.webrtc,
-			onRmsLevel: n,
-			onUsage: i,
-			onStep: o
-		})) : this.activeTransport.kind !== "websocket" && (this.activeTransport.cleanup(), this.activeTransport = this.socketTransport);
+		if (this.resolveTransportKind(e) === "webrtc") {
+			let t = e.webrtc?.micStream ?? (this.preservedMicStream && this.preservedMicStream.getAudioTracks().some((e) => e.readyState !== "ended") ? this.preservedMicStream : void 0);
+			(this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0 || t !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new H({
+				...e.webrtc,
+				...t === void 0 ? {} : { micStream: t },
+				onRmsLevel: n,
+				onUsage: i,
+				onStep: o
+			}));
+		} else this.activeTransport.kind !== "websocket" && (this.releasePreservedMic(), this.activeTransport.cleanup(), this.activeTransport = this.socketTransport);
 		let s = this.activeTransport instanceof H ? this.activeTransport : null;
 		s && (this.mic.stop({ emitAudioStreamEnd: !1 }), s.setMicMuted(e.autoStartMic === !1)), e.videoElement === void 0 ? !s && this.mode === "avatar" && this.attachedVideoEl && this.fmp4Player.attach(this.attachedVideoEl) : this.attachVideoElement(e.videoElement), !s && this.mode === "audio" && this.pcmPlayer.init(24e3);
 		let c = {};
@@ -2218,10 +2271,20 @@ var ct = class {
 		return this.activeTransport.sendAudioStreamEnd();
 	}
 	terminate() {
-		this.connectGeneration++, this.preConnectStatus = "", this.abortTicketFetch(), this.stopHudChannels(), this.activeTransport.terminate();
+		this.connectGeneration++, this.preConnectStatus = "", this.abortTicketFetch(), this.stopHudChannels(), this.releasePreservedMic(), this.activeTransport.terminate();
 	}
-	disconnect() {
-		this.connectGeneration++, this.preConnectStatus = "", this.abortTicketFetch(), this.stopHudChannels(), this.activeTransport.disconnect();
+	disconnect(e) {
+		if (this.connectGeneration++, this.preConnectStatus = "", this.abortTicketFetch(), this.stopHudChannels(), e?.preserveMic && this.activeTransport instanceof H) {
+			let e = this.activeTransport.detachMicStream();
+			e && (this.preservedMicStream && this.preservedMicStream !== e && this.releasePreservedMic(), this.preservedMicStream = e);
+		} else this.releasePreservedMic();
+		this.activeTransport.disconnect();
+	}
+	releasePreservedMic() {
+		if (this.preservedMicStream) {
+			for (let e of this.preservedMicStream.getTracks()) e.stop();
+			this.preservedMicStream = null;
+		}
 	}
 	async resolveAuthConfig(e, t) {
 		let r = (e.authConfigEndpoint ?? "").trim(), i = r ? this.authConfigCache.get(r) : void 0;

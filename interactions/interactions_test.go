@@ -1424,3 +1424,57 @@ func TestWebRTCHandler_ToolsPropagatesToolCallContextAndRegisterJSON(t *testing.
 		t.Errorf("span context = %q, want %q", gotSpan, wantSpan)
 	}
 }
+
+func TestMountWebRTC_AndTransformSpecDiagnostics(t *testing.T) {
+	f := newFakeUpstream(t)
+	var logBuf bytes.Buffer
+	cfg := baseConfig(f)
+	cfg.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+	cfg.TransformSpec = func(_ *http.Request, spec livebridge.SessionSpec) (livebridge.SessionSpec, error) {
+		if spec.VoiceName == "ForbiddenVoice" {
+			return spec, errors.New("voice ForbiddenVoice requires enterprise tier")
+		}
+		return spec, nil
+	}
+	cfg.ClientOverridePolicy.AllowVoiceAndLanguage = true
+	reg := livebridge.NewFuncRegistry()
+	if err := livebridge.RegisterTyped(reg, "ping", "Ping tool", func(_ context.Context, _ struct{}) (map[string]any, error) {
+		return map[string]any{"pong": true}, nil
+	}); err != nil {
+		t.Fatalf("RegisterTyped: %v", err)
+	}
+	cfg.Registry = reg
+
+	mux := http.NewServeMux()
+	MountWebRTC(mux, "/api/live/duplex", NewWebRTCHandler(cfg))
+
+	// TransformSpec error must surface in HTTP 400 body and server logs.
+	badRec := postJSON(t, mux, "/api/live/duplex", map[string]any{
+		"offerSdp":  "offer-1",
+		"voiceName": "ForbiddenVoice",
+	}, nil)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("TransformSpec rejection status = %d, want 400", badRec.Code)
+	}
+	if !strings.Contains(badRec.Body.String(), "voice ForbiddenVoice requires enterprise tier") {
+		t.Fatalf("expected TransformSpec error in HTTP 400 body, got %s", badRec.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "voice ForbiddenVoice requires enterprise tier") {
+		t.Fatalf("expected TransformSpec error in logs, got %s", logBuf.String())
+	}
+
+	// Single-call MountWebRTC must route both POST /api/live/duplex and sub-routes like /tools.
+	okRec := postJSON(t, mux, "/api/live/duplex", map[string]any{"offerSdp": "offer-1"}, nil)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/live/duplex via MountWebRTC = %d: %s", okRec.Code, okRec.Body.String())
+	}
+	sess := decode[CreateSessionResponse](t, okRec)
+	toolRec := postJSON(t, mux, "/api/live/duplex/tools", map[string]any{
+		"callId":        "c1",
+		"name":          "ping",
+		"interactionId": sess.InteractionID,
+	}, bearer(sess.SessionToken))
+	if toolRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/live/duplex/tools = %d: %s", toolRec.Code, toolRec.Body.String())
+	}
+}

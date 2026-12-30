@@ -253,6 +253,24 @@ type webrtcHandler struct {
 	now     func() time.Time
 }
 
+// MountWebRTC registers handler on both basePath (exact create/delete endpoint)
+// and basePath + "/" (sub-routes such as /tools and /reconnect) on mux in a
+// single call, preventing delayed 404s when callers forget the trailing-slash
+// registration. handler may be the raw result of NewWebRTCHandler or wrapped in
+// middleware such as auth.ServerGuard.ProtectHTTP.
+func MountWebRTC(mux *http.ServeMux, basePath string, handler http.Handler) {
+	if mux == nil || handler == nil {
+		return
+	}
+	clean := "/" + strings.Trim(strings.TrimSpace(basePath), "/")
+	if clean == "/" {
+		mux.Handle("/", handler)
+		return
+	}
+	mux.Handle(clean, handler)
+	mux.Handle(clean+"/", handler)
+}
+
 // NewWebRTCHandler returns an http.Handler brokering Live Interactions WebRTC
 // sessions. See the package documentation for the route table.
 func NewWebRTCHandler(cfg WebRTCHandlerConfig) http.Handler {
@@ -390,8 +408,12 @@ func (h *webrtcHandler) create(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.TransformSpec != nil {
 		var err error
 		if spec, err = h.cfg.TransformSpec(r, spec); err != nil {
-			h.logger.Warn("transforming session config", "err_type", fmt.Sprintf("%T", err))
-			writeError(w, http.StatusBadRequest, "invalid session config")
+			msg := strings.TrimSpace(livebridge.TruncateRunes(err.Error(), 200))
+			h.logger.Warn("transforming session config", "err_type", fmt.Sprintf("%T", err), "err", msg)
+			if msg == "" {
+				msg = "invalid session config"
+			}
+			writeError(w, http.StatusBadRequest, msg)
 			return
 		}
 	}

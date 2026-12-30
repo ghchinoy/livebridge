@@ -52,7 +52,19 @@ export async function fetchAuthConfig(
   if (!res.ok) {
     throw new Error(`Auth config request failed (${res.status}).`);
   }
-  const parsed: unknown = await res.json();
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    // Vite SPA fallbacks or unmounted auth-config routes often return 200 HTML.
+    return { ticketAuth: false };
+  }
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch {
+    throw new Error(
+      `Auth config response was not valid JSON${contentType ? ` (content-type: ${contentType})` : ''}.`,
+    );
+  }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Auth config response must be a JSON object.');
   }

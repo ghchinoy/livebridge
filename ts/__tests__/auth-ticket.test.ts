@@ -498,4 +498,38 @@ describe('LiveSession & LiveSessionController ticket lifecycle', () => {
     );
     session.disconnect();
   });
+
+  it('fetchAuthConfig treats HTML SPA fallbacks as ticketAuth=false and LiveSocketClient resolves full or slashless endpoints', async () => {
+    vi.stubGlobal('WebSocket', TicketMockWebSocket);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        }),
+      ),
+    );
+
+    await expect(fetchAuthConfig('/api/auth-config')).resolves.toEqual({
+      ticketAuth: false,
+    });
+
+    const s1 = new LiveSession({ mode: 'audio' });
+    await s1.connect({ endpoint: 'ws/custom', autoStartMic: false });
+    expect(TicketMockWebSocket.instances[0].url).toMatch(
+      /^wss?:\/\/[^/]+\/ws\/custom$/,
+    );
+    s1.disconnect();
+
+    const s2 = new LiveSession({ mode: 'audio' });
+    await s2.connect({
+      endpoint: 'wss://gateway.example.com/ws/live',
+      autoStartMic: false,
+    });
+    expect(TicketMockWebSocket.instances[1].url).toBe(
+      'wss://gateway.example.com/ws/live',
+    );
+    s2.disconnect();
+  });
 });

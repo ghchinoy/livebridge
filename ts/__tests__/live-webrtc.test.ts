@@ -394,7 +394,7 @@ describe('LiveWebRTCTransport handshake', () => {
       },
     );
     const onDisconnected = vi.fn();
-    await connect(h, { onDisconnected });
+    await expect(connect(h, { onDisconnected })).rejects.toThrow('HTTP 403');
     expect(h.warnings.join()).toContain('HTTP 403');
     expect(h.t.status).toBe('Error connecting');
     expect(onDisconnected).toHaveBeenCalledOnce();
@@ -1399,5 +1399,79 @@ describe('LiveWebRTCTransport teardown', () => {
       legs: 1,
     });
     h.t.disconnect();
+  });
+
+  it('stops acquired mic tracks when disconnected during pending getUserMedia and surfaces autoplay rejections', async () => {
+    let resolveGum!: (stream: MediaStream) => void;
+    const pendingCtx = new AudioContext();
+    const pendingStream = pendingCtx.createMediaStreamDestination().stream;
+    const h = makeHarness(PROXIED, {
+      getUserMedia: () =>
+        new Promise<MediaStream>((resolve) => {
+          resolveGum = resolve;
+        }),
+    });
+
+    const connectPromise = connect(h);
+    // Simulate React StrictMode unmount while getUserMedia is still resolving.
+    h.t.disconnect();
+    resolveGum(pendingStream);
+    await connectPromise;
+    expect(pendingStream.getAudioTracks()[0].readyState).toBe('ended');
+    await pendingCtx.close();
+
+    // Verify autoplay rejection surfaces a warning instead of silent failure.
+    const fakeAudio = {
+      autoplay: true,
+      muted: false,
+      srcObject: null as MediaStream | null,
+      setAttribute: vi.fn(),
+      play: vi.fn().mockRejectedValue(new Error('NotAllowedError')),
+    } as unknown as HTMLAudioElement;
+    const h2 = makeHarness(PROXIED, { audioElement: fakeAudio });
+    await connect(h2);
+    const remoteCtx = new AudioContext();
+    const remoteTrack = remoteCtx
+      .createMediaStreamDestination()
+      .stream.getAudioTracks()[0];
+    h2.pc().emitTrack(remoteTrack);
+    await vi.waitFor(() =>
+      expect(h2.warnings.join()).toContain('Remote audio playback blocked'),
+    );
+    remoteTrack.stop();
+    await remoteCtx.close();
+    h2.t.disconnect();
+  });
+
+  it('defers non-urgent VisualHudChannel bursts while speaking and flushes on silence', async () => {
+    const sent: string[] = [];
+    const hud = new VisualHudChannel(
+      (b64) => {
+        sent.push(b64);
+        return true;
+      },
+      { deferWhileSpeaking: true, rmsThreshold: 0.025 },
+    );
+
+    hud.updateMicRms(0.12);
+    const deferredPromise = hud.sendBurst(
+      { text: 'Non-urgent cue', title: 'INFO' },
+      { frames: 1, intervalMs: 1 },
+    );
+    expect(sent).toHaveLength(0);
+
+    // Urgent cues bypass speech gating immediately.
+    const urgentSent = await hud.sendBurst(
+      { text: 'Urgent alert', urgent: true },
+      { frames: 1, intervalMs: 1 },
+    );
+    expect(urgentSent).toBe(1);
+    expect(sent).toHaveLength(1);
+
+    // Dropping RMS below threshold flushes the queued non-urgent cue.
+    hud.updateMicRms(0.01);
+    expect(await deferredPromise).toBe(1);
+    expect(sent).toHaveLength(2);
+    hud.stop();
   });
 });

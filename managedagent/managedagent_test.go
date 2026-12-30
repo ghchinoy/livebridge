@@ -40,6 +40,7 @@ import (
 	"google.golang.org/genai/interactions/models/interactions"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 func TestValidateSandboxPath(t *testing.T) {
@@ -2418,5 +2419,57 @@ func TestGenAIRunner_FollowUpTurnReusesCachedSnapshotAndSkipsRedundantGet(t *tes
 	}
 	if fileListsAfterTurn2 != 2 {
 		t.Errorf("turn 2 fileListCalls total = %d, want 2 (0 pre-run + 1 post-run)", fileListsAfterTurn2)
+	}
+}
+
+func TestArtifactStore_OwnerIsolationAndPerOwnerEviction(t *testing.T) {
+	store := NewArtifactStore(2)
+	pngBytes := mustEncodePNG(t, 4, 4)
+
+	aliceArt := store.Put(Artifact{
+		JobID:    "job-alice",
+		Path:     "workspace/alice.png",
+		MIMEType: "image/png",
+		Data:     pngBytes,
+		OwnerKey: "iap:alice@example.com",
+	})
+	// Bob writes 3 artifacts (> maxItems=2); must evict Bob's oldest only, never Alice's.
+	for i := range 3 {
+		store.Put(Artifact{
+			JobID:    fmt.Sprintf("job-bob-%d", i),
+			Path:     fmt.Sprintf("workspace/bob-%d.png", i),
+			MIMEType: "image/png",
+			Data:     pngBytes,
+			OwnerKey: "iap:bob@example.com",
+		})
+	}
+	if _, ok := store.Get(aliceArt.ID); !ok {
+		t.Fatal("Bob's artifact writes evicted Alice's artifact")
+	}
+
+	h := store.Handler()
+
+	// Alice can read her own artifact.
+	aliceReq := httptest.NewRequest(http.MethodGet, "/api/artifacts/"+aliceArt.ID, nil)
+	aliceReq = aliceReq.WithContext(auth.WithIdentity(aliceReq.Context(), auth.Identity{
+		Provider: "iap",
+		Subject:  "alice@example.com",
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, aliceReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Alice reading own artifact = %d, want 200", rec.Code)
+	}
+
+	// Bob attempting to read Alice's artifact by ID receives 404 Not Found.
+	bobReq := httptest.NewRequest(http.MethodGet, "/api/artifacts/"+aliceArt.ID, nil)
+	bobReq = bobReq.WithContext(auth.WithIdentity(bobReq.Context(), auth.Identity{
+		Provider: "iap",
+		Subject:  "bob@example.com",
+	}))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, bobReq)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("Bob reading Alice's artifact = %d, want 404", rec.Code)
 	}
 }

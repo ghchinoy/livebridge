@@ -145,6 +145,34 @@ func (p *OriginPolicy) WithCORS(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// ProtectMutation wraps a state-changing HTTP handler (such as POST, PUT,
+// PATCH, or DELETE) with strict same-origin/ALLOWED_ORIGINS CSRF validation.
+// It always sets "Vary: Origin", rejects disallowed origins with 403 Forbidden,
+// and—when requireJSON is true—requires a Content-Type starting with
+// "application/json" (rejecting non-JSON bodies with 415 Unsupported Media
+// Type). A nil OriginPolicy enforces the default same-origin + loopback policy.
+func (p *OriginPolicy) ProtectMutation(requireJSON bool, next http.Handler) http.Handler {
+	policy := p
+	if policy == nil {
+		policy = NewOriginPolicy("")
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		if !policy.Allows(r) {
+			http.Error(w, "Origin not allowed", http.StatusForbidden)
+			return
+		}
+		if requireJSON {
+			ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+			if !strings.HasPrefix(ct, "application/json") {
+				http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // Upgrader returns a websocket.Upgrader enforcing p.Allows on every upgrade.
 func (p *OriginPolicy) Upgrader() websocket.Upgrader {
 	return websocket.Upgrader{
