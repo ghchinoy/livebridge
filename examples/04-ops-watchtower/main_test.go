@@ -72,7 +72,7 @@ func redeemWatchtowerBootstrap(t *testing.T, srv *httptest.Server, guard *auth.S
 
 func TestWatchtower_IncidentBacklogAndVisualPageToolRelay(t *testing.T) {
 	sess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
-	alerts := livebridge.NewAlertBus(8)
+	alerts := livebridge.NewOwnerAlertBuses(8)
 	guard := auth.NewServerGuard(auth.ServerGuardConfig{MaxConcurrentSessions: defaultMaxSessions})
 	srv := httptest.NewServer(newWatchtowerHandler(&watchFakeConnector{s: sess}, alerts, livebridge.DefaultModel, guard))
 	defer srv.Close()
@@ -167,7 +167,7 @@ func TestWatchtower_IncidentBacklogAndVisualPageToolRelay(t *testing.T) {
 func TestWatchtower_BlocksDisallowedClientOverrides(t *testing.T) {
 	sess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
 	connSpy := &watchFakeConnector{s: sess}
-	alerts := livebridge.NewAlertBus(8)
+	alerts := livebridge.NewOwnerAlertBuses(8)
 	guard := auth.NewServerGuard(auth.ServerGuardConfig{MaxConcurrentSessions: defaultMaxSessions})
 	srv := httptest.NewServer(newWatchtowerHandler(connSpy, alerts, livebridge.DefaultModel, guard))
 	defer srv.Close()
@@ -289,7 +289,7 @@ func TestWatchtower_AuthLoopbackHostGuardSessionCapAndTicketMode(t *testing.T) {
 	t.Setenv("ENABLE_TICKET_AUTH", "true")
 	t.Setenv(auth.EnvTicketHMACSecret, "watchtower-test-hmac-secret-key")
 	sess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
-	alerts := livebridge.NewAlertBus(8)
+	alerts := livebridge.NewOwnerAlertBuses(8)
 
 	envGuard, err := newWatchtowerGuardFromEnv()
 	if err != nil {
@@ -453,4 +453,108 @@ func TestWatchtower_AuthLoopbackHostGuardSessionCapAndTicketMode(t *testing.T) {
 	if incResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/incident while WS cap saturated = %d, want 200", incResp.StatusCode)
 	}
+}
+
+type staticHeaderAuth struct{}
+
+func (staticHeaderAuth) Authenticate(r *http.Request) (auth.Identity, error) {
+	sub := strings.TrimSpace(r.Header.Get("X-Test-User"))
+	if sub == "" {
+		return auth.Identity{}, auth.ErrUnauthenticated
+	}
+	return auth.Identity{Provider: "iap", Subject: sub}, nil
+}
+
+func TestWatchtower_MultiOwnerAlertIsolation(t *testing.T) {
+	aliceSess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
+	bobSess := &watchFakeSession{recvCh: make(chan *genai.LiveServerMessage, 8), done: make(chan struct{})}
+	var mu sync.Mutex
+	sessions := []*watchFakeSession{aliceSess, bobSess}
+	conn := &multiWatchConnector{
+		next: func() livebridge.Session {
+			mu.Lock()
+			defer mu.Unlock()
+			s := sessions[0]
+			sessions = sessions[1:]
+			return s
+		},
+	}
+
+	alerts := livebridge.NewOwnerAlertBuses(8)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{
+		Authenticator:         staticHeaderAuth{},
+		WSAuthenticator:       staticHeaderAuth{},
+		MaxConcurrentSessions: defaultMaxSessions,
+	})
+	srv := httptest.NewServer(newWatchtowerHandler(conn, alerts, livebridge.DefaultModel, guard))
+	defer srv.Close()
+
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
+
+	// Connect Alice and Bob concurrently.
+	aliceConn, _, err := websocket.DefaultDialer.Dial(wsBase, http.Header{"X-Test-User": {"alice@example.com"}})
+	if err != nil {
+		t.Fatalf("Alice WS dial: %v", err)
+	}
+	defer func() { _ = aliceConn.Close() }()
+	_ = aliceConn.WriteJSON(map[string]any{})
+	var info map[string]any
+	_ = aliceConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := aliceConn.ReadJSON(&info); err != nil {
+		t.Fatalf("Alice session_info: %v", err)
+	}
+	aliceSess.recvCh <- &genai.LiveServerMessage{SetupComplete: &genai.LiveServerSetupComplete{}}
+
+	bobConn, _, err := websocket.DefaultDialer.Dial(wsBase, http.Header{"X-Test-User": {"bob@example.com"}})
+	if err != nil {
+		t.Fatalf("Bob WS dial: %v", err)
+	}
+	defer func() { _ = bobConn.Close() }()
+	_ = bobConn.WriteJSON(map[string]any{})
+	_ = bobConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := bobConn.ReadJSON(&info); err != nil {
+		t.Fatalf("Bob session_info: %v", err)
+	}
+	bobSess.recvCh <- &genai.LiveServerMessage{SetupComplete: &genai.LiveServerSetupComplete{}}
+
+	// Alice publishes an incident.
+	reqBody, _ := json.Marshal(incidentRequest{Service: "billing", Title: "Alice secret incident", Logs: "secret-payload"})
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/incident", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User", "alice@example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("Alice POST /api/incident: err=%v status=%v", err, resp)
+	}
+	_ = resp.Body.Close()
+
+	// Alice must receive her alert card.
+	_ = aliceConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var aliceMsg map[string]any
+	if err := aliceConn.ReadJSON(&aliceMsg); err != nil || aliceMsg["type"] != "proactive_alert" {
+		t.Fatalf("Alice expected proactive_alert, got %+v (err=%v)", aliceMsg, err)
+	}
+
+	// Bob must NOT receive Alice's card or model prompt injection.
+	_ = bobConn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	var bobMsg map[string]any
+	if err := bobConn.ReadJSON(&bobMsg); err == nil {
+		t.Fatalf("Bob leaked Alice's alert frame: %+v", bobMsg)
+	}
+	bobSess.mu.Lock()
+	for _, ev := range bobSess.events {
+		if strings.Contains(ev, "Alice secret") || strings.Contains(ev, "secret-payload") || strings.Contains(ev, "billing") {
+			bobSess.mu.Unlock()
+			t.Fatalf("Bob received Alice's alert prompt upstream: %q", ev)
+		}
+	}
+	bobSess.mu.Unlock()
+}
+
+type multiWatchConnector struct {
+	next func() livebridge.Session
+}
+
+func (m *multiWatchConnector) Connect(context.Context, string, string, *genai.LiveConnectConfig) (livebridge.Session, error) {
+	return m.next(), nil
 }

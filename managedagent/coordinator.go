@@ -16,6 +16,7 @@ package managedagent
 
 import (
 	"cmp"
+	"container/list"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -39,8 +40,13 @@ import (
 )
 
 const (
-	// DefaultMaxArtifacts is the default ring-buffer capacity for stored sandbox artifacts.
+	// DefaultMaxArtifacts is the default per-owner ring-buffer capacity for stored sandbox artifacts.
 	DefaultMaxArtifacts = 32
+	// DefaultMaxTotalArtifacts is the default global item ceiling across all owners.
+	DefaultMaxTotalArtifacts = 256
+	// DefaultMaxTotalArtifactBytes is the default global memory ceiling (320 MiB,
+	// equal to DefaultMaxArtifacts x 10 MiB) across all owners in a shared ArtifactStore.
+	DefaultMaxTotalArtifactBytes = 320 << 20
 	// DefaultArtifactURLPrefix is the default HTTP URL prefix returned for stored artifacts.
 	DefaultArtifactURLPrefix = "/api/artifacts/"
 	// DefaultJobTimeout bounds a single Managed Agent sandbox execution.
@@ -88,37 +94,83 @@ type Artifact struct {
 	OwnerKey string `json:"-"`
 }
 
+// ArtifactStoreConfig configures bounded per-owner and global capacity limits
+// for [NewArtifactStoreWithConfig]. Zero or negative fields use package defaults.
+type ArtifactStoreConfig struct {
+	MaxItemsPerOwner int
+	MaxTotalItems    int
+	MaxTotalBytes    int
+}
+
+type artifactEntry struct {
+	art        Artifact
+	globalElem *list.Element
+	ownerElem  *list.Element
+}
+
 // ArtifactStore is a concurrency-safe, bounded in-memory FIFO store and HTTP
 // handler for visual sandbox artifacts. It may be used per-session via
 // [Coordinator] or shared across sessions on a single HTTP route.
 //
 // When artifacts carry a non-empty OwnerKey (stamped automatically by
 // [Coordinator] from authenticated request contexts via auth.OwnerKey), both
-// bounded FIFO eviction and HTTP read authorization are isolated per owner.
+// bounded FIFO eviction and HTTP read authorization are isolated per owner,
+// while global item and byte ceilings prevent unbounded multi-owner growth.
 type ArtifactStore struct {
-	mu         sync.RWMutex
-	maxItems   int
-	order      []string
-	ownerOrder map[string][]string
-	items      map[string]Artifact
+	mu            sync.RWMutex
+	maxItems      int
+	maxTotalItems int
+	maxTotalBytes int
+	totalBytes    int
+	order         *list.List
+	ownerOrder    map[string]*list.List
+	items         map[string]*artifactEntry
 }
 
 // NewArtifactStore creates a bounded in-memory artifact store retaining at most
 // maxItems artifacts per owner (defaulting to [DefaultMaxArtifacts] when
-// maxItems <= 0).
+// maxItems <= 0), subject to global ceilings ([DefaultMaxTotalArtifacts] and
+// [DefaultMaxTotalArtifactBytes]).
 func NewArtifactStore(maxItems int) *ArtifactStore {
 	if maxItems <= 0 {
 		maxItems = DefaultMaxArtifacts
 	}
+	maxTotal := max(maxItems*8, DefaultMaxTotalArtifacts)
+	return NewArtifactStoreWithConfig(ArtifactStoreConfig{
+		MaxItemsPerOwner: maxItems,
+		MaxTotalItems:    maxTotal,
+		MaxTotalBytes:    DefaultMaxTotalArtifactBytes,
+	})
+}
+
+// NewArtifactStoreWithConfig creates a bounded in-memory artifact store with
+// explicit per-owner and global capacity ceilings.
+func NewArtifactStoreWithConfig(cfg ArtifactStoreConfig) *ArtifactStore {
+	maxItems := cfg.MaxItemsPerOwner
+	if maxItems <= 0 {
+		maxItems = DefaultMaxArtifacts
+	}
+	maxTotalItems := cfg.MaxTotalItems
+	if maxTotalItems <= 0 {
+		maxTotalItems = max(maxItems*8, DefaultMaxTotalArtifacts)
+	}
+	maxTotalBytes := cfg.MaxTotalBytes
+	if maxTotalBytes <= 0 {
+		maxTotalBytes = DefaultMaxTotalArtifactBytes
+	}
 	return &ArtifactStore{
-		maxItems:   maxItems,
-		ownerOrder: make(map[string][]string),
-		items:      make(map[string]Artifact, maxItems),
+		maxItems:      maxItems,
+		maxTotalItems: maxTotalItems,
+		maxTotalBytes: maxTotalBytes,
+		order:         list.New(),
+		ownerOrder:    make(map[string]*list.List),
+		items:         make(map[string]*artifactEntry, maxItems),
 	}
 }
 
 // Put stores art in the bounded ring buffer, assigning a random unguessable ID
-// when art.ID is empty and evicting the oldest entry for art.OwnerKey when full.
+// when art.ID is empty and evicting oldest entries in O(1) to honor per-owner
+// and global item/byte ceilings.
 //
 // Put defensively clones art.Data on ingress so subsequent caller mutations do
 // not affect stored bytes. The returned Artifact.Data slice is a read-only view
@@ -136,47 +188,101 @@ func (s *ArtifactStore) Put(art Artifact) Artifact {
 	art.SizeBytes = len(art.Data)
 
 	s.mu.Lock()
-	if prev, exists := s.items[art.ID]; !exists {
+	if existing, exists := s.items[art.ID]; !exists {
 		owner := art.OwnerKey
-		q := s.ownerOrder[owner]
-		if len(q) >= s.maxItems {
-			evictID := q[0]
-			q = q[1:]
-			delete(s.items, evictID)
-			s.removeFromGlobalOrderLocked(evictID)
+		s.evictOwnerIfFullLocked(owner, "")
+		q := s.ownerQueueLocked(owner)
+		entry := &artifactEntry{
+			art:        art,
+			globalElem: s.order.PushBack(art.ID),
+			ownerElem:  q.PushBack(art.ID),
 		}
-		s.ownerOrder[owner] = append(q, art.ID)
-		s.order = append(s.order, art.ID)
-	} else if prev.OwnerKey != art.OwnerKey {
-		s.removeFromOwnerOrderLocked(prev.OwnerKey, art.ID)
-		s.ownerOrder[art.OwnerKey] = append(s.ownerOrder[art.OwnerKey], art.ID)
+		s.items[art.ID] = entry
+		s.totalBytes += art.SizeBytes
+	} else {
+		s.totalBytes -= existing.art.SizeBytes
+		if existing.art.OwnerKey != art.OwnerKey {
+			s.removeOwnerElemLocked(existing.art.OwnerKey, existing.ownerElem)
+			s.evictOwnerIfFullLocked(art.OwnerKey, art.ID)
+			q := s.ownerQueueLocked(art.OwnerKey)
+			existing.ownerElem = q.PushBack(art.ID)
+		}
+		existing.art = art
+		s.totalBytes += art.SizeBytes
 	}
-	s.items[art.ID] = art
+	s.evictGlobalLocked(art.ID)
 	s.mu.Unlock()
 	return art
 }
 
-func (s *ArtifactStore) removeFromGlobalOrderLocked(id string) {
-	for i, existing := range s.order {
-		if existing == id {
-			s.order = append(s.order[:i], s.order[i+1:]...)
-			return
-		}
+func (s *ArtifactStore) ownerQueueLocked(owner string) *list.List {
+	q := s.ownerOrder[owner]
+	if q == nil {
+		q = list.New()
+		s.ownerOrder[owner] = q
+	}
+	return q
+}
+
+func (s *ArtifactStore) removeOwnerElemLocked(owner string, elem *list.Element) {
+	if elem == nil {
+		return
+	}
+	q := s.ownerOrder[owner]
+	if q == nil {
+		return
+	}
+	q.Remove(elem)
+	if q.Len() == 0 {
+		delete(s.ownerOrder, owner)
 	}
 }
 
-func (s *ArtifactStore) removeFromOwnerOrderLocked(owner, id string) {
+func (s *ArtifactStore) deleteEntryLocked(id string) {
+	entry, ok := s.items[id]
+	if !ok {
+		return
+	}
+	delete(s.items, id)
+	s.totalBytes -= entry.art.SizeBytes
+	if entry.globalElem != nil {
+		s.order.Remove(entry.globalElem)
+	}
+	s.removeOwnerElemLocked(entry.art.OwnerKey, entry.ownerElem)
+}
+
+func (s *ArtifactStore) evictOwnerIfFullLocked(owner, keepID string) {
 	q := s.ownerOrder[owner]
-	for i, existing := range q {
-		if existing == id {
-			q = append(q[:i], q[i+1:]...)
-			if len(q) == 0 {
-				delete(s.ownerOrder, owner)
-			} else {
-				s.ownerOrder[owner] = q
-			}
-			return
+	if q == nil {
+		return
+	}
+	for q.Len() >= s.maxItems {
+		front := q.Front()
+		if front == nil {
+			break
 		}
+		evictID, _ := front.Value.(string)
+		if evictID == keepID {
+			break
+		}
+		s.deleteEntryLocked(evictID)
+	}
+}
+
+func (s *ArtifactStore) evictGlobalLocked(keepID string) {
+	for len(s.items) > s.maxTotalItems || (s.totalBytes > s.maxTotalBytes && len(s.items) > 1) {
+		front := s.order.Front()
+		if front == nil {
+			break
+		}
+		evictID, _ := front.Value.(string)
+		if evictID == keepID {
+			if front.Next() == nil {
+				break
+			}
+			evictID, _ = front.Next().Value.(string)
+		}
+		s.deleteEntryLocked(evictID)
 	}
 }
 
@@ -190,6 +296,20 @@ func (s *ArtifactStore) Get(id string) (Artifact, bool) {
 	return cloneArtifact(art), true
 }
 
+// GetForOwner retrieves an artifact by ID only when it is unowned or owned by
+// ownerKey (matching [ArtifactStore.Handler] isolation semantics), returning a
+// defensive copy of Artifact.Data safe for caller mutation.
+func (s *ArtifactStore) GetForOwner(ownerKey, id string) (Artifact, bool) {
+	art, ok := s.get(id)
+	if !ok {
+		return Artifact{}, false
+	}
+	if art.OwnerKey != "" && art.OwnerKey != "anonymous" && art.OwnerKey != strings.TrimSpace(ownerKey) {
+		return Artifact{}, false
+	}
+	return cloneArtifact(art), true
+}
+
 // get retrieves an artifact by ID without cloning Artifact.Data.
 // Callers must treat the returned Data slice as read-only.
 func (s *ArtifactStore) get(id string) (Artifact, bool) {
@@ -197,7 +317,11 @@ func (s *ArtifactStore) get(id string) (Artifact, bool) {
 		return Artifact{}, false
 	}
 	s.mu.RLock()
-	art, ok := s.items[id]
+	entry, ok := s.items[id]
+	var art Artifact
+	if ok {
+		art = entry.art
+	}
 	s.mu.RUnlock()
 	return art, ok
 }
@@ -212,10 +336,36 @@ func (s *ArtifactStore) List() []Artifact {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]Artifact, 0, len(s.order))
-	for _, id := range s.order {
-		if art, ok := s.items[id]; ok {
-			out = append(out, art)
+	out := make([]Artifact, 0, s.order.Len())
+	for e := s.order.Front(); e != nil; e = e.Next() {
+		id, _ := e.Value.(string)
+		if entry, ok := s.items[id]; ok {
+			out = append(out, entry.art)
+		}
+	}
+	return out
+}
+
+// ListForOwner returns currently retained artifacts belonging to ownerKey in
+// insertion order (oldest to newest). Returned Artifact.Data slices are
+// read-only views; use [ArtifactStore.GetForOwner] or [slices.Clone] for
+// mutable copies.
+func (s *ArtifactStore) ListForOwner(ownerKey string) []Artifact {
+	if s == nil {
+		return nil
+	}
+	ownerKey = strings.TrimSpace(ownerKey)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	q := s.ownerOrder[ownerKey]
+	if q == nil {
+		return nil
+	}
+	out := make([]Artifact, 0, q.Len())
+	for e := q.Front(); e != nil; e = e.Next() {
+		id, _ := e.Value.(string)
+		if entry, ok := s.items[id]; ok {
+			out = append(out, entry.art)
 		}
 	}
 	return out
@@ -229,6 +379,16 @@ func (s *ArtifactStore) Len() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.items)
+}
+
+// TotalBytes returns the total payload bytes currently retained across all owners.
+func (s *ArtifactStore) TotalBytes() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.totalBytes
 }
 
 // Handler returns an [http.Handler] serving stored artifacts on GET/HEAD requests

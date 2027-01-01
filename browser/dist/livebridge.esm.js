@@ -305,7 +305,7 @@ var _ = class {
 	}
 }, v = 220, y = 180, b = .045, x = .14, S = .05, ee = 2e3, C = "ga_debug_fmp4", w = class {
 	constructor(e = {}) {
-		this.hasReceivedVideo = !1, this.configuredCodec = "avc1.42C020, mp4a.40.2", this.videoEl = null, this.mediaSource = null, this.sourceBuffer = null, this.bufferQueue = [], this.objectUrl = null, this.pendingTrimFuture = !1, this.preRollTimer = null, this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.isWaitingForData = !1, this.playInFlight = !1, this.autoplayWarningSurfaced = !1, this.chunksAppended = 0, this.waitingCount = 0, this.stalledCount = 0, this.seekingCount = 0, this.gapJumpCount = 0, this.preRollHoldCount = 0, this.lastChunkAtMs = null, this.lastInterArrivalMs = 0, this.maxInterArrivalMs = 0, this.maxQueueDepth = 0, this.debugTelemetryEnabled = !1, this.handleSourceOpen = () => {
+		this.hasReceivedVideo = !1, this.configuredCodec = "avc1.42C020, mp4a.40.2", this.videoEl = null, this.mediaSource = null, this.sourceBuffer = null, this.bufferQueue = [], this.objectUrl = null, this.pendingTrimFuture = !1, this.pendingCodec = null, this.preRollTimer = null, this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.isWaitingForData = !1, this.playInFlight = !1, this.autoplayWarningSurfaced = !1, this.chunksAppended = 0, this.waitingCount = 0, this.stalledCount = 0, this.seekingCount = 0, this.gapJumpCount = 0, this.preRollHoldCount = 0, this.lastChunkAtMs = null, this.lastInterArrivalMs = 0, this.maxInterArrivalMs = 0, this.maxQueueDepth = 0, this.debugTelemetryEnabled = !1, this.handleSourceOpen = () => {
 			this.initSourceBuffer();
 		}, this.handleSourceError = (e) => {
 			console.error("MediaSource error:", e), this.reportError("Avatar MediaSource encountered an error.", e);
@@ -339,13 +339,19 @@ var _ = class {
 		this.destroy(), this.bufferQueue = t, this.hasReceivedVideo = n, this.resetTelemetry(), this.debugTelemetryEnabled = this.readDebugTelemetryEnabled(), typeof window < "u" && window.addEventListener("storage", this.handleStorage), this.videoEl = e, this.videoEl.autoplay = !1, this.videoEl.addEventListener("error", this.handleVideoError), this.videoEl.addEventListener("waiting", this.handleVideoWaiting), this.videoEl.addEventListener("stalled", this.handleVideoStalled), this.videoEl.addEventListener("seeking", this.handleVideoSeeking), this.videoEl.addEventListener("seeked", this.handleVideoSeeked), this.videoEl.addEventListener("playing", this.handleVideoPlaying), this.videoEl.addEventListener("timeupdate", this.handleVideoTimeUpdate), typeof MediaSource > "u" ? this.reportError("Avatar video playback is unavailable: MediaSource Extensions (MSE) are not supported in this browser.") : (this.mediaSource = new MediaSource(), this.mediaSource.addEventListener("sourceopen", this.handleSourceOpen), this.mediaSource.addEventListener("error", this.handleSourceError), this.objectUrl = URL.createObjectURL(this.mediaSource), this.videoEl.src = this.objectUrl);
 	}
 	setCodec(e) {
-		if (e && e !== this.configuredCodec && (this.configuredCodec = e, this.sourceBuffer && typeof this.sourceBuffer.changeType == "function")) {
-			let t = `video/mp4; codecs="${e}"`;
-			if (MediaSource.isTypeSupported(t)) try {
-				this.sourceBuffer.changeType(t);
-			} catch (e) {
-				console.warn("SourceBuffer.changeType failed:", e);
-			}
+		e && (e !== this.configuredCodec || this.pendingCodec !== null) && (this.sourceBuffer && typeof this.sourceBuffer.changeType == "function" ? this.sourceBuffer.updating ? this.pendingCodec = e : this.applyCodecChange(e) : (this.configuredCodec = e, this.pendingCodec = null));
+	}
+	applyCodecChange(e) {
+		if (!this.sourceBuffer) {
+			this.configuredCodec = e;
+			return;
+		}
+		let t = `video/mp4; codecs="${e}"`;
+		if (!MediaSource.isTypeSupported(t)) this.reportWarning(`Unsupported avatar video codec change (${e}); keeping ${this.configuredCodec}.`);
+		else try {
+			this.sourceBuffer.changeType(t), this.configuredCodec = e, this.pendingCodec = null;
+		} catch (t) {
+			console.warn("SourceBuffer.changeType failed:", t), this.sourceBuffer.updating ? this.pendingCodec = e : this.reportWarning(`Failed to switch avatar video codec to ${e}.`);
 		}
 	}
 	appendChunk(e) {
@@ -392,7 +398,7 @@ var _ = class {
 		this.chunksAppended = 0, this.waitingCount = 0, this.stalledCount = 0, this.seekingCount = 0, this.gapJumpCount = 0, this.preRollHoldCount = 0, this.lastChunkAtMs = null, this.lastInterArrivalMs = 0, this.maxInterArrivalMs = 0, this.maxQueueDepth = 0;
 	}
 	destroy() {
-		this.bufferQueue = [], this.pendingTrimFuture = !1, this.clearPreRollTimer(), this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.lastChunkAtMs = null, this.isWaitingForData = !1, this.playInFlight = !1, this.autoplayWarningSurfaced = !1, typeof window < "u" && window.removeEventListener("storage", this.handleStorage), this.sourceBuffer &&= (this.sourceBuffer.removeEventListener("updateend", this.handleSourceBufferUpdateEnd), this.sourceBuffer.removeEventListener("error", this.handleSourceBufferError), null), this.mediaSource &&= (this.mediaSource.removeEventListener("sourceopen", this.handleSourceOpen), this.mediaSource.removeEventListener("error", this.handleSourceError), null), this.videoEl &&= (this.videoEl.removeEventListener("error", this.handleVideoError), this.videoEl.removeEventListener("waiting", this.handleVideoWaiting), this.videoEl.removeEventListener("stalled", this.handleVideoStalled), this.videoEl.removeEventListener("seeking", this.handleVideoSeeking), this.videoEl.removeEventListener("seeked", this.handleVideoSeeked), this.videoEl.removeEventListener("playing", this.handleVideoPlaying), this.videoEl.removeEventListener("timeupdate", this.handleVideoTimeUpdate), this.videoEl.removeAttribute("src"), this.videoEl.load(), null), this.objectUrl &&= (URL.revokeObjectURL(this.objectUrl), null);
+		this.bufferQueue = [], this.pendingTrimFuture = !1, this.pendingCodec = null, this.clearPreRollTimer(), this.preRollHoldActive = !1, this.preRollBypassed = !1, this.turnEnded = !1, this.lastChunkAtMs = null, this.isWaitingForData = !1, this.playInFlight = !1, this.autoplayWarningSurfaced = !1, typeof window < "u" && window.removeEventListener("storage", this.handleStorage), this.sourceBuffer &&= (this.sourceBuffer.removeEventListener("updateend", this.handleSourceBufferUpdateEnd), this.sourceBuffer.removeEventListener("error", this.handleSourceBufferError), null), this.mediaSource &&= (this.mediaSource.removeEventListener("sourceopen", this.handleSourceOpen), this.mediaSource.removeEventListener("error", this.handleSourceError), null), this.videoEl &&= (this.videoEl.removeEventListener("error", this.handleVideoError), this.videoEl.removeEventListener("waiting", this.handleVideoWaiting), this.videoEl.removeEventListener("stalled", this.handleVideoStalled), this.videoEl.removeEventListener("seeking", this.handleVideoSeeking), this.videoEl.removeEventListener("seeked", this.handleVideoSeeked), this.videoEl.removeEventListener("playing", this.handleVideoPlaying), this.videoEl.removeEventListener("timeupdate", this.handleVideoTimeUpdate), this.videoEl.removeAttribute("src"), this.videoEl.load(), null), this.objectUrl &&= (URL.revokeObjectURL(this.objectUrl), null);
 	}
 	clearPreRollTimer() {
 		this.preRollTimer !== null && (clearTimeout(this.preRollTimer), this.preRollTimer = null);
@@ -463,8 +469,10 @@ var _ = class {
 		try {
 			let e = this.sourceBuffer.buffered;
 			if (e.length === 0) return !1;
-			let t = e.start(0), n = this.videoEl ? this.videoEl.currentTime : 0, r = Math.max(t + 1, n - 5);
-			if (r > t && r <= e.end(e.length - 1)) return this.sourceBuffer.remove(t, r), !0;
+			let t = e.start(0), n = this.videoEl ? this.videoEl.currentTime : 0, r = n - .5;
+			if (r <= t) return !1;
+			let i = Math.min(r, Math.max(t + 1, n - 5), e.end(e.length - 1));
+			if (i > t) return this.sourceBuffer.remove(t, i), !0;
 		} catch (e) {
 			console.warn("Failed to evict old SourceBuffer range:", e);
 		}
@@ -487,7 +495,13 @@ var _ = class {
 		this.sourceBuffer && (this.sourceBuffer.addEventListener("updateend", this.handleSourceBufferUpdateEnd), this.sourceBuffer.addEventListener("error", this.handleSourceBufferError), this.processBufferQueue());
 	}
 	onSourceBufferUpdateEnd() {
-		this.pendingTrimFuture && (this.pendingTrimFuture = !1, this.trimFutureBufferedMedia(), this.sourceBuffer?.updating) || (this.processBufferQueue(), this.emitTelemetry("updateend"), this.syncPlayheadAndPlayback());
+		if (!(this.pendingTrimFuture && (this.pendingTrimFuture = !1, this.trimFutureBufferedMedia(), this.sourceBuffer?.updating))) {
+			if (this.pendingCodec && this.sourceBuffer && !this.sourceBuffer.updating) {
+				let e = this.pendingCodec;
+				if (this.pendingCodec = null, this.applyCodecChange(e), this.sourceBuffer.updating) return;
+			}
+			this.processBufferQueue(), this.emitTelemetry("updateend"), this.syncPlayheadAndPlayback();
+		}
 	}
 	syncPlayheadAndPlayback() {
 		if (!this.sourceBuffer || !this.videoEl || this.sourceBuffer.buffered.length === 0 || this.videoEl.seeking) return;
@@ -521,7 +535,7 @@ var _ = class {
 			try {
 				this.sourceBuffer.appendBuffer(e);
 			} catch (t) {
-				t instanceof DOMException && t.name === "QuotaExceededError" ? (this.bufferQueue.unshift(e), this.evictOldBufferedMedia() || this.bufferQueue.shift()) : (console.error("Error appending video buffer:", t), this.reportError("Failed to append avatar video fragment.", t));
+				t instanceof DOMException && t.name === "QuotaExceededError" ? (this.bufferQueue.unshift(e), this.evictOldBufferedMedia() || (this.bufferQueue.shift(), this.reportWarning("Avatar video buffer quota exceeded; dropped an incoming video fragment."))) : (console.error("Error appending video buffer:", t), this.reportError("Failed to append avatar video fragment.", t));
 			}
 		}
 	}
@@ -1164,6 +1178,7 @@ var et = class {
 		return o;
 	}
 	start(e) {
+		for (; this.deferredBursts.length > 0;) this.deferredBursts.shift().resolve(0);
 		this.cancelBurst(), this.continuousCue = e, this.continuousFrame = this.renderJpeg(e), this.pushContinuous(), this.intervalId === null && (this.intervalId = setInterval(() => this.pushContinuous(), this.intervalMs));
 	}
 	stop() {
@@ -1237,7 +1252,7 @@ function V(e) {
 }
 var H = class {
 	constructor(e = {}) {
-		this.kind = "webrtc", this.transcriptAssembler = new E(), this.rollingCaptions = new k(), this.status = "Idle", this.isTerminating = !1, this.sessionMode = "voice", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.options = {}, this.session = null, this.pc = null, this.clientDC = null, this.generation = 0, this.connectToken = 0, this.inbox = Promise.resolve(), this.micStream = null, this.micTrack = null, this.ownsMicStream = !1, this.micMuted = !1, this.audioContext = null, this.rmsTimer = null, this.audioEl = null, this.muted = !1, this.videoSender = null, this.videoTrack = null, this.committedUsage = B(), this.legUsage = B(), this.legCount = 0, this.reconnecting = !1, this.tokenRevoked = !1, this.finalized = !1, this.notifiedDisconnect = !1, this.completionWaiter = null, this.terminateTimer = null, this.seenCalls = /* @__PURE__ */ new Set(), this.settings = e, e.audioElement && (this.audioEl = e.audioElement);
+		this.kind = "webrtc", this.transcriptAssembler = new E(), this.rollingCaptions = new k(), this.status = "Idle", this.isTerminating = !1, this.sessionMode = "voice", this.sessionModel = "", this.sessionLocation = "", this.interactionStatus = "", this.resumptionHandle = "", this.resumable = !1, this.options = {}, this.session = null, this.pc = null, this.clientDC = null, this.generation = 0, this.connectToken = 0, this.inbox = Promise.resolve(), this.micStream = null, this.micTrack = null, this.ownsMicStream = !1, this.micMuted = !1, this.audioContext = null, this.rmsTimer = null, this.audioEl = null, this.muted = !1, this.videoSender = null, this.videoTrack = null, this.committedUsage = B(), this.legUsage = B(), this.legCount = 0, this.reconnecting = !1, this.tokenRevoked = !1, this.finalized = !1, this.notifiedDisconnect = !1, this.completionWaiter = null, this.terminateTimer = null, this.seenCalls = /* @__PURE__ */ new Set(), this.hudChannels = /* @__PURE__ */ new Set(), this.settings = e, e.audioElement && (this.audioEl = e.audioElement);
 	}
 	get capabilities() {
 		let e = this.sessionModel.trim().startsWith("gemini-live-duplex");
@@ -1284,33 +1299,34 @@ var H = class {
 		try {
 			let n = e.endpoint ?? e.url;
 			if (!n) throw Error("LiveWebRTCTransport requires an endpoint.");
-			if (await this.openPeer(async (t) => {
-				let r = z(e.initialPayload) ?? {}, i = await this.resolveHeaders(), a = await this.postJson(n, {
-					...r,
-					offerSdp: t
-				}, i), o = {
-					interactionId: L(a.interactionId),
-					model: L(a.model),
-					sessionToken: L(a.sessionToken),
-					toolEndpoint: L(a.toolEndpoint),
-					reconnectEndpoint: L(a.reconnectEndpoint),
-					closeEndpoint: L(a.closeEndpoint),
-					serverTools: new Set(Array.isArray(a.serverTools) ? a.serverTools.filter((e) => typeof e == "string") : []),
-					authToken: L(a.authToken),
-					webrtcUrl: L(a.webrtcUrl)
+			if (await this.openPeer(async (r) => {
+				let i = z(e.initialPayload) ?? {}, a = await this.resolveHeaders(), o = await this.postJson(n, {
+					...i,
+					offerSdp: r
+				}, a), s = {
+					interactionId: L(o.interactionId),
+					model: L(o.model),
+					sessionToken: L(o.sessionToken),
+					toolEndpoint: L(o.toolEndpoint),
+					reconnectEndpoint: L(o.reconnectEndpoint),
+					closeEndpoint: L(o.closeEndpoint),
+					serverTools: new Set(Array.isArray(o.serverTools) ? o.serverTools.filter((e) => typeof e == "string") : []),
+					authToken: L(o.authToken),
+					webrtcUrl: L(o.webrtcUrl)
 				};
-				if (this.session = o, this.sessionModel = o.model, this.resumptionHandle = o.interactionId, this.resumable = !!(o.reconnectEndpoint || o.authToken && o.webrtcUrl), Array.isArray(a.rejectedOverrides)) {
-					let e = a.rejectedOverrides.filter((e) => typeof e == "string" && e.length > 0);
+				if (t !== this.connectToken || this.finalized) return this.revokeSessionRecord(s), "";
+				if (this.session = s, this.sessionModel = s.model, this.resumptionHandle = s.interactionId, this.resumable = !!(s.reconnectEndpoint || s.authToken && s.webrtcUrl), Array.isArray(o.rejectedOverrides)) {
+					let e = o.rejectedOverrides.filter((e) => typeof e == "string" && e.length > 0);
 					e.length > 0 && this.options.onWarning?.(`Ignored disallowed session overrides: ${e.join(", ")}`);
 				}
-				if (Array.isArray(a.toolsRejected)) {
-					let e = a.toolsRejected.filter((e) => typeof e == "string" && e.length > 0);
+				if (Array.isArray(o.toolsRejected)) {
+					let e = o.toolsRejected.filter((e) => typeof e == "string" && e.length > 0);
 					e.length > 0 && this.options.onToolsRejected?.(e);
 				}
-				if (Array.isArray(a.warnings)) for (let e of a.warnings) typeof e == "string" && e && this.options.onWarning?.(e);
-				let s = L(a.answerSdp);
-				if (s) return s;
-				if (o.authToken && o.webrtcUrl) return this.directAnswer(t, o);
+				if (Array.isArray(o.warnings)) for (let e of o.warnings) typeof e == "string" && e && this.options.onWarning?.(e);
+				let c = L(o.answerSdp);
+				if (c) return c;
+				if (s.authToken && s.webrtcUrl) return this.directAnswer(r, s);
 				throw Error("Broker response had no answerSdp or authToken.");
 			}, t), t !== this.connectToken) return;
 			this.legCount = 1, this.status = this.isConnected ? "Connected" : "Negotiating...", this.options.onStateChange?.();
@@ -1601,11 +1617,15 @@ var H = class {
 		});
 	}
 	createHudChannel(e = {}) {
-		let t = e.streamId ?? "hud";
-		return new et((e, n) => this.trySendVideoFrame(e, "image/jpeg", n || t), {
+		let t = e.streamId ?? "hud", n = new et((e, n) => this.trySendVideoFrame(e, "image/jpeg", n || t), {
 			...e,
 			streamId: t
 		});
+		this.hudChannels.add(n);
+		let r = n.stop.bind(n);
+		return n.stop = () => {
+			this.hudChannels.delete(n), r();
+		}, n;
 	}
 	sendText(e) {
 		let t = e.trim();
@@ -1667,6 +1687,7 @@ var H = class {
 		this.micMuted = e, this.micTrack && (this.micTrack.enabled = !e), e && this.emitRms(0);
 	}
 	emitRms(e) {
+		for (let t of this.hudChannels) t.updateMicRms(e);
 		(this.options.onRmsLevel ?? this.settings.onRmsLevel)?.(e);
 	}
 	setMuted(e) {
@@ -1746,12 +1767,14 @@ var H = class {
 		this.release(), this.status = e, this.options.onStateChange?.(), this.notifiedDisconnect || (this.notifiedDisconnect = !0, this.options.onDisconnected?.());
 	}
 	release(e = !0) {
-		this.connectToken++, this.terminateTimer !== null && (clearTimeout(this.terminateTimer), this.terminateTimer = null), this.completionWaiter = null, this.isTerminating = !1, this.finalized = !0, this.revokeSession(), e && this.detachVideo(), this.closePeer(), this.releaseMic(), this.audioEl && (this.audioEl.srcObject = null);
+		this.connectToken++, this.terminateTimer !== null && (clearTimeout(this.terminateTimer), this.terminateTimer = null), this.completionWaiter = null, this.isTerminating = !1, this.finalized = !0, this.revokeSession(), this.hudChannels.clear(), e && this.detachVideo(), this.closePeer(), this.releaseMic(), this.audioEl && (this.audioEl.srcObject = null);
 	}
 	revokeSession() {
 		let e = this.session;
-		if (!e || this.tokenRevoked || !e.closeEndpoint) return;
-		this.tokenRevoked = !0;
+		e && !this.tokenRevoked && e.closeEndpoint && (this.tokenRevoked = !0, this.revokeSessionRecord(e));
+	}
+	revokeSessionRecord(e) {
+		if (!e.closeEndpoint) return;
 		let t = this.fetcher(), n = e.closeEndpoint, r = e.sessionToken, i = (e) => {
 			let i = { ...e };
 			r && (i[F] = r);
@@ -2085,6 +2108,7 @@ var ct = class {
 			e.webrtc?.onStep?.(t), e.onStep?.(t), this.dispatchEvent(new CustomEvent("step", { detail: t }));
 		};
 		if (this.resolveTransportKind(e) === "webrtc") {
+			this.preservedMicStream && (e.webrtc?.captureMic === !1 || e.webrtc?.micStream !== void 0 && e.webrtc.micStream !== this.preservedMicStream) && this.releasePreservedMic();
 			let t = e.webrtc?.micStream ?? (this.preservedMicStream && this.preservedMicStream.getAudioTracks().some((e) => e.readyState !== "ended") ? this.preservedMicStream : void 0);
 			(this.activeTransport.kind !== "webrtc" || e.webrtc !== void 0 || t !== void 0) && (this.activeTransport.cleanup(), this.activeTransport = new H({
 				...e.webrtc,

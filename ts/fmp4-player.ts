@@ -96,6 +96,7 @@ export class Fmp4Player {
   private bufferQueue: Uint8Array[] = [];
   private objectUrl: string | null = null;
   private pendingTrimFuture = false;
+  private pendingCodec: string | null = null;
 
   private preRollTimer: ReturnType<typeof setTimeout> | null = null;
   private preRollHoldActive = false;
@@ -249,20 +250,51 @@ export class Fmp4Player {
   }
 
   setCodec(codecs: string): void {
-    if (!codecs || codecs === this.configuredCodec) return;
-    this.configuredCodec = codecs;
+    if (!codecs) return;
+    if (codecs === this.configuredCodec && this.pendingCodec === null) return;
 
-    if (
-      this.sourceBuffer &&
-      typeof this.sourceBuffer.changeType === 'function'
-    ) {
-      const mimeCodec = `video/mp4; codecs="${codecs}"`;
-      if (MediaSource.isTypeSupported(mimeCodec)) {
-        try {
-          this.sourceBuffer.changeType(mimeCodec);
-        } catch (e) {
-          console.warn('SourceBuffer.changeType failed:', e);
-        }
+    if (!this.sourceBuffer) {
+      this.configuredCodec = codecs;
+      this.pendingCodec = null;
+      return;
+    }
+
+    if (typeof this.sourceBuffer.changeType !== 'function') {
+      this.configuredCodec = codecs;
+      this.pendingCodec = null;
+      return;
+    }
+
+    if (this.sourceBuffer.updating) {
+      this.pendingCodec = codecs;
+      return;
+    }
+
+    this.applyCodecChange(codecs);
+  }
+
+  private applyCodecChange(codecs: string): void {
+    if (!this.sourceBuffer) {
+      this.configuredCodec = codecs;
+      return;
+    }
+    const mimeCodec = `video/mp4; codecs="${codecs}"`;
+    if (!MediaSource.isTypeSupported(mimeCodec)) {
+      this.reportWarning(
+        `Unsupported avatar video codec change (${codecs}); keeping ${this.configuredCodec}.`,
+      );
+      return;
+    }
+    try {
+      this.sourceBuffer.changeType(mimeCodec);
+      this.configuredCodec = codecs;
+      this.pendingCodec = null;
+    } catch (e) {
+      console.warn('SourceBuffer.changeType failed:', e);
+      if (this.sourceBuffer.updating) {
+        this.pendingCodec = codecs;
+      } else {
+        this.reportWarning(`Failed to switch avatar video codec to ${codecs}.`);
       }
     }
   }
@@ -390,6 +422,7 @@ export class Fmp4Player {
   destroy(): void {
     this.bufferQueue = [];
     this.pendingTrimFuture = false;
+    this.pendingCodec = null;
     this.clearPreRollTimer();
     this.preRollHoldActive = false;
     this.preRollBypassed = false;
@@ -583,8 +616,15 @@ export class Fmp4Player {
       if (buffered.length === 0) return false;
       const start = buffered.start(0);
       const cur = this.videoEl ? this.videoEl.currentTime : 0;
-      const removeEnd = Math.max(start + 1, cur - 5);
-      if (removeEnd > start && removeEnd <= buffered.end(buffered.length - 1)) {
+      // Never evict the active playhead: keep at least 0.5 s behind cur.
+      const safeHorizon = cur - 0.5;
+      if (safeHorizon <= start) return false;
+      const removeEnd = Math.min(
+        safeHorizon,
+        Math.max(start + 1, cur - 5),
+        buffered.end(buffered.length - 1),
+      );
+      if (removeEnd > start) {
         this.sourceBuffer.remove(start, removeEnd);
         return true;
       }
@@ -651,6 +691,13 @@ export class Fmp4Player {
       this.pendingTrimFuture = false;
       this.trimFutureBufferedMedia();
       if (this.sourceBuffer?.updating) return;
+    }
+
+    if (this.pendingCodec && this.sourceBuffer && !this.sourceBuffer.updating) {
+      const nextCodec = this.pendingCodec;
+      this.pendingCodec = null;
+      this.applyCodecChange(nextCodec);
+      if (this.sourceBuffer.updating) return;
     }
 
     this.processBufferQueue();
@@ -806,6 +853,9 @@ export class Fmp4Player {
           this.bufferQueue.unshift(chunk);
           if (!this.evictOldBufferedMedia()) {
             this.bufferQueue.shift();
+            this.reportWarning(
+              'Avatar video buffer quota exceeded; dropped an incoming video fragment.',
+            );
           }
         } else {
           console.error('Error appending video buffer:', e);

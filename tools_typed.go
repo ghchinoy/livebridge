@@ -16,11 +16,20 @@ package livebridge
 
 import (
 	"context"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
+	"time"
+)
+
+var (
+	timeType          = reflect.TypeFor[time.Time]()
+	rawMessageType    = reflect.TypeFor[json.RawMessage]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
 )
 
 // TypedToolSpec configures a typed server-side tool registered via
@@ -42,7 +51,8 @@ type TypedToolSpec struct {
 //   - `json:"field_name,omitempty"` (fields without omitempty and non-pointer
 //     types are added to "required"; `json:"-"` skips the field)
 //   - `description:"..."` or `jsonschema_description:"..."`
-//   - `enum:"a,b,c"` (comma-separated allowed string values)
+//   - `enum:"a,b,c"` (comma-separated allowed values, parsed according to the
+//     field's Go type)
 //
 // Incoming arguments are unmarshaled into In, and Out is marshaled to JSON
 // (non-object outputs are wrapped automatically as {"result": value}).
@@ -73,16 +83,17 @@ func RegisterTypedSpec[In any, Out any](
 	if strings.TrimSpace(spec.Name) == "" {
 		return errors.New("livebridge: RegisterTyped requires a non-empty tool name")
 	}
-	var zero In
-	t := reflect.TypeOf(zero)
-	if t != nil && t.Kind() == reflect.Pointer {
-		t = t.Elem()
+	inType := reflect.TypeFor[In]()
+	isPtrInput := inType.Kind() == reflect.Pointer
+	structType := inType
+	if isPtrInput {
+		structType = structType.Elem()
 	}
-	if t != nil && t.Kind() != reflect.Struct {
-		return fmt.Errorf("livebridge: RegisterTyped input type must be a struct (got %s)", t.Kind())
+	if structType.Kind() != reflect.Struct {
+		return fmt.Errorf("livebridge: RegisterTyped input type must be a struct or *struct (got %s)", inType.Kind())
 	}
 
-	schema := structToJSONSchema(t)
+	schema := structToJSONSchema(structType)
 	reg.RegisterJSON(JSONToolSpec{
 		Name:        spec.Name,
 		Description: spec.Description,
@@ -91,9 +102,16 @@ func RegisterTypedSpec[In any, Out any](
 		Scheduling:  spec.Scheduling,
 	}, func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 		var in In
-		if len(raw) > 0 && string(raw) != "null" {
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed != "" && trimmed != "null" {
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return nil, fmt.Errorf("invalid arguments for %s: %w", spec.Name, err)
+			}
+		}
+		if isPtrInput {
+			rv := reflect.ValueOf(&in).Elem()
+			if rv.IsNil() {
+				rv.Set(reflect.New(structType))
 			}
 		}
 		out, err := fn(ctx, in)
@@ -111,7 +129,8 @@ func RegisterTypedSpec[In any, Out any](
 
 func structToJSONSchema(t reflect.Type) map[string]any {
 	props := map[string]any{}
-	var required []string
+	reqSet := map[string]bool{}
+	var reqOrder []string
 
 	if t == nil || t.Kind() != reflect.Struct {
 		return map[string]any{
@@ -120,13 +139,58 @@ func structToJSONSchema(t reflect.Type) map[string]any {
 		}
 	}
 
+	collectStructFields(t, props, reqSet, &reqOrder, map[reflect.Type]bool{t: true})
+
+	schema := map[string]any{
+		"type":       "object",
+		"properties": props,
+	}
+	var required []string
+	for _, name := range reqOrder {
+		if reqSet[name] {
+			required = append(required, name)
+		}
+	}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return schema
+}
+
+func collectStructFields(
+	t reflect.Type,
+	props map[string]any,
+	reqSet map[string]bool,
+	reqOrder *[]string,
+	visited map[reflect.Type]bool,
+) {
+	// First pass: direct (non-embedded) fields so outer fields take precedence
+	// over shadowed embedded fields, matching encoding/json.
+	var embedded []reflect.StructField
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
+			// Still descend into unexported anonymous structs with exported fields.
+			if f.Anonymous {
+				ft := derefType(f.Type)
+				if ft.Kind() == reflect.Struct && !isSpecialJSONStruct(ft) {
+					embedded = append(embedded, f)
+				}
+			}
 			continue
 		}
-		name, omitEmpty, skip := parseJSONFieldTag(f)
+		name, explicitName, omitEmpty, skip := parseJSONFieldTag(f)
 		if skip {
+			continue
+		}
+		if f.Anonymous && !explicitName {
+			ft := derefType(f.Type)
+			if ft.Kind() == reflect.Struct && !isSpecialJSONStruct(ft) {
+				embedded = append(embedded, f)
+				continue
+			}
+		}
+		if _, exists := props[name]; exists {
 			continue
 		}
 		prop := typeToJSONSchema(f.Type)
@@ -136,44 +200,93 @@ func structToJSONSchema(t reflect.Type) map[string]any {
 			prop["description"] = desc
 		}
 		if enumTag := strings.TrimSpace(f.Tag.Get("enum")); enumTag != "" {
-			parts := strings.Split(enumTag, ",")
-			enums := make([]any, 0, len(parts))
-			for _, p := range parts {
-				if trimmed := strings.TrimSpace(p); trimmed != "" {
-					enums = append(enums, trimmed)
-				}
-			}
-			if len(enums) > 0 {
+			if enums := parseEnumTag(enumTag, derefType(f.Type)); len(enums) > 0 {
 				prop["enum"] = enums
 			}
 		}
 		props[name] = prop
 		if !omitEmpty && f.Type.Kind() != reflect.Pointer {
-			required = append(required, name)
+			if !reqSet[name] {
+				reqSet[name] = true
+				*reqOrder = append(*reqOrder, name)
+			}
 		}
 	}
 
-	schema := map[string]any{
-		"type":       "object",
-		"properties": props,
+	// Second pass: flatten anonymous embedded structs.
+	for _, f := range embedded {
+		ft := derefType(f.Type)
+		if visited[ft] {
+			continue
+		}
+		visited[ft] = true
+		collectStructFields(ft, props, reqSet, reqOrder, visited)
+		delete(visited, ft)
 	}
-	if len(required) > 0 {
-		schema["required"] = required
-	}
-	return schema
 }
 
-func parseJSONFieldTag(f reflect.StructField) (name string, omitEmpty, skip bool) {
+func derefType(t reflect.Type) reflect.Type {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
+}
+
+func isSpecialJSONStruct(t reflect.Type) bool {
+	if t == timeType {
+		return true
+	}
+	return t.Implements(textMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType)
+}
+
+func parseEnumTag(enumTag string, fieldType reflect.Type) []any {
+	parts := strings.Split(enumTag, ",")
+	enums := make([]any, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		switch fieldType.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			if v, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+				enums = append(enums, v)
+				continue
+			}
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			if v, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
+				enums = append(enums, v)
+				continue
+			}
+		case reflect.Float32, reflect.Float64:
+			if v, err := strconv.ParseFloat(trimmed, 64); err == nil {
+				enums = append(enums, v)
+				continue
+			}
+		case reflect.Bool:
+			if v, err := strconv.ParseBool(trimmed); err == nil {
+				enums = append(enums, v)
+				continue
+			}
+		}
+		enums = append(enums, trimmed)
+	}
+	return enums
+}
+
+func parseJSONFieldTag(f reflect.StructField) (name string, explicitName, omitEmpty, skip bool) {
 	tag := f.Tag.Get("json")
 	if tag == "-" {
-		return "", false, true
+		return "", false, false, true
 	}
 	if tag == "" {
-		return f.Name, false, false
+		return f.Name, false, false, false
 	}
 	parts := strings.Split(tag, ",")
 	name = strings.TrimSpace(parts[0])
-	if name == "" {
+	if name != "" {
+		explicitName = true
+	} else {
 		name = f.Name
 	}
 	for _, opt := range parts[1:] {
@@ -181,15 +294,22 @@ func parseJSONFieldTag(f reflect.StructField) (name string, omitEmpty, skip bool
 			omitEmpty = true
 		}
 	}
-	return name, omitEmpty, false
+	return name, explicitName, omitEmpty, false
 }
 
 func typeToJSONSchema(t reflect.Type) map[string]any {
 	if t == nil {
 		return map[string]any{"type": "string"}
 	}
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
+	t = derefType(t)
+	if t == rawMessageType {
+		return map[string]any{"type": "object"}
+	}
+	if t == timeType {
+		return map[string]any{"type": "string", "format": "date-time"}
+	}
+	if t.Kind() == reflect.Struct && isSpecialJSONStruct(t) {
+		return map[string]any{"type": "string"}
 	}
 	switch t.Kind() {
 	case reflect.String:

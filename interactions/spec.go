@@ -265,6 +265,9 @@ func BuildInteractionRequest(spec livebridge.SessionSpec, opts DuplexOptions) (*
 	}
 
 	voice := strings.TrimSpace(spec.VoiceName)
+	if voice != "" && livebridge.IsPresetAvatar(voice) && !livebridge.IsPrebuiltVoice(voice) {
+		return nil, fmt.Errorf("voiceName %q is an avatar preset, not a prebuilt voice (use Puck, Kore, Charon, Aoede, Fenrir, Orus, Zephyr, etc.)", voice)
+	}
 	if voice != "" && !livebridge.ValidPresetName(voice) {
 		warn("voiceName")
 		voice = ""
@@ -400,14 +403,20 @@ func BuildTools(spec livebridge.SessionSpec) []map[string]any {
 }
 
 // FunctionTools converts function declarations into
-// {"type":"function","name":...,"description":...,"parameters":...} tools.
+// {"type":"function","name":...,"description":...,"parameters":...} tools,
+// deduplicating colliding tool names (first group wins).
 func FunctionTools(groups ...[]*genai.FunctionDeclaration) []map[string]any {
+	seen := make(map[string]struct{})
 	var tools []map[string]any
 	for _, group := range groups {
 		for _, d := range group {
 			if d == nil || d.Name == "" {
 				continue
 			}
+			if _, dup := seen[d.Name]; dup {
+				continue
+			}
+			seen[d.Name] = struct{}{}
 			t := map[string]any{"type": "function", "name": d.Name}
 			if d.Description != "" {
 				t["description"] = d.Description

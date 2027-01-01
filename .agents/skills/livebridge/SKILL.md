@@ -58,7 +58,7 @@ Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler en
 | :--- | :--- | :--- |
 | `livebridge.NewFixedHandler` | `FixedHandlerConfig` | Server owns persona, model, and tools (optionally adjusted per request via `SpecFromRequest`). Dials Gemini Live immediately on WebSocket upgrade with no client setup frame. |
 | `livebridge.NewDynamicHandler` | `DynamicHandlerConfig` | Browser sends one `16 MiB` initial `SessionSpec` JSON frame (`InitialConfigTimeout` default `10s` -> `1008` on idle sockets) merged onto `Defaults` via safe-by-default `ClientOverridePolicy`, then drops read limit to `8 MiB`. |
-| `interactions.NewWebRTCHandler` | `WebRTCHandlerConfig` | Mount on both `<base>` and `<base>/` (e.g. `/api/live/duplex`, `/api/live/duplex/`). Brokers zero-token `:webrtc` SDP exchange, `/reconnect`, HMAC-scoped `/tools`, and `DELETE` revocation without exposing `GEMINI_API_KEY`. |
+| `interactions.NewWebRTCHandler` | `WebRTCHandlerConfig` | Mount with `interactions.MountWebRTC(mux, "/api/live/duplex", h)` (mounts both `<base>` and `<base>/`). Brokers zero-token `:webrtc` SDP exchange, `/reconnect`, HMAC-scoped `/tools`, and `DELETE` revocation without exposing `GEMINI_API_KEY`. |
 
 ---
 
@@ -107,8 +107,8 @@ Pick a **transport plane**, a **frontend packaging tier**, and a **Go handler en
 
 ### Brokered Direct WebRTC (`github.com/ghchinoy/livebridge/interactions`)
 
-1. **Go Broker (`interactions.NewWebRTCHandler`):** Mount on both `<base>` and `<base>/`. Enforce `OriginPolicy`, `AllowedModels` (`interactions.DefaultAllowedModels()`), `ClientOverridePolicy`, `ClientDuplexPolicy` (default-deny), and optional `Registry` (`FuncRegistry`, executed via HMAC-scoped `POST <base>/tools`) + `AllowPageTools` / `PageToolPolicy`. See `examples/05-duplex-webrtc/main.go`.
-2. **Browser `LiveSession` (`transport: 'webrtc'`):**
+1. **Go Broker (`interactions.NewWebRTCHandler`):** Mount with `interactions.MountWebRTC(mux, "/api/live/duplex", h)` (covers both `<base>` and `<base>/`). Enforce `OriginPolicy` (plus `origins.ProtectMutation(true, next)` on JSON `POST`/`PUT`/`PATCH`/`DELETE` routes), `AllowedModels` (`interactions.DefaultAllowedModels()`), `ClientOverridePolicy`, `ClientDuplexPolicy` (default-deny), and optional `Registry` (`FuncRegistry` with zero-dep `livebridge.RegisterTyped[In, Out]` / `RegisterTypedSpec`, executed via HMAC-scoped `POST <base>/tools`) + `AllowPageTools` / `PageToolPolicy`. For multi-tenant proactive alerts, use `livebridge.NewOwnerAlertBuses(16)` keyed by `auth.OwnerKey(r.Context())` via `SessionSetup`. See `examples/05-duplex-webrtc/main.go` and `examples/04-ops-watchtower/main.go`.
+2. **Browser `LiveSession` (`transport: 'webrtc'`):** Use `session.disconnect({ preserveMic: true })` (also supported on `LiveSessionController.disconnect`) to keep live mic tracks across planned two-layer reconnects, `createHudChannel({ deferWhileSpeaking: true })` for RMS-gated non-urgent HUD cues, and `@ghchinoy/livebridge/worklet` (typed) when bundling the strict-CSP AudioWorklet in Vite:
    ```ts
    await session.connect({
      transport: 'webrtc',

@@ -148,6 +148,11 @@ export interface LiveSessionInit {
 }
 
 /** Per-connection options passed to `LiveSession.connect()`. */
+export interface LiveSessionDisconnectOptions {
+  /** Keep the active WebRTC microphone stream alive for the next connect(). */
+  preserveMic?: boolean;
+}
+
 export interface LiveSessionConnectOptions {
   mode?: LiveSessionMode;
   /**
@@ -582,6 +587,14 @@ export class LiveSession extends EventTarget {
 
     const targetKind = this.resolveTransportKind(options);
     if (targetKind === 'webrtc') {
+      if (
+        this.preservedMicStream &&
+        (options.webrtc?.captureMic === false ||
+          (options.webrtc?.micStream !== undefined &&
+            options.webrtc.micStream !== this.preservedMicStream))
+      ) {
+        this.releasePreservedMic();
+      }
       const reusableMic =
         options.webrtc?.micStream ??
         (this.preservedMicStream &&
@@ -1123,7 +1136,7 @@ export class LiveSession extends EventTarget {
    * the active microphone `MediaStream` live and automatically reattach it on
    * the next `connect({ transport: 'webrtc' })` call.
    */
-  disconnect(options?: { preserveMic?: boolean }): void {
+  disconnect(options?: LiveSessionDisconnectOptions): void {
     this.connectGeneration++;
     this.preConnectStatus = '';
     this.abortTicketFetch();

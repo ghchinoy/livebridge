@@ -233,6 +233,7 @@ export class LiveWebRTCTransport implements LiveTransport {
   private completionWaiter: (() => void) | null = null;
   private terminateTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly seenCalls = new Set<string>();
+  private readonly hudChannels = new Set<VisualHudChannel>();
 
   constructor(options: LiveWebRTCTransportOptions = {}) {
     this.settings = options;
@@ -344,6 +345,13 @@ export class LiveWebRTCTransport implements LiveTransport {
           authToken: str(body.authToken),
           webrtcUrl: str(body.webrtcUrl),
         };
+        // If disconnect()/cleanup() ran while the startup POST was in flight,
+        // revoke the newly minted upstream session immediately and bail before
+        // mutating state, firing callbacks, or starting directAnswer().
+        if (token !== this.connectToken || this.finalized) {
+          this.revokeSessionRecord(session);
+          return '';
+        }
         this.session = session;
         this.sessionModel = session.model;
         this.resumptionHandle = session.interactionId;
@@ -937,15 +945,23 @@ export class LiveWebRTCTransport implements LiveTransport {
 
   /**
    * Creates a `VisualHudChannel` that sends cue cards on `stream_id: "hud"`
-   * over this transport's events DataChannel.
+   * over this transport's events DataChannel and automatically receives
+   * microphone RMS updates for `deferWhileSpeaking` speech gating.
    */
   createHudChannel(options: VisualHudOptions = {}): VisualHudChannel {
     const streamId = options.streamId ?? 'hud';
-    return new VisualHudChannel(
+    const channel = new VisualHudChannel(
       (base64Jpeg, id) =>
         this.trySendVideoFrame(base64Jpeg, 'image/jpeg', id || streamId),
       { ...options, streamId },
     );
+    this.hudChannels.add(channel);
+    const origStop = channel.stop.bind(channel);
+    channel.stop = () => {
+      this.hudChannels.delete(channel);
+      origStop();
+    };
+    return channel;
   }
 
   /** Text input is only supported on non-duplex models. */
@@ -1067,6 +1083,9 @@ export class LiveWebRTCTransport implements LiveTransport {
   }
 
   private emitRms(rms: number): void {
+    for (const ch of this.hudChannels) {
+      ch.updateMicRms(rms);
+    }
     (this.options.onRmsLevel ?? this.settings.onRmsLevel)?.(rms);
   }
 
@@ -1240,6 +1259,7 @@ export class LiveWebRTCTransport implements LiveTransport {
     this.isTerminating = false;
     this.finalized = true;
     this.revokeSession();
+    this.hudChannels.clear();
     if (stopVideo) this.detachVideo();
     this.closePeer();
     this.releaseMic();
@@ -1252,6 +1272,11 @@ export class LiveWebRTCTransport implements LiveTransport {
     const session = this.session;
     if (!session || this.tokenRevoked || !session.closeEndpoint) return;
     this.tokenRevoked = true;
+    this.revokeSessionRecord(session);
+  }
+
+  private revokeSessionRecord(session: Session): void {
+    if (!session.closeEndpoint) return;
     const fetcher = this.fetcher();
     const closeEndpoint = session.closeEndpoint;
     const sessionToken = session.sessionToken;

@@ -2142,6 +2142,41 @@ func BenchmarkArtifactStore_Put(b *testing.B) {
 	}
 }
 
+func BenchmarkArtifactStore_PutMultiOwner(b *testing.B) {
+	const numOwners = 256
+	store := NewArtifactStore(DefaultMaxArtifacts)
+	payload := []byte("0123456789abcdef")
+	// Pre-populate across 256 distinct owners so eviction exercises multi-owner scaling.
+	for o := range numOwners {
+		owner := fmt.Sprintf("iap:user-%03d", o)
+		for i := range DefaultMaxArtifacts {
+			store.Put(Artifact{
+				ID:       fmt.Sprintf("init-%03d-%02d", o, i),
+				Path:     "workspace/a.png",
+				MIMEType: "image/png",
+				Data:     payload,
+				OwnerKey: owner,
+			})
+		}
+	}
+	b.ReportMetric(float64(store.Len()), "retained_items")
+
+	var seq int
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		seq++
+		owner := fmt.Sprintf("iap:user-%03d", seq%numOwners)
+		store.Put(Artifact{
+			ID:       fmt.Sprintf("evict-%d", seq),
+			Path:     "workspace/a.png",
+			MIMEType: "image/png",
+			Data:     payload,
+			OwnerKey: owner,
+		})
+	}
+}
+
 func BenchmarkArtifactStore_Handler(b *testing.B) {
 	for _, sizeMB := range []int{1, 10} {
 		payload := bytes.Repeat([]byte{0x42}, sizeMB<<20)
@@ -2471,5 +2506,66 @@ func TestArtifactStore_OwnerIsolationAndPerOwnerEviction(t *testing.T) {
 	h.ServeHTTP(rec, bobReq)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("Bob reading Alice's artifact = %d, want 404", rec.Code)
+	}
+}
+
+func TestArtifactStore_GlobalCapReassignmentAndOwnerHelpers(t *testing.T) {
+	store := NewArtifactStoreWithConfig(ArtifactStoreConfig{
+		MaxItemsPerOwner: 2,
+		MaxTotalItems:    4,
+		MaxTotalBytes:    100,
+	})
+
+	// 3 owners x 2 items = 6 writes; global cap of 4 must bound total items.
+	for o := range 3 {
+		owner := fmt.Sprintf("iap:user-%d", o)
+		for i := range 2 {
+			store.Put(Artifact{
+				ID:       fmt.Sprintf("art-%d-%d", o, i),
+				Path:     "workspace/a.png",
+				MIMEType: "image/png",
+				Data:     bytes.Repeat([]byte{'a'}, 10),
+				OwnerKey: owner,
+			})
+		}
+	}
+	if got := store.Len(); got != 4 {
+		t.Fatalf("global cap Len() = %d, want 4", got)
+	}
+	if got := store.TotalBytes(); got != 40 {
+		t.Fatalf("TotalBytes() = %d, want 40", got)
+	}
+
+	// Reassigning an artifact ID to an already-full owner must enforce per-owner cap (2).
+	store.Put(Artifact{
+		ID:       "art-1-0",
+		Path:     "workspace/reassigned.png",
+		MIMEType: "image/png",
+		Data:     bytes.Repeat([]byte{'b'}, 10),
+		OwnerKey: "iap:user-2",
+	})
+	user2List := store.ListForOwner("iap:user-2")
+	if len(user2List) != 2 {
+		t.Fatalf("ListForOwner(user-2) after reassignment = %d items, want 2", len(user2List))
+	}
+
+	// GetForOwner enforces owner isolation.
+	if _, ok := store.GetForOwner("iap:user-1", "art-1-0"); ok {
+		t.Fatal("user-1 was able to read artifact reassigned to user-2")
+	}
+	if _, ok := store.GetForOwner("iap:user-2", "art-1-0"); !ok {
+		t.Fatal("user-2 could not read own artifact via GetForOwner")
+	}
+
+	// Global byte cap (100 bytes) evicts oldest items when a large payload arrives.
+	store.Put(Artifact{
+		ID:       "big",
+		Path:     "workspace/big.png",
+		MIMEType: "image/png",
+		Data:     bytes.Repeat([]byte{'z'}, 85),
+		OwnerKey: "iap:user-3",
+	})
+	if got := store.TotalBytes(); got > 100 {
+		t.Fatalf("TotalBytes() = %d, exceeds global MaxTotalBytes=100", got)
 	}
 }

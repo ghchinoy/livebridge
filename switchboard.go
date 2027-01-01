@@ -1102,9 +1102,7 @@ func (b *Bridge) handleContextUpdate(msg ClientMessage) {
 					"tools": rejected,
 				})
 			}
-			var decls []*genai.FunctionDeclaration
-			decls = append(decls, b.cfg.ServerDeclarations...)
-			decls = append(decls, pageDecls...)
+			decls := dedupeFunctionDeclarations(b.cfg.ServerDeclarations, pageDecls)
 
 			var tools []*genai.Tool
 			if b.cfg.EnableGoogleSearch || len(decls) > 0 {

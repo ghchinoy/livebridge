@@ -46,16 +46,17 @@
       "types": "./dist/index.d.ts",
       "import": "./browser/dist/livebridge.esm.js"
     },
-    "./worklet": "./browser/dist/pcm-processor.js",
+    "./worklet": {
+      "types": "./dist/worklet.d.ts",
+      "import": "./browser/dist/pcm-processor.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
     ".agents/skills/livebridge",
     "dist",
+    "!dist/**/*.map",
     "browser/dist",
-    "ts",
-    "!ts/**/*.test.ts",
-    "!ts/__tests__",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

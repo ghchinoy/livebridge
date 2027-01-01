@@ -1472,6 +1472,62 @@ describe('LiveWebRTCTransport teardown', () => {
     hud.updateMicRms(0.01);
     expect(await deferredPromise).toBe(1);
     expect(sent).toHaveLength(2);
+
+    // Entering continuous mode via start() cancels queued deferred bursts.
+    hud.updateMicRms(0.12);
+    const staleDeferred = hud.sendBurst(
+      { text: 'Stale cue', title: 'INFO' },
+      { frames: 1, intervalMs: 1 },
+    );
+    hud.start({ text: 'Continuous cue' });
+    expect(await staleDeferred).toBe(0);
     hud.stop();
+  });
+
+  it('revokes upstream session and suppresses callbacks if disconnect() runs during SDP POST', async () => {
+    let resolvePost!: (res: Response) => void;
+    const deleted: Array<{ url: string; token: string | null }> = [];
+    const customFetch = vi.fn(
+      (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = String(input);
+        if (init?.method === 'DELETE') {
+          const headers = new Headers(init.headers);
+          deleted.push({
+            url,
+            token: headers.get('X-Livebridge-Session'),
+          });
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return new Promise<Response>((resolve) => {
+          resolvePost = resolve;
+        });
+      },
+    );
+    const h = makeHarness(PROXIED, {
+      fetch: customFetch as unknown as typeof fetch,
+    });
+    const connectPromise = connect(h);
+    await vi.waitFor(() => expect(customFetch).toHaveBeenCalledTimes(1));
+
+    // Disconnect while startup POST is still in flight.
+    h.t.disconnect();
+    resolvePost(
+      new Response(
+        JSON.stringify({
+          ...PROXIED,
+          warnings: ['stale warning that must not fire'],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await connectPromise;
+
+    await vi.waitFor(() => expect(deleted).toHaveLength(1));
+    expect(deleted[0]).toEqual({
+      url: PROXIED.closeEndpoint,
+      token: PROXIED.sessionToken,
+    });
+    expect(h.warnings).toHaveLength(0);
+    expect(h.t.interactionId).toBe('');
   });
 });

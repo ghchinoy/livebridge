@@ -78,6 +78,61 @@ func NewAlertBus(maxBacklog int) *AlertBus {
 	return NewAlertBusOf[Alert](maxBacklog)
 }
 
+// OwnerAlertBusesOf isolates per-owner [AlertBusOf] instances keyed by an
+// authenticated principal identifier (such as auth.OwnerKey(ctx)) so proactive
+// alerts, model prompt injections, and pre-session backlogs never leak across
+// distinct users in multi-tenant IAP deployments.
+type OwnerAlertBusesOf[T any] struct {
+	mu         sync.Mutex
+	maxBacklog int
+	buses      map[string]*AlertBusOf[T]
+}
+
+// OwnerAlertBuses is an [OwnerAlertBusesOf] specialized to [Alert].
+type OwnerAlertBuses = OwnerAlertBusesOf[Alert]
+
+// NewOwnerAlertBusesOf creates an owner-scoped pool of [AlertBusOf] instances.
+func NewOwnerAlertBusesOf[T any](maxBacklog int) *OwnerAlertBusesOf[T] {
+	if maxBacklog <= 0 {
+		maxBacklog = defaultMaxBacklog
+	}
+	return &OwnerAlertBusesOf[T]{
+		maxBacklog: maxBacklog,
+		buses:      make(map[string]*AlertBusOf[T]),
+	}
+}
+
+// NewOwnerAlertBuses creates an owner-scoped pool of [AlertBus] instances.
+func NewOwnerAlertBuses(maxBacklog int) *OwnerAlertBuses {
+	return NewOwnerAlertBusesOf[Alert](maxBacklog)
+}
+
+func normalizeAlertOwnerKey(ownerKey string) string {
+	key := strings.TrimSpace(ownerKey)
+	if key == "" {
+		return "anonymous"
+	}
+	return key
+}
+
+// ForOwner returns the isolated [AlertBusOf] for ownerKey, creating it on first use.
+func (o *OwnerAlertBusesOf[T]) ForOwner(ownerKey string) *AlertBusOf[T] {
+	key := normalizeAlertOwnerKey(ownerKey)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	bus := o.buses[key]
+	if bus == nil {
+		bus = NewAlertBusOf[T](o.maxBacklog)
+		o.buses[key] = bus
+	}
+	return bus
+}
+
+// Publish delivers item exclusively to subscribers of ownerKey's isolated bus.
+func (o *OwnerAlertBusesOf[T]) Publish(ownerKey string, item T) {
+	o.ForOwner(ownerKey).Publish(item)
+}
+
 // SetEnabled toggles whether new alerts and queued backlog items are delivered.
 func (b *AlertBusOf[T]) SetEnabled(enabled bool) {
 	b.mu.Lock()

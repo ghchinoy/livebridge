@@ -16,6 +16,7 @@ import type { ReactiveController, ReactiveControllerHost } from 'lit';
 import {
   LiveSession,
   type LiveSessionConnectOptions,
+  type LiveSessionDisconnectOptions,
   type LiveSessionInit,
 } from '../live-session.js';
 import type {
@@ -198,7 +199,7 @@ export class LiveSessionController implements ReactiveController {
     this.session.terminate();
   }
 
-  disconnect(): void {
-    this.session.disconnect();
+  disconnect(options?: LiveSessionDisconnectOptions): void {
+    this.session.disconnect(options);
   }
 }

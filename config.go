@@ -577,7 +577,10 @@ func BuildConnectConfig(spec SessionSpec) (*genai.LiveConnectConfig, error) {
 
 	languageCode := resolveLanguageCode(spec.LanguageCode)
 	instruction := buildSystemInstruction(spec)
-	voiceCfg := buildVoiceConfig(spec)
+	voiceCfg, err := buildVoiceConfig(spec)
+	if err != nil {
+		return nil, err
+	}
 
 	cfg := &genai.LiveConnectConfig{
 		ResponseModalities: []genai.Modality{modality},
@@ -737,13 +740,16 @@ func buildAvatarConfig(spec SessionSpec) (*genai.AvatarConfig, error) {
 	return cfg, nil
 }
 
-func buildVoiceConfig(spec SessionSpec) *genai.VoiceConfig {
+func buildVoiceConfig(spec SessionSpec) (*genai.VoiceConfig, error) {
 	if spec.ReplicatedVoice != nil {
 		return &genai.VoiceConfig{
 			ReplicatedVoiceConfig: spec.ReplicatedVoice,
-		}
+		}, nil
 	}
 	voice := strings.TrimSpace(spec.VoiceName)
+	if voice != "" && IsPresetAvatar(voice) && !IsPrebuiltVoice(voice) {
+		return nil, fmt.Errorf("voiceName %q is an avatar preset, not a prebuilt voice (use Puck, Kore, Charon, Aoede, Fenrir, Orus, Zephyr, etc.)", voice)
+	}
 	if voice != "" && !ValidPresetName(voice) {
 		slog.Warn("ignoring invalid voiceName; using server default voice", "value", TruncateRunes(voice, MaxLoggedValueRunes))
 		voice = ""
@@ -753,7 +759,7 @@ func buildVoiceConfig(spec SessionSpec) *genai.VoiceConfig {
 	}
 	return &genai.VoiceConfig{
 		PrebuiltVoiceConfig: &genai.PrebuiltVoiceConfig{VoiceName: voice},
-	}
+	}, nil
 }
 
 func resolveLanguageCode(requested string) string {
@@ -794,14 +800,32 @@ func buildSystemInstruction(spec SessionSpec) string {
 	return instruction
 }
 
+func dedupeFunctionDeclarations(groups ...[]*genai.FunctionDeclaration) []*genai.FunctionDeclaration {
+	seen := make(map[string]struct{})
+	var decls []*genai.FunctionDeclaration
+	for _, group := range groups {
+		for _, d := range group {
+			if d == nil || d.Name == "" {
+				continue
+			}
+			if _, dup := seen[d.Name]; dup {
+				slog.Warn("ignoring duplicate tool declaration", "tool", TruncateRunes(d.Name, MaxLoggedValueRunes))
+				continue
+			}
+			seen[d.Name] = struct{}{}
+			decls = append(decls, d)
+		}
+	}
+	return decls
+}
+
 func buildToolsConfig(spec SessionSpec) []*genai.Tool {
 	includeSearch := spec.EnableGoogleSearch != nil && *spec.EnableGoogleSearch
 	allowTools := spec.EnableToolCalling == nil || *spec.EnableToolCalling
 
 	var decls []*genai.FunctionDeclaration
 	if allowTools {
-		decls = append(decls, spec.ServerDeclarations...)
-		decls = append(decls, spec.PageDeclarations...)
+		decls = dedupeFunctionDeclarations(spec.ServerDeclarations, spec.PageDeclarations)
 	}
 	if !includeSearch && len(decls) == 0 {
 		return nil

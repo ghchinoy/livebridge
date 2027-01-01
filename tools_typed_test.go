@@ -20,6 +20,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"google.golang.org/genai"
 )
 
 type typedLookupInput struct {
@@ -139,5 +142,150 @@ func TestOriginPolicy_ProtectMutation(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("valid mutation status = %d, want 200", rec.Code)
+	}
+
+	// Spoofed prefix application/json-foo -> 415.
+	req = httptest.NewRequest(http.MethodPost, "https://api.example/mutate", strings.NewReader(`{}`))
+	req.Header.Set("Origin", "https://trusted.example")
+	req.Header.Set("Content-Type", "application/json-foo")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("spoofed json prefix status = %d, want 415", rec.Code)
+	}
+}
+
+type embeddedBase struct {
+	Tenant string `json:"tenant"`
+	Shared string `json:"shared"`
+}
+
+type advancedTypedInput struct {
+	embeddedBase
+	Shared   string    `json:"shared,omitempty"` // shadows embeddedBase.Shared
+	Since    time.Time `json:"since"`
+	Priority int       `json:"priority" enum:"1,2,3"`
+}
+
+func TestRegisterTyped_EmbeddedTimeEnumsInterfaceAndPointer(t *testing.T) {
+	reg := NewFuncRegistry()
+
+	// Interface input must be rejected.
+	if err := RegisterTyped[any, map[string]any](reg, "bad_iface", "rejects any", func(_ context.Context, _ any) (map[string]any, error) {
+		return nil, nil
+	}); err == nil {
+		t.Fatal("RegisterTyped[any] succeeded, want error")
+	}
+
+	// Pointer input must allocate non-nil struct on empty/null args.
+	if err := RegisterTyped[*advancedTypedInput, map[string]any](reg, "ptr_tool", "handles ptr", func(_ context.Context, in *advancedTypedInput) (map[string]any, error) {
+		if in == nil {
+			t.Fatal("pointer input was nil on empty payload")
+		}
+		return map[string]any{"tenant": in.Tenant, "priority": in.Priority}, nil
+	}); err != nil {
+		t.Fatalf("RegisterTyped[*advancedTypedInput]: %v", err)
+	}
+
+	decls := reg.Declarations()
+	schema := decls[0].ParametersJsonSchema.(map[string]any)
+	props := schema["properties"].(map[string]any)
+
+	// Embedded struct must be flattened.
+	if _, hasEmbedded := props["embeddedBase"]; hasEmbedded {
+		t.Fatalf("embedded struct was not flattened: %+v", props)
+	}
+	if _, hasTenant := props["tenant"]; !hasTenant {
+		t.Fatalf("missing flattened field tenant: %+v", props)
+	}
+	// time.Time must be string + date-time format.
+	sinceProp := props["since"].(map[string]any)
+	if sinceProp["type"] != "string" || sinceProp["format"] != "date-time" {
+		t.Fatalf("time.Time schema = %+v, want string/date-time", sinceProp)
+	}
+	// Numeric enum must store integer values, not strings.
+	prioProp := props["priority"].(map[string]any)
+	enums := prioProp["enum"].([]any)
+	if len(enums) != 3 || enums[0] != int64(1) || enums[2] != int64(3) {
+		t.Fatalf("numeric enum = %#v, want [int64(1) int64(2) int64(3)]", enums)
+	}
+
+	// Execute with nil/empty args -> non-nil pointer.
+	res := reg.Execute(t.Context(), "ptr_tool", nil)
+	if res["error"] != nil {
+		t.Fatalf("Execute(nil) returned error: %+v", res)
+	}
+}
+
+func TestBuildConnectConfig_DeduplicatesToolsAndRejectsSwappedVoice(t *testing.T) {
+	// Swapped avatar name in VoiceName must error.
+	_, err := BuildConnectConfig(SessionSpec{
+		Mode:      ModeAudio,
+		VoiceName: "Kira",
+	})
+	if err == nil || !strings.Contains(err.Error(), "avatar preset") {
+		t.Fatalf("BuildConnectConfig(VoiceName=Kira) err = %v, want avatar preset error", err)
+	}
+
+	// Duplicate tool name across ServerDeclarations and PageDeclarations must deduplicate (server wins).
+	cfg, err := BuildConnectConfig(SessionSpec{
+		Mode:      ModeAudio,
+		VoiceName: "Puck",
+		ServerDeclarations: []*genai.FunctionDeclaration{
+			{Name: "lookup", Description: "server version"},
+		},
+		PageDeclarations: []*genai.FunctionDeclaration{
+			{Name: "lookup", Description: "page duplicate"},
+			{Name: "highlight", Description: "page only"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildConnectConfig: %v", err)
+	}
+	decls := cfg.Tools[0].FunctionDeclarations
+	if len(decls) != 2 {
+		t.Fatalf("len(FunctionDeclarations) = %d, want 2 (deduplicated)", len(decls))
+	}
+	if decls[0].Name != "lookup" || decls[0].Description != "server version" || decls[1].Name != "highlight" {
+		t.Fatalf("unexpected decls: %+v", decls)
+	}
+}
+
+func TestOwnerAlertBuses_IsolatesOwnersAndBacklog(t *testing.T) {
+	pool := NewOwnerAlertBuses(4)
+
+	// Publish to Alice before she subscribes (backlog).
+	pool.Publish("iap:alice@example.com", Alert{ID: "a-backlog", Text: "alice secret"})
+
+	// Subscribe Bob first: must NOT receive Alice's backlog or live alerts.
+	bobCh, bobUnsub := pool.ForOwner("iap:bob@example.com").Subscribe()
+	defer bobUnsub()
+
+	aliceCh, aliceUnsub := pool.ForOwner("iap:alice@example.com").Subscribe()
+	defer aliceUnsub()
+
+	select {
+	case got := <-aliceCh:
+		if got.ID != "a-backlog" {
+			t.Fatalf("Alice backlog = %q, want a-backlog", got.ID)
+		}
+	default:
+		t.Fatal("Alice did not receive her backlog alert")
+	}
+
+	pool.Publish("iap:alice@example.com", Alert{ID: "a-live", Text: "alice live"})
+	select {
+	case got := <-aliceCh:
+		if got.ID != "a-live" {
+			t.Fatalf("Alice live = %q, want a-live", got.ID)
+		}
+	default:
+		t.Fatal("Alice did not receive her live alert")
+	}
+
+	select {
+	case leaked := <-bobCh:
+		t.Fatalf("Bob received Alice's alert: %+v", leaked)
+	default:
 	}
 }

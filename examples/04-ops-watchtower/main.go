@@ -19,6 +19,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -51,7 +52,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	alerts := livebridge.NewAlertBus(16)
+	alerts := livebridge.NewOwnerAlertBuses(16)
 	model := livebridge.DefaultModelFromEnvForBackend(clients.Backend())
 
 	guard, err := newWatchtowerGuardFromEnv()
@@ -106,7 +107,7 @@ func newWatchtowerGuardFromEnv() (*auth.ServerGuard, error) {
 	})
 }
 
-func newWatchtowerHandler(connector livebridge.Connector, alerts *livebridge.AlertBus, defaultModel string, guard *auth.ServerGuard) http.Handler {
+func newWatchtowerHandler(connector livebridge.Connector, alerts *livebridge.OwnerAlertBuses, defaultModel string, guard *auth.ServerGuard) http.Handler {
 	origins := livebridge.NewOriginPolicyFromEnv()
 	if guard == nil {
 		guard = auth.NewServerGuard(auth.ServerGuardConfig{
@@ -140,11 +141,11 @@ func newWatchtowerHandler(connector livebridge.Connector, alerts *livebridge.Ale
 			Text:      req.Logs,
 			CreatedAt: time.Now().UTC(),
 		}
-		alerts.Publish(alert)
+		alerts.Publish(auth.OwnerKey(r.Context()), alert)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"published": true, "id": alert.ID})
 	}))
-	mux.HandleFunc("POST /api/incident", origins.WithCORS(incidentHandler.ServeHTTP))
+	mux.HandleFunc("POST /api/incident", origins.WithCORS(origins.ProtectMutation(true, incidentHandler).ServeHTTP))
 	mux.HandleFunc("OPTIONS /api/incident", origins.WithCORS(func(http.ResponseWriter, *http.Request) {}))
 
 	wsHandler := livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
@@ -166,7 +167,11 @@ func newWatchtowerHandler(connector livebridge.Connector, alerts *livebridge.Ale
 		},
 		SeeVisualResults: true,
 		EmitToolTiming:   true,
-		AlertBus:         alerts,
+		SessionSetup: func(_ context.Context, r *http.Request, _ livebridge.SessionSpec) (livebridge.SessionHooks, error) {
+			return livebridge.SessionHooks{
+				AlertBus: alerts.ForOwner(auth.OwnerKey(r.Context())),
+			}, nil
+		},
 		FormatAlert: func(a livebridge.Alert) (string, any) {
 			prompt := livebridge.FormatUntrustedAlert(
 				"Briefly alert the operator in one calm sentence and ask if you should mark the service degraded on the topology canvas.",

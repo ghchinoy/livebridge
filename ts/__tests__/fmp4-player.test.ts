@@ -1052,4 +1052,68 @@ describe('Fmp4Player MSE buffering, jitter pre-roll, and gap recovery', () => {
       consoleWarnSpy.mockRestore();
     }
   });
+
+  it('queues setCodec when SourceBuffer is updating and protects playhead on QuotaExceededError', async () => {
+    const warnings: string[] = [];
+    const video = createTestVideo();
+    const player = trackPlayer(
+      new Fmp4Player({
+        preRollMs: 0,
+        onWarning: (msg) => warnings.push(msg),
+      }),
+    );
+    player.attach(video);
+    await waitForCondition(() =>
+      Boolean(
+        (player as unknown as { sourceBuffer: SourceBuffer | null })
+          .sourceBuffer,
+      ),
+    );
+
+    const internals = player as unknown as {
+      sourceBuffer: SourceBuffer;
+      onSourceBufferUpdateEnd: () => void;
+    };
+    const sb = internals.sourceBuffer;
+
+    // 1. Busy SourceBuffer queues codec change and retries on updateend.
+    const changeTypeSpy = vi.fn();
+    Object.defineProperty(sb, 'changeType', {
+      value: changeTypeSpy,
+      configurable: true,
+    });
+    const updatingGetter = vi
+      .spyOn(sb, 'updating', 'get')
+      .mockReturnValue(true);
+    player.setCodec('avc1.64001F, mp4a.40.2');
+    expect(changeTypeSpy).not.toHaveBeenCalled();
+    expect(player.configuredCodec).toBe('avc1.42C020, mp4a.40.2');
+
+    updatingGetter.mockReturnValue(false);
+    internals.onSourceBufferUpdateEnd();
+    expect(changeTypeSpy).toHaveBeenCalledWith(
+      'video/mp4; codecs="avc1.64001F, mp4a.40.2"',
+    );
+    expect(player.configuredCodec).toBe('avc1.64001F, mp4a.40.2');
+
+    // 2. QuotaExceededError when playhead is near buffer start must NOT evict playhead,
+    //    and must surface a warning when dropping the incoming chunk.
+    const removeSpy = vi.spyOn(sb, 'remove');
+    vi.spyOn(sb, 'buffered', 'get').mockReturnValue({
+      length: 1,
+      start: () => 0,
+      end: () => 3,
+    } as unknown as TimeRanges);
+    Object.defineProperty(video, 'currentTime', {
+      value: 0.2,
+      configurable: true,
+    });
+    vi.spyOn(sb, 'appendBuffer').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+
+    player.appendChunk(new Uint8Array([1, 2, 3, 4]));
+    expect(removeSpy).not.toHaveBeenCalled();
+    expect(warnings.some((w) => w.includes('quota exceeded'))).toBe(true);
+  });
 });

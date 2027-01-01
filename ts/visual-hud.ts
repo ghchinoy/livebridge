@@ -352,6 +352,9 @@ export class VisualHudChannel {
    * `intervalMs`. Calling `start` again swaps the displayed cue.
    */
   start(cue: HudCue): void {
+    while (this.deferredBursts.length > 0) {
+      this.deferredBursts.shift()!.resolve(0);
+    }
     this.cancelBurst();
     this.continuousCue = cue;
     this.continuousFrame = this.renderJpeg(cue);

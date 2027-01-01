@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -133,8 +134,8 @@ func (p *OriginPolicy) WithCORS(next http.HandlerFunc) http.HandlerFunc {
 		if origin := r.Header.Get("Origin"); origin != "" {
 			if canonical, _, ok := parseCanonicalOrigin(origin); ok {
 				w.Header().Set("Access-Control-Allow-Origin", canonical)
-				w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Accept-Encoding, Authorization")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Accept-Encoding, Authorization, X-Livebridge-Session")
 			}
 		}
 		if r.Method == http.MethodOptions {
@@ -163,8 +164,8 @@ func (p *OriginPolicy) ProtectMutation(requireJSON bool, next http.Handler) http
 			return
 		}
 		if requireJSON {
-			ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-			if !strings.HasPrefix(ct, "application/json") {
+			mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || mediaType != "application/json" {
 				http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
 				return
 			}
