@@ -48,6 +48,11 @@ import {
   type LiveWebRTCTransportOptions,
   type WebRTCUsageStats,
 } from './live-webrtc.js';
+import {
+  classifyMediaError,
+  type LiveMediaError,
+  type MediaErrorSource,
+} from './media-errors.js';
 import { PcmMic } from './pcm-mic.js';
 import { PcmPlayer } from './pcm-player.js';
 import type { RollingCaptionAssembler } from './rolling-captions.js';
@@ -106,6 +111,19 @@ export interface SessionSpec {
 /** Session media mode: `'audio'` (24 kHz PCM) or `'avatar'` (muxed fMP4 video). */
 export type LiveSessionMode = 'audio' | 'avatar';
 
+/**
+ * Unified high-level agent turn/connection state across both WebSocket and
+ * WebRTC transports, enabling voice orbs and turn indicators without
+ * transport-specific branching.
+ */
+export type AgentState =
+  | 'disconnected'
+  | 'connecting'
+  | 'reconnecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking';
+
 /** Transport selector for `LiveSession.connect()`: WebSocket switchboard, WebRTC Interactions, or auto-detect. */
 export type LiveSessionTransportMode = 'websocket' | 'webrtc' | 'auto';
 
@@ -141,6 +159,7 @@ export interface LiveSessionInit {
   onStateChange?: () => void;
   onRmsLevel?: (rms: number) => void;
   onWarning?: (message: string) => void;
+  onMediaError?: (error: LiveMediaError) => void;
   onError?: (
     source: 'mic' | 'camera' | 'screen' | 'video',
     err: unknown,
@@ -264,6 +283,7 @@ export class LiveSession extends EventTarget {
   mode: LiveSessionMode;
   micRms = 0;
   lastWarning = '';
+  lastMediaError: LiveMediaError | null = null;
 
   readonly socket: LiveSocketClient;
   readonly mic: PcmMic;
@@ -319,11 +339,8 @@ export class LiveSession extends EventTarget {
         this.handleRmsLevel(rms);
       },
       onError: (err) => {
-        const msg =
-          err instanceof Error && err.message
-            ? `Microphone error: ${err.message}`
-            : 'Microphone access failed.';
-        this.emitWarning(msg);
+        const classified = this.recordMediaError('mic', err);
+        this.emitWarning(classified.message);
         this.initOpts.onError?.('mic', err);
       },
       onAudioStreamEnd: () => {
@@ -339,6 +356,16 @@ export class LiveSession extends EventTarget {
     this.pcmPlayer = new PcmPlayer({
       onStateChange: () => this.emitChange(),
       onPlayingChange: () => this.emitChange(),
+      onPlaybackBlocked: (blocked, err) => {
+        if (blocked) {
+          const classified = this.recordMediaError(
+            'audio',
+            err ?? new DOMException('Autoplay blocked', 'NotAllowedError'),
+          );
+          this.emitWarning(classified.message);
+        }
+        this.emitChange();
+      },
     });
 
     this.fmp4Player = new Fmp4Player({
@@ -346,24 +373,35 @@ export class LiveSession extends EventTarget {
         this.onFirstVideoChunkCb?.();
         this.emitChange();
       },
+      onPlayingChange: () => this.emitChange(),
+      onPlaybackBlocked: (blocked, err) => {
+        if (blocked) {
+          this.recordMediaError(
+            'video',
+            err ?? new DOMException('Autoplay blocked', 'NotAllowedError'),
+          );
+        }
+        this.emitChange();
+      },
       onWarning: (message) => {
         this.emitWarning(message);
       },
       onError: (err) => {
+        this.recordMediaError('video', err);
         this.initOpts.onError?.('video', err);
       },
     });
 
     this.vision = new VisionCapture({
       intervalMs: init.visionIntervalMs ?? 1000,
+      getMaxFrameBytes: () =>
+        this.activeTransport instanceof LiveWebRTCTransport
+          ? this.activeTransport.maxVideoFrameBytes
+          : undefined,
       onStateChange: () => this.emitChange(),
       onError: (kind, err) => {
-        const label = kind === 'screen' ? 'Screen share' : 'Camera';
-        const msg =
-          err instanceof Error && err.message
-            ? `${label} error: ${err.message}`
-            : `${label} access failed.`;
-        this.emitWarning(msg);
+        const classified = this.recordMediaError(kind, err);
+        this.emitWarning(classified.message);
         this.initOpts.onError?.(kind, err);
       },
     });
@@ -394,11 +432,72 @@ export class LiveSession extends EventTarget {
     if (this.preConnectStatus) {
       return true;
     }
+    if (this.activeTransport.isTerminating) {
+      return false;
+    }
+    const status = this.activeTransport.status;
+    if (status === 'Reconnecting...') {
+      return true;
+    }
     return (
       !this.activeTransport.isConnected &&
-      !this.activeTransport.isTerminating &&
-      this.activeTransport.status === 'Connecting...'
+      (status === 'Connecting...' || status === 'Negotiating...')
     );
+  }
+
+  /** True when the active audio/avatar output player is actively rendering media. */
+  get isPlaying(): boolean {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      return this.activeTransport.isPlaying;
+    }
+    return this.mode === 'avatar'
+      ? this.fmp4Player.isPlaying
+      : this.pcmPlayer.isPlaying;
+  }
+
+  /** True when browser autoplay policy is currently blocking audio or video output. */
+  get isPlaybackBlocked(): boolean {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      return this.activeTransport.isPlaybackBlocked;
+    }
+    return this.mode === 'avatar'
+      ? this.fmp4Player.isPlaybackBlocked
+      : this.pcmPlayer.isPlaybackBlocked;
+  }
+
+  /** True when the model is currently outputting audio/video or streaming an assistant turn. */
+  get isAgentSpeaking(): boolean {
+    if (!this.isConnected) {
+      return false;
+    }
+    if (this.isPlaying) {
+      return true;
+    }
+    const last = this.transcript.at(-1);
+    return Boolean(last && last.type === 'assistant' && last.isPartial);
+  }
+
+  /** Unified agent turn and connection state across WebSocket and WebRTC transports. */
+  get agentState(): AgentState {
+    if (this.activeTransport.status === 'Reconnecting...') {
+      return 'reconnecting';
+    }
+    if (this.isConnecting) {
+      return 'connecting';
+    }
+    if (!this.isConnected) {
+      return 'disconnected';
+    }
+    if (this.isAgentSpeaking) {
+      return 'speaking';
+    }
+    if (
+      this.inFlightPageTools.size > 0 ||
+      this.interactionStatus === 'in_progress'
+    ) {
+      return 'thinking';
+    }
+    return 'listening';
   }
 
   get isTerminating(): boolean {
@@ -444,7 +543,9 @@ export class LiveSession extends EventTarget {
   get isRecording(): boolean {
     if (this.activeTransport instanceof LiveWebRTCTransport) {
       return (
-        this.activeTransport.isConnected && !this.activeTransport.isMicMuted
+        this.activeTransport.isConnected &&
+        this.activeTransport.hasMicTrack &&
+        !this.activeTransport.isMicMuted
       );
     }
     return this.mic.isRecording;
@@ -465,6 +566,39 @@ export class LiveSession extends EventTarget {
 
   get isScreenShareActive(): boolean {
     return this.vision.isScreenShareActive;
+  }
+
+  get hasVideoTrack(): boolean {
+    return this.activeTransport instanceof LiveWebRTCTransport
+      ? this.activeTransport.hasVideoTrack
+      : false;
+  }
+
+  /**
+   * Attempts to unlock browser autoplay-blocked audio/video playback for the
+   * active transport and media mode (call from a user click/tap handler).
+   */
+  async resumePlayback(): Promise<boolean> {
+    let ok = false;
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      ok = await this.activeTransport.resumePlayback();
+    } else if (this.mode === 'avatar') {
+      ok = await this.fmp4Player.resumePlayback();
+    } else {
+      ok = await this.pcmPlayer.resumePlayback();
+    }
+    this.emitChange();
+    return ok;
+  }
+
+  /**
+   * Re-initializes the avatar `Fmp4Player` MediaSource pipeline after a fatal
+   * MSE or video decoder error.
+   */
+  recoverVideoPlayback(): boolean {
+    const ok = this.fmp4Player.recover();
+    this.emitChange();
+    return ok;
   }
 
   attachVideoElement(videoEl: HTMLVideoElement | null): void {
@@ -615,6 +749,16 @@ export class LiveSession extends EventTarget {
           onRmsLevel,
           onUsage,
           onStep,
+          onPlaybackBlocked: (blocked, err) => {
+            options.webrtc?.onPlaybackBlocked?.(blocked, err);
+            if (blocked) {
+              this.recordMediaError(
+                'audio',
+                err ?? new DOMException('Autoplay blocked', 'NotAllowedError'),
+              );
+            }
+            this.emitChange();
+          },
         });
       }
     } else if (this.activeTransport.kind !== 'websocket') {
@@ -1028,7 +1172,13 @@ export class LiveSession extends EventTarget {
 
   async startMic(): Promise<void> {
     if (this.activeTransport instanceof LiveWebRTCTransport) {
-      this.activeTransport.setMicMuted(false);
+      try {
+        await this.activeTransport.enableMic();
+      } catch (err) {
+        const classified = this.recordMediaError('mic', err);
+        this.emitWarning(classified.message);
+        this.initOpts.onError?.('mic', err);
+      }
       this.emitChange();
       return;
     }
@@ -1046,8 +1196,12 @@ export class LiveSession extends EventTarget {
 
   async toggleMic(): Promise<void> {
     if (this.activeTransport instanceof LiveWebRTCTransport) {
-      this.activeTransport.setMicMuted(!this.activeTransport.isMicMuted);
-      this.emitChange();
+      if (this.isRecording) {
+        this.activeTransport.setMicMuted(true);
+        this.emitChange();
+      } else {
+        await this.startMic();
+      }
       return;
     }
     await this.mic.toggle((b64) => this.activeTransport.sendAudioChunk(b64));
@@ -1086,6 +1240,13 @@ export class LiveSession extends EventTarget {
 
   stopVision(): void {
     this.vision.stopAll();
+    if (
+      this.activeTransport instanceof LiveWebRTCTransport &&
+      this.activeTransport.hasVideoTrack
+    ) {
+      void this.activeTransport.setVideoTrack(null);
+      this.emitChange();
+    }
   }
 
   sendText(text: string): boolean {
@@ -1095,7 +1256,8 @@ export class LiveSession extends EventTarget {
   /**
    * Sends a discrete base64-encoded image frame (for example a `<canvas>`
    * snapshot) over the active transport without bypassing `LiveSession`.
-   * Returns `false` when disconnected, terminating, or `base64Jpeg` is empty.
+   * Returns `false` when disconnected, terminating, `base64Jpeg` is empty,
+   * or the transport rejected/dropped the frame.
    */
   sendVideoFrame(
     base64Jpeg: string,
@@ -1105,8 +1267,12 @@ export class LiveSession extends EventTarget {
     if (!base64Jpeg || !this.isConnected || this.isTerminating) {
       return false;
     }
-    this.activeTransport.sendVideoFrame(base64Jpeg, mimeType, streamId);
-    return true;
+    const accepted = this.activeTransport.sendVideoFrame(
+      base64Jpeg,
+      mimeType,
+      streamId,
+    );
+    return accepted !== false;
   }
 
   sendPayload(payload: Record<string, unknown>): void {
@@ -1349,6 +1515,19 @@ export class LiveSession extends EventTarget {
       ac.abort();
     }
     this.inFlightPageTools.clear();
+  }
+
+  private recordMediaError(
+    source: MediaErrorSource,
+    err: unknown,
+  ): LiveMediaError {
+    const classified = classifyMediaError(err, source);
+    this.lastMediaError = classified;
+    this.initOpts.onMediaError?.(classified);
+    this.dispatchEvent(
+      new CustomEvent<LiveMediaError>('mediaerror', { detail: classified }),
+    );
+    return classified;
   }
 
   private emitWarning(message: string): void {

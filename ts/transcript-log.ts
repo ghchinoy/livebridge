@@ -66,10 +66,15 @@ export interface SyncTranscriptLogOptions {
    */
   focusable?: boolean;
   /**
-   * Whether to scroll to the bottom when turns are appended or updated.
-   * Defaults to `true`.
+   * Whether to scroll to the bottom when turns are appended or updated while
+   * the user is already near the bottom of the log. Defaults to `true`.
    */
   autoScroll?: boolean;
+  /**
+   * Pixel threshold from the bottom within which `autoScroll` sticks to the
+   * latest message without interrupting users who scrolled up (default: 48).
+   */
+  autoScrollThresholdPx?: number;
   /** Optional scroll container element if scrolling is owned by an ancestor. */
   scrollContainer?: HTMLElement | null;
   /** Base CSS class for default turn elements. Defaults to `"turn"`. */
@@ -212,6 +217,14 @@ export function syncTranscriptLog(
     containerStates.set(container, state);
   }
 
+  const scroller = options.scrollContainer ?? container;
+  const thresholdPx = Math.max(0, options.autoScrollThresholdPx ?? 48);
+  const wasEmpty = state.rendered.length === 0;
+  const wasNearBottom =
+    wasEmpty ||
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+      thresholdPx;
+
   const shouldReset =
     items.length < state.rendered.length ||
     state.rendered.some((entry, idx) => entry.type !== items[idx]?.type);
@@ -283,8 +296,7 @@ export function syncTranscriptLog(
     mutated = true;
   }
 
-  if (mutated && options.autoScroll !== false) {
-    const scroller = options.scrollContainer ?? container;
+  if (mutated && options.autoScroll !== false && wasNearBottom) {
     scroller.scrollTop = scroller.scrollHeight;
   }
 }

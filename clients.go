@@ -219,6 +219,37 @@ func (p *ClientPool) Backend() genai.Backend {
 	return p.backend
 }
 
+// BackendSummary returns a human-readable summary of the active backend and
+// credential source (never including raw API keys).
+func (p *ClientPool) BackendSummary() string {
+	if p == nil {
+		return "unconfigured"
+	}
+	if p.backend == genai.BackendGeminiAPI {
+		return fmt.Sprintf("Gemini Developer API (%s, API key configured=%t)", p.effectiveAPIVersion(), strings.TrimSpace(p.apiKey) != "")
+	}
+	return fmt.Sprintf("Vertex AI (project=%q)", strings.TrimSpace(p.projectID))
+}
+
+// ValidateCredentials performs a fast, non-network startup check on the pool's
+// credential configuration so applications can fail fast with an actionable
+// error before serving their first WebSocket connection.
+func (p *ClientPool) ValidateCredentials() error {
+	if p == nil {
+		return errors.New("livebridge: ClientPool is nil")
+	}
+	if p.backend == genai.BackendGeminiAPI {
+		if strings.TrimSpace(p.apiKey) == "" {
+			return errors.New("livebridge: BackendGeminiAPI requires GEMINI_API_KEY (or GOOGLE_API_KEY)")
+		}
+		return nil
+	}
+	if strings.TrimSpace(p.projectID) == "" {
+		return errors.New("livebridge: BackendVertexAI requires GOOGLE_CLOUD_PROJECT (or set GOOGLE_GENAI_USE_VERTEXAI=false with GEMINI_API_KEY)")
+	}
+	return nil
+}
+
 // ClientFor returns the cached *genai.Client for location, creating it on first
 // use without holding the cache mutex across genai.NewClient. A process-wide
 // background context is used intentionally so cloud.google.com/go/auth ADC
@@ -306,6 +337,16 @@ func (p *ClientPool) cacheKey(location string) string {
 		return DefaultLocation
 	}
 	return location
+}
+
+func (p *ClientPool) effectiveAPIVersion() string {
+	if p.apiVersion != "" {
+		return p.apiVersion
+	}
+	if p.backend == genai.BackendGeminiAPI {
+		return DefaultGeminiAPIVersion
+	}
+	return "v1beta1"
 }
 
 func (p *ClientPool) clientConfig(key string) *genai.ClientConfig {

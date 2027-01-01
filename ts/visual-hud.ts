@@ -85,13 +85,56 @@ function isUrgent(cue: HudCue): boolean {
   return cue.urgent === true || cue.kind === 'alert';
 }
 
+function breakLongToken(
+  ctx: CanvasRenderingContext2D,
+  token: string,
+  maxWidth: number,
+): string[] {
+  if (ctx.measureText(token).width <= maxWidth) {
+    return [token];
+  }
+  const parts: string[] = [];
+  let chunk = '';
+  for (const ch of token) {
+    const next = chunk + ch;
+    if (chunk && ctx.measureText(next).width > maxWidth) {
+      parts.push(chunk);
+      chunk = ch;
+    } else {
+      chunk = next;
+    }
+  }
+  if (chunk) parts.push(chunk);
+  return parts;
+}
+
+function truncateLine(
+  ctx: CanvasRenderingContext2D,
+  line: string,
+  maxWidth: number,
+): string {
+  const ellipsis = '\u2026';
+  let trimmed = line.replace(/\s*\S*$/, '') || line;
+  while (
+    trimmed.length > 1 &&
+    ctx.measureText(trimmed + ellipsis).width > maxWidth
+  ) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed + ellipsis;
+}
+
 function wrapLines(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
   maxLines: number,
 ): string[] {
-  const words = text.split(/\s+/).filter(Boolean);
+  const rawWords = text.split(/\s+/).filter(Boolean);
+  const words: string[] = [];
+  for (const word of rawWords) {
+    words.push(...breakLongToken(ctx, word, maxWidth));
+  }
   const lines: string[] = [];
   let current = '';
   for (const word of words) {
@@ -106,7 +149,7 @@ function wrapLines(
   if (current) lines.push(current);
   if (lines.length > maxLines) {
     const kept = lines.slice(0, maxLines);
-    kept[maxLines - 1] = kept[maxLines - 1].replace(/\s*\S*$/, '') + '\u2026';
+    kept[maxLines - 1] = truncateLine(ctx, kept[maxLines - 1], maxWidth);
     return kept;
   }
   return lines;
@@ -225,23 +268,26 @@ export class VisualHudChannel {
     ctx.textBaseline = 'top';
     ctx.fillStyle = urgent ? '#ffffff' : '#9fe7ff';
     ctx.font = 'bold 28px sans-serif';
-    const title = (cue.title ?? (urgent ? 'ALERT' : 'CUE')).toUpperCase();
-    ctx.fillText(title, 40, 36);
+    const rawTitle = (cue.title ?? (urgent ? 'ALERT' : 'CUE')).toUpperCase();
+    const titleLines = wrapLines(ctx, rawTitle, W - 80, 1);
+    ctx.fillText(titleLines[0] ?? '', 40, 32, W - 80);
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 44px sans-serif';
+    const hasDetail = Boolean(cue.detail);
+    ctx.font = hasDetail ? 'bold 38px sans-serif' : 'bold 44px sans-serif';
+    const lineHeight = hasDetail ? 48 : 54;
     const lines = wrapLines(ctx, cue.text, W - 80, 4);
-    let y = 86;
+    let y = hasDetail ? 78 : 86;
     for (const line of lines) {
-      ctx.fillText(line, 40, y);
-      y += 54;
+      ctx.fillText(line, 40, y, W - 80);
+      y += lineHeight;
     }
 
     if (cue.detail) {
       ctx.fillStyle = urgent ? '#ffe3e6' : '#b8c4d8';
       ctx.font = '26px sans-serif';
       const detail = wrapLines(ctx, cue.detail, W - 80, 1);
-      ctx.fillText(detail[0] ?? '', 40, H - 70);
+      ctx.fillText(detail[0] ?? '', 40, H - 62, W - 80);
     }
     ctx.restore();
     return canvas;

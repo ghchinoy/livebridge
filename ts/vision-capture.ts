@@ -12,37 +12,83 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { base64ByteLength } from './visual-hud.js';
+
 /**
  * Encodes an HTMLCanvasElement as a raw base64 JPEG payload (without the
  * `data:image/jpeg;base64,` prefix) asynchronously via `canvas.toBlob` so
  * encoding avoids blocking the main UI thread, falling back to `toDataURL`
  * when `toBlob` is unavailable.
+ *
+ * When `maxBytes` is supplied and > 0, steps JPEG quality down (`quality`,
+ * `0.5`, `0.35`) and finally downscales by 0.5x so frames stay under WebRTC
+ * DataChannel ceilings instead of being dropped.
  */
 export async function canvasToJpegBase64(
   canvas: HTMLCanvasElement,
   quality = 0.7,
+  maxBytes?: number,
 ): Promise<string | null> {
-  if (typeof canvas.toBlob === 'function') {
-    const blob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
-    });
-    if (blob) {
-      return new Promise<string | null>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result !== 'string') {
-            resolve(null);
-            return;
-          }
-          resolve(reader.result.split(',')[1] ?? null);
-        };
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(blob);
+  const encode = async (
+    target: HTMLCanvasElement,
+    q: number,
+  ): Promise<string | null> => {
+    if (typeof target.toBlob === 'function') {
+      const blob = await new Promise<Blob | null>((resolve) => {
+        target.toBlob((b) => resolve(b), 'image/jpeg', q);
       });
+      if (blob) {
+        return new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result !== 'string') {
+              resolve(null);
+              return;
+            }
+            resolve(reader.result.split(',')[1] ?? null);
+          };
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        });
+      }
+    }
+    const dataUrl = target.toDataURL('image/jpeg', q);
+    return dataUrl.split(',')[1] ?? null;
+  };
+
+  if (!maxBytes || maxBytes <= 0) {
+    return encode(canvas, quality);
+  }
+
+  const qualities = [quality, 0.5, 0.35].filter(
+    (q, idx, arr) => q > 0 && q <= 1 && arr.indexOf(q) === idx,
+  );
+  let last: string | null = null;
+  for (const q of qualities) {
+    const b64 = await encode(canvas, q);
+    if (!b64) continue;
+    last = b64;
+    if (base64ByteLength(b64) <= maxBytes) {
+      return b64;
     }
   }
-  const dataUrl = canvas.toDataURL('image/jpeg', quality);
-  return dataUrl.split(',')[1] ?? null;
+
+  // Final fallback: halve canvas dimensions and encode at lowest quality.
+  if (canvas.width > 16 && canvas.height > 16) {
+    const scaled = document.createElement('canvas');
+    scaled.width = Math.max(1, Math.round(canvas.width * 0.5));
+    scaled.height = Math.max(1, Math.round(canvas.height * 0.5));
+    const sctx = scaled.getContext('2d');
+    if (sctx) {
+      sctx.drawImage(canvas, 0, 0, scaled.width, scaled.height);
+      const b64 = await encode(scaled, qualities.at(-1) ?? 0.35);
+      if (b64) {
+        return b64;
+      }
+    }
+  }
+
+  return last;
 }
 
 export type PreviewElementProvider = () =>
@@ -60,6 +106,8 @@ export interface VisionCaptureCallbacks {
   jpegQuality?: number;
   /** Maximum dimension in pixels for screen-share frames (default 1280). */
   maxScreenDimension?: number;
+  /** Optional raw JPEG byte ceiling resolver (e.g. WebRTC DataChannel limit). */
+  getMaxFrameBytes?: () => number | undefined;
 }
 
 /**
@@ -159,7 +207,11 @@ export class VisionCapture {
           if (canvas.height !== h) canvas.height = h;
           ctx?.drawImage(videoEl, 0, 0, w, h);
 
-          const base64Data = await canvasToJpegBase64(canvas, quality);
+          const base64Data = await canvasToJpegBase64(
+            canvas,
+            quality,
+            this.callbacks.getMaxFrameBytes?.(),
+          );
           if (token !== this.cameraToken) return;
           if (base64Data) {
             onJpegFrame(base64Data);
@@ -280,7 +332,11 @@ export class VisionCapture {
           if (canvas.height !== h) canvas.height = h;
           ctx?.drawImage(videoEl, 0, 0, w, h);
 
-          const base64Data = await canvasToJpegBase64(canvas, quality);
+          const base64Data = await canvasToJpegBase64(
+            canvas,
+            quality,
+            this.callbacks.getMaxFrameBytes?.(),
+          );
           if (token !== this.screenToken) return;
           if (base64Data) {
             onJpegFrame(base64Data);

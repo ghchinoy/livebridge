@@ -44,6 +44,10 @@ export interface Fmp4PlayerCallbacks {
   onWarning?: (message: string) => void;
   /** Invoked when MSE, codec, SourceBuffer, or HTMLVideoElement errors occur. */
   onError?: (err: unknown, message: string) => void;
+  /** Invoked when browser autoplay blocks or unblocks avatar video playback. */
+  onPlaybackBlocked?: (blocked: boolean, err?: unknown) => void;
+  /** Invoked when playback active state changes. */
+  onPlayingChange?: (playing: boolean) => void;
   /** Opt-in callback invoked on playback, buffer, and gap-jump telemetry events. */
   onTelemetry?: (
     snapshot: Fmp4PlaybackTelemetry,
@@ -105,6 +109,9 @@ export class Fmp4Player {
   private isWaitingForData = false;
   private playInFlight = false;
   private autoplayWarningSurfaced = false;
+  private playbackBlocked = false;
+  private fatalError = false;
+  private playing = false;
 
   private chunksAppended = 0;
   private waitingCount = 0;
@@ -171,7 +178,13 @@ export class Fmp4Player {
   private readonly handleVideoPlaying = (): void => {
     this.isWaitingForData = false;
     this.autoplayWarningSurfaced = false;
+    this.setPlaybackBlocked(false);
+    this.setPlaying(true);
     this.emitTelemetry('playing');
+  };
+
+  private readonly handleVideoPause = (): void => {
+    this.setPlaying(false);
   };
 
   private readonly handleVideoTimeUpdate = (): void => {
@@ -204,6 +217,48 @@ export class Fmp4Player {
     return this.videoEl !== null;
   }
 
+  get isPlaying(): boolean {
+    return this.playing;
+  }
+
+  get isPlaybackBlocked(): boolean {
+    return this.playbackBlocked;
+  }
+
+  get hasFatalError(): boolean {
+    return this.fatalError;
+  }
+
+  /**
+   * Attempts to resume avatar video playback (typically from a user gesture
+   * after browser autoplay blocked initial playback).
+   */
+  async resumePlayback(): Promise<boolean> {
+    if (!this.videoEl) return false;
+    try {
+      await this.videoEl.play();
+      this.setPlaybackBlocked(false);
+      this.setPlaying(true);
+      return true;
+    } catch (err) {
+      this.setPlaybackBlocked(true, err);
+      return false;
+    }
+  }
+
+  /**
+   * Re-initializes the underlying `MediaSource` and `SourceBuffer` on the
+   * currently attached `<video>` element to recover from a fatal MSE or
+   * decoder error. Returns `true` when recovery was started.
+   */
+  recover(): boolean {
+    const el = this.videoEl;
+    if (!el) return false;
+    this.fatalError = false;
+    this.attach(el);
+    return true;
+  }
+
   attach(videoEl: HTMLVideoElement): void {
     // Preserve chunks queued before a late attach() so an early fMP4 init
     // segment (ftyp/moov) is never dropped when the <video> mounts after the
@@ -233,6 +288,8 @@ export class Fmp4Player {
     this.videoEl.addEventListener('seeking', this.handleVideoSeeking);
     this.videoEl.addEventListener('seeked', this.handleVideoSeeked);
     this.videoEl.addEventListener('playing', this.handleVideoPlaying);
+    this.videoEl.addEventListener('pause', this.handleVideoPause);
+    this.videoEl.addEventListener('ended', this.handleVideoPause);
     this.videoEl.addEventListener('timeupdate', this.handleVideoTimeUpdate);
 
     if (typeof MediaSource === 'undefined') {
@@ -431,6 +488,9 @@ export class Fmp4Player {
     this.isWaitingForData = false;
     this.playInFlight = false;
     this.autoplayWarningSurfaced = false;
+    this.setPlaybackBlocked(false);
+    this.setPlaying(false);
+    this.fatalError = false;
 
     if (typeof window !== 'undefined') {
       window.removeEventListener('storage', this.handleStorage);
@@ -458,6 +518,8 @@ export class Fmp4Player {
       this.videoEl.removeEventListener('seeking', this.handleVideoSeeking);
       this.videoEl.removeEventListener('seeked', this.handleVideoSeeked);
       this.videoEl.removeEventListener('playing', this.handleVideoPlaying);
+      this.videoEl.removeEventListener('pause', this.handleVideoPause);
+      this.videoEl.removeEventListener('ended', this.handleVideoPause);
       this.videoEl.removeEventListener(
         'timeupdate',
         this.handleVideoTimeUpdate,
@@ -500,9 +562,15 @@ export class Fmp4Player {
     this.playInFlight = true;
     targetVideo
       .play()
+      .then(() => {
+        if (this.videoEl === targetVideo) {
+          this.setPlaybackBlocked(false);
+        }
+      })
       .catch((e) => {
         if (this.videoEl === targetVideo) {
           console.warn('Autoplay wait:', e);
+          this.setPlaybackBlocked(true, e);
           if (!this.autoplayWarningSurfaced) {
             this.autoplayWarningSurfaced = true;
             const isNotAllowed =
@@ -520,11 +588,25 @@ export class Fmp4Player {
       });
   }
 
+  private setPlaybackBlocked(blocked: boolean, err?: unknown): void {
+    if (this.playbackBlocked === blocked) return;
+    this.playbackBlocked = blocked;
+    this.callbacks.onPlaybackBlocked?.(blocked, err);
+  }
+
+  private setPlaying(playing: boolean): void {
+    if (this.playing === playing) return;
+    this.playing = playing;
+    this.callbacks.onPlayingChange?.(playing);
+  }
+
   private reportWarning(message: string): void {
     this.callbacks.onWarning?.(message);
   }
 
   private reportError(message: string, err?: unknown): void {
+    this.fatalError = true;
+    this.setPlaying(false);
     this.callbacks.onError?.(err ?? new Error(message), message);
     this.callbacks.onWarning?.(message);
   }

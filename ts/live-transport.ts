@@ -128,7 +128,7 @@ export interface LiveTransport {
     base64Jpeg: string,
     mimeType?: string,
     streamId?: string,
-  ): void;
+  ): boolean | void;
   sendText(rawText: string): boolean;
   sendToolResult(
     id: string,

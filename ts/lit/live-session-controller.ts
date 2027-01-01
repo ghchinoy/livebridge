@@ -15,10 +15,12 @@
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
 import {
   LiveSession,
+  type AgentState,
   type LiveSessionConnectOptions,
   type LiveSessionDisconnectOptions,
   type LiveSessionInit,
 } from '../live-session.js';
+import type { LiveMediaError } from '../media-errors.js';
 import type {
   ContextUpdatePayload,
   InteractionStatus,
@@ -69,6 +71,30 @@ export class LiveSessionController implements ReactiveController {
 
   get isConnecting(): boolean {
     return this.session.isConnecting;
+  }
+
+  get agentState(): AgentState {
+    return this.session.agentState;
+  }
+
+  get isAgentSpeaking(): boolean {
+    return this.session.isAgentSpeaking;
+  }
+
+  get isPlaying(): boolean {
+    return this.session.isPlaying;
+  }
+
+  get isPlaybackBlocked(): boolean {
+    return this.session.isPlaybackBlocked;
+  }
+
+  get hasVideoTrack(): boolean {
+    return this.session.hasVideoTrack;
+  }
+
+  get lastMediaError(): LiveMediaError | null {
+    return this.session.lastMediaError;
   }
 
   get isTerminating(): boolean {
@@ -133,6 +159,14 @@ export class LiveSessionController implements ReactiveController {
 
   clearWarning(): void {
     this.session.clearWarning();
+  }
+
+  async resumePlayback(): Promise<boolean> {
+    return this.session.resumePlayback();
+  }
+
+  recoverVideoPlayback(): boolean {
+    return this.session.recoverVideoPlayback();
   }
 
   hostConnected(): void {}

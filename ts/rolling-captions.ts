@@ -148,6 +148,7 @@ export class RollingCaptionAssembler {
             text: committed,
           });
         }
+        this.clearInterim(stream.source);
         this.openStreams.delete(id);
       }
     }
@@ -175,6 +176,10 @@ export class RollingCaptionAssembler {
       existing.interim = '';
       this.lastBySpeaker.set(source, { rowId: existing.id, timestampMs: ts });
       return existing.id;
+    }
+
+    if (existing) {
+      existing.interim = '';
     }
 
     const row: RollingCaptionRow = {
@@ -211,6 +216,20 @@ export class RollingCaptionAssembler {
         this.rowList.shift();
       }
       this.lastBySpeaker.set(source, { rowId: row.id, timestampMs: ts });
+    }
+  }
+
+  private clearInterim(source: CaptionSource): void {
+    const prev = this.lastBySpeaker.get(source);
+    if (!prev) return;
+    const idx = this.rowList.findIndex((r) => r.id === prev.rowId);
+    if (idx === -1) return;
+    const row = this.rowList[idx];
+    if (!row.interim) return;
+    row.interim = '';
+    if (!row.text.trim()) {
+      this.rowList.splice(idx, 1);
+      this.lastBySpeaker.delete(source);
     }
   }
 }

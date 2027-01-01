@@ -15,6 +15,8 @@
 export interface PcmPlayerCallbacks {
   onStateChange?: () => void;
   onPlayingChange?: (playing: boolean) => void;
+  /** Invoked when browser autoplay policy blocks or unblocks AudioContext playback. */
+  onPlaybackBlocked?: (blocked: boolean, err?: unknown) => void;
 }
 
 /**
@@ -37,6 +39,7 @@ export class PcmPlayer {
   private audioQueue: AudioBuffer[] = [];
   private activeSources = new Set<AudioBufferSourceNode>();
   private nextPlayTime = 0;
+  private playbackBlocked = false;
 
   constructor(callbacks: PcmPlayerCallbacks = {}) {
     this.callbacks = callbacks;
@@ -51,13 +54,44 @@ export class PcmPlayer {
   }
 
   get isPlaying(): boolean {
-    return this.activeSources.size > 0;
+    return this.activeSources.size > 0 && !this.playbackBlocked;
+  }
+
+  get isPlaybackBlocked(): boolean {
+    return this.playbackBlocked;
+  }
+
+  /**
+   * Attempts to unlock a suspended `AudioContext` (typically from a user
+   * gesture after browser autoplay blocked initial audio playback).
+   */
+  async resumePlayback(): Promise<boolean> {
+    if (!this.audioContext) {
+      return false;
+    }
+    if (this.audioContext.state === 'running') {
+      this.setPlaybackBlocked(false);
+      return true;
+    }
+    try {
+      await this.audioContext.resume();
+    } catch (err) {
+      this.setPlaybackBlocked(true, err);
+      return false;
+    }
+    const running =
+      (this.audioContext?.state as AudioContextState | undefined) === 'running';
+    this.setPlaybackBlocked(!running);
+    if (running && this.activeSources.size > 0) {
+      this.callbacks.onPlayingChange?.(true);
+    }
+    return running;
   }
 
   init(sampleRate = 24000): void {
     if (this.audioContext && this.sampleRate === sampleRate) {
       if (this.audioContext.state === 'suspended') {
-        this.audioContext.resume().catch(() => {});
+        void this.tryResumeContext();
       }
       return;
     }
@@ -118,7 +152,9 @@ export class PcmPlayer {
     if (!this.audioContext || !this.analyserNode) return;
 
     if (this.audioContext.state === 'suspended') {
-      this.audioContext.resume().catch(() => {});
+      void this.tryResumeContext();
+    } else if (this.playbackBlocked) {
+      this.setPlaybackBlocked(false);
     }
 
     if (!this.hasReceivedAudio) {
@@ -170,12 +206,44 @@ export class PcmPlayer {
 
   private destroyContext(): void {
     this.flushAndInterrupt();
+    this.setPlaybackBlocked(false);
     this.analyserNode = null;
     this.outputGainNode = null;
     if (this.audioContext && this.audioContext.state !== 'closed') {
       this.audioContext.close().catch(() => {});
     }
     this.audioContext = null;
+  }
+
+  private tryResumeContext(): Promise<void> {
+    const ctx = this.audioContext;
+    if (!ctx) return Promise.resolve();
+    return ctx
+      .resume()
+      .then(() => {
+        if (this.audioContext !== ctx) return;
+        const running = ctx.state === 'running';
+        this.setPlaybackBlocked(!running);
+        if (running && this.activeSources.size > 0) {
+          this.callbacks.onPlayingChange?.(true);
+        }
+      })
+      .catch((err) => {
+        if (this.audioContext !== ctx) return;
+        this.setPlaybackBlocked(true, err);
+      });
+  }
+
+  private setPlaybackBlocked(blocked: boolean, err?: unknown): void {
+    if (this.playbackBlocked === blocked) return;
+    this.playbackBlocked = blocked;
+    if (blocked && this.activeSources.size > 0) {
+      this.callbacks.onPlayingChange?.(false);
+    } else if (!blocked && this.activeSources.size > 0) {
+      this.callbacks.onPlayingChange?.(true);
+    }
+    this.callbacks.onPlaybackBlocked?.(blocked, err);
+    this.callbacks.onStateChange?.();
   }
 
   private schedulePlayback(): void {
@@ -209,7 +277,7 @@ export class PcmPlayer {
       this.nextPlayTime += buffer.duration;
     }
 
-    if (wasEmpty && this.activeSources.size > 0) {
+    if (wasEmpty && this.activeSources.size > 0 && !this.playbackBlocked) {
       this.callbacks.onPlayingChange?.(true);
     }
   }

@@ -71,6 +71,8 @@ export interface LiveWebRTCCallbacks {
   onUsage?: (usage: WebRTCUsageStats) => void;
   /** Fired for every `step.delta` event. */
   onStep?: (step: Record<string, unknown>) => void;
+  /** Fired when remote audio playback is blocked or unblocked by autoplay policy. */
+  onPlaybackBlocked?: (blocked: boolean, err?: unknown) => void;
 }
 
 export interface LiveWebRTCConnectOptions
@@ -105,6 +107,12 @@ export interface LiveWebRTCTransportOptions extends LiveWebRTCCallbacks {
   videoTransceiver?: boolean;
   /** Max wait for ICE gathering before sending the offer (default 2500). */
   iceGatheringTimeoutMs?: number;
+  /**
+   * Grace window in ms for transient `connectionState === 'disconnected'`
+   * events before treating the peer as dropped (default 5000). Set to 0 to
+   * drop immediately on disconnected.
+   */
+  disconnectGraceMs?: number;
   /** Microphone level poll interval in ms (default 50). */
   rmsIntervalMs?: number;
   /** Fetch override (defaults to `globalThis.fetch`). */
@@ -218,9 +226,13 @@ export class LiveWebRTCTransport implements LiveTransport {
   private rmsTimer: ReturnType<typeof setInterval> | null = null;
   private audioEl: HTMLAudioElement | null = null;
   private muted = false;
+  private playbackBlocked = false;
+  private playing = false;
 
   private videoSender: RTCRtpSender | null = null;
   private videoTrack: MediaStreamTrack | null = null;
+  private audioSender: RTCRtpSender | null = null;
+  private disconnectGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
   private committedUsage = emptyUsage();
   private legUsage = emptyUsage();
@@ -258,6 +270,35 @@ export class LiveWebRTCTransport implements LiveTransport {
 
   get isConnected(): boolean {
     return this.clientDC !== null && this.clientDC.readyState === 'open';
+  }
+
+  get isConnecting(): boolean {
+    return (
+      !this.isTerminating &&
+      (this.status === 'Connecting...' ||
+        this.status === 'Negotiating...' ||
+        this.status === 'Reconnecting...')
+    );
+  }
+
+  get hasMicTrack(): boolean {
+    return this.micTrack !== null && this.micTrack.readyState !== 'ended';
+  }
+
+  get hasVideoTrack(): boolean {
+    return this.videoTrack !== null && this.videoTrack.readyState !== 'ended';
+  }
+
+  get audioElement(): HTMLAudioElement | null {
+    return this.audioEl;
+  }
+
+  get isPlaybackBlocked(): boolean {
+    return this.playbackBlocked;
+  }
+
+  get isPlaying(): boolean {
+    return this.playing;
   }
 
   get transcript(): TranscriptItem[] {
@@ -430,18 +471,54 @@ export class LiveWebRTCTransport implements LiveTransport {
       const el = this.ensureAudioElement();
       el.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
       el.muted = this.muted;
-      void el.play?.().catch((err: unknown) => {
-        if (gen !== this.generation || this.finalized) return;
-        this.options.onWarning?.(
-          `Remote audio playback blocked: ${errMessage(err)}`,
-        );
-      });
+      void el
+        .play?.()
+        .then(() => {
+          if (gen !== this.generation || this.finalized) return;
+          this.setPlaybackBlocked(false);
+        })
+        .catch((err: unknown) => {
+          if (gen !== this.generation || this.finalized) return;
+          this.setPlaybackBlocked(true, err);
+          this.options.onWarning?.(
+            `Remote audio playback blocked: ${errMessage(err)}`,
+          );
+        });
     });
     pc.addEventListener('connectionstatechange', () => {
       if (gen !== this.generation) return;
-      if (pc.connectionState === 'failed') {
+      if (pc.connectionState === 'connected') {
+        this.clearDisconnectGraceTimer();
+        if (this.status === 'Reconnecting...' && this.isConnected) {
+          this.status = 'Connected';
+          this.options.onStateChange?.();
+        }
+      } else if (pc.connectionState === 'disconnected') {
+        if (!this.finalized && !this.isTerminating && !this.reconnecting) {
+          const graceMs = this.settings.disconnectGraceMs ?? 5000;
+          if (graceMs <= 0) {
+            this.handleUnexpectedDrop('WebRTC connection disconnected.');
+            return;
+          }
+          this.status = 'Reconnecting...';
+          this.options.onStateChange?.();
+          this.clearDisconnectGraceTimer();
+          this.disconnectGraceTimer = setTimeout(() => {
+            this.disconnectGraceTimer = null;
+            if (
+              gen === this.generation &&
+              this.pc === pc &&
+              pc.connectionState === 'disconnected'
+            ) {
+              this.handleUnexpectedDrop('WebRTC connection timed out.');
+            }
+          }, graceMs);
+        }
+      } else if (pc.connectionState === 'failed') {
+        this.clearDisconnectGraceTimer();
         this.handleUnexpectedDrop('WebRTC connection failed.');
       } else if (pc.connectionState === 'closed') {
+        this.clearDisconnectGraceTimer();
         this.handleUnexpectedDrop('WebRTC connection closed.');
       }
     });
@@ -909,8 +986,8 @@ export class LiveWebRTCTransport implements LiveTransport {
     base64Jpeg: string,
     mimeType = 'image/jpeg',
     streamId = 'media',
-  ): void {
-    this.trySendVideoFrame(base64Jpeg, mimeType, streamId);
+  ): boolean {
+    return this.trySendVideoFrame(base64Jpeg, mimeType, streamId);
   }
 
   /** Maximum raw JPEG byte size accepted over the events DataChannel. */
@@ -989,7 +1066,8 @@ export class LiveWebRTCTransport implements LiveTransport {
     gen: number,
   ): Promise<void> {
     if (this.settings.captureMic === false) {
-      pc.addTransceiver('audio', { direction: 'recvonly' });
+      const tr = pc.addTransceiver('audio', { direction: 'recvonly' });
+      this.audioSender = tr.sender;
       return;
     }
     try {
@@ -1040,10 +1118,83 @@ export class LiveWebRTCTransport implements LiveTransport {
         this.startMeter();
       }
       if (!this.micTrack) throw new Error('no audio track');
-      pc.addTrack(this.micTrack, this.micStream);
+      this.audioSender = pc.addTrack(this.micTrack, this.micStream);
     } catch (err) {
       this.options.onWarning?.(`Microphone unavailable: ${errMessage(err)}`);
-      pc.addTransceiver('audio', { direction: 'recvonly' });
+      const tr = pc.addTransceiver('audio', { direction: 'recvonly' });
+      this.audioSender = tr.sender;
+    }
+  }
+
+  /**
+   * Acquires or unmutes the microphone on an active WebRTC session. When
+   * initial mic capture was disabled or failed, requests `getUserMedia` and
+   * attaches the new audio track via `RTCRtpSender.replaceTrack()`.
+   */
+  async enableMic(): Promise<boolean> {
+    if (this.hasMicTrack) {
+      this.setMicMuted(false);
+      return true;
+    }
+    const pc = this.pc;
+    if (!pc || this.finalized) {
+      return false;
+    }
+    const token = this.connectToken;
+    const gen = this.generation;
+    const getUserMedia =
+      this.settings.getUserMedia ??
+      ((c: MediaStreamConstraints) => navigator.mediaDevices.getUserMedia(c));
+    const acquired = await getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    if (
+      token !== this.connectToken ||
+      gen !== this.generation ||
+      this.finalized
+    ) {
+      if (this.settings.stopMicTracksOnDisconnect ?? true) {
+        for (const t of acquired.getTracks()) t.stop();
+      }
+      return false;
+    }
+    const track = acquired.getAudioTracks()[0] ?? null;
+    if (!track) {
+      for (const t of acquired.getTracks()) t.stop();
+      throw new Error('No audio track returned by microphone.');
+    }
+    this.micStream = acquired;
+    this.micTrack = track;
+    this.ownsMicStream = true;
+    this.micMuted = false;
+    track.enabled = true;
+    if (this.audioSender) {
+      await this.audioSender.replaceTrack(track);
+    } else {
+      this.audioSender = pc.addTrack(track, acquired);
+    }
+    this.startMeter();
+    this.options.onStateChange?.();
+    return true;
+  }
+
+  /**
+   * Attempts to unlock remote WebRTC `<audio>` playback (typically from a user
+   * gesture after browser autoplay policy blocked initial playback).
+   */
+  async resumePlayback(): Promise<boolean> {
+    if (!this.audioEl) return false;
+    try {
+      await this.audioEl.play();
+      this.setPlaybackBlocked(false);
+      return true;
+    } catch (err) {
+      this.setPlaybackBlocked(true, err);
+      return false;
     }
   }
 
@@ -1123,7 +1274,58 @@ export class LiveWebRTCTransport implements LiveTransport {
       el.setAttribute('playsinline', '');
       this.audioEl = el;
     }
+    this.bindAudioElementListeners(this.audioEl);
     return this.audioEl;
+  }
+
+  private boundAudioEl: HTMLAudioElement | null = null;
+  private readonly handleAudioPlaying = (): void => {
+    this.setPlaybackBlocked(false);
+    if (!this.playing) {
+      this.playing = true;
+      this.options.onStateChange?.();
+    }
+  };
+  private readonly handleAudioPause = (): void => {
+    if (this.playing) {
+      this.playing = false;
+      this.options.onStateChange?.();
+    }
+  };
+
+  private bindAudioElementListeners(el: HTMLAudioElement): void {
+    if (this.boundAudioEl === el) return;
+    if (
+      this.boundAudioEl &&
+      typeof this.boundAudioEl.removeEventListener === 'function'
+    ) {
+      this.boundAudioEl.removeEventListener('playing', this.handleAudioPlaying);
+      this.boundAudioEl.removeEventListener('pause', this.handleAudioPause);
+      this.boundAudioEl.removeEventListener('ended', this.handleAudioPause);
+    }
+    this.boundAudioEl = el;
+    if (typeof el.addEventListener === 'function') {
+      el.addEventListener('playing', this.handleAudioPlaying);
+      el.addEventListener('pause', this.handleAudioPause);
+      el.addEventListener('ended', this.handleAudioPause);
+    }
+  }
+
+  private setPlaybackBlocked(blocked: boolean, err?: unknown): void {
+    if (this.playbackBlocked === blocked) return;
+    this.playbackBlocked = blocked;
+    (this.options.onPlaybackBlocked ?? this.settings.onPlaybackBlocked)?.(
+      blocked,
+      err,
+    );
+    this.options.onStateChange?.();
+  }
+
+  private clearDisconnectGraceTimer(): void {
+    if (this.disconnectGraceTimer !== null) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
   }
 
   // ---- Reconnect -----------------------------------------------------------
@@ -1251,6 +1453,7 @@ export class LiveWebRTCTransport implements LiveTransport {
 
   private release(stopVideo = true): void {
     this.connectToken++;
+    this.clearDisconnectGraceTimer();
     if (this.terminateTimer !== null) {
       clearTimeout(this.terminateTimer);
       this.terminateTimer = null;
@@ -1258,6 +1461,9 @@ export class LiveWebRTCTransport implements LiveTransport {
     this.completionWaiter = null;
     this.isTerminating = false;
     this.finalized = true;
+    this.playing = false;
+    this.setPlaybackBlocked(false);
+    this.audioSender = null;
     this.revokeSession();
     this.hudChannels.clear();
     if (stopVideo) this.detachVideo();

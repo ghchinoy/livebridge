@@ -372,7 +372,7 @@ func (b *LoopbackBootstrap) Middleware(next http.Handler) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			if !ok {
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				b.writeUnauthorized(w, r, true)
 				return
 			}
 			cookie := &http.Cookie{
@@ -394,7 +394,7 @@ func (b *LoopbackBootstrap) Middleware(next http.Handler) http.Handler {
 		id, err := b.Authenticate(r)
 		if err != nil {
 			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			b.writeUnauthorized(w, r, false)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
@@ -420,4 +420,30 @@ func (b *LoopbackBootstrap) redeemBootstrap(candidate string) (string, bool) {
 		b.sessionExpiresAt = b.now().UTC().Add(b.sessionTTL)
 	}
 	return session, true
+}
+
+func (b *LoopbackBootstrap) writeUnauthorized(w http.ResponseWriter, r *http.Request, invalidBootstrap bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	reason := "This local server requires a one-time bootstrap URL to establish a browser session."
+	if invalidBootstrap {
+		reason = "This one-time bootstrap URL is invalid or has already been used."
+	}
+
+	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+			"<title>401 Unauthorized — Local Bootstrap Required</title>" +
+			"<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1.25rem;line-height:1.5;color:#111;background:#fafafa}" +
+			"code{background:#eee;padding:.15rem .35rem;border-radius:4px}</style></head><body>" +
+			"<h1>Local Session Required (401)</h1><p>" + reason + "</p>" +
+			"<p>Open the <code>?" + b.queryParam + "=...</code> URL printed in your server terminal. " +
+			"If that one-time link was already consumed in another browser or tab, restart the local server to print a fresh bootstrap URL.</p>" +
+			"</body></html>"))
+		return
+	}
+
+	http.Error(w, "Unauthorized: "+reason+" Open the one-time ?"+b.queryParam+"=... URL printed in your server terminal (or restart the server for a fresh link).", http.StatusUnauthorized)
 }

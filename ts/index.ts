@@ -23,6 +23,7 @@ export * from './live-session.js';
 export * from './live-socket.js';
 export * from './live-transport.js';
 export * from './live-webrtc.js';
+export * from './media-errors.js';
 export * from './pcm-mic.js';
 export * from './pcm-player.js';
 export * from './presets.js';
