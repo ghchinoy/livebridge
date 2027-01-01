@@ -6,21 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-31
+
 ### Added
 
-- **Composable HTTP CSRF Middleware (`security.go`):** Exported `(*OriginPolicy).ProtectMutation(requireJSON, next)` enforcing `Origin`/`Sec-Fetch-Site` validation (`403`), `Vary: Origin`, and optional `application/json` content-type validation (`415`) on state-changing HTTP routes.
-- **Single-Call WebRTC Mount & `TransformSpec` Diagnostics (`interactions/handler.go`):** Exported `interactions.MountWebRTC(mux, basePath, handler)` to register both `<base>` and `<base>/` in one call, and surfaced bounded `TransformSpec` error reasons in server logs and HTTP `400` responses.
-- **Zero-Dependency Typed Go Tool Registration (`tools_typed.go`):** Exported `livebridge.RegisterTyped[In, Out]` and `livebridge.RegisterTypedSpec[In, Out]` deriving JSON Schema directly from Go struct tags (`json`, `description`/`jsonschema_description`, `enum`, `omitempty`) via stdlib `reflect`.
-- **`LiveSession` Mic-Preserving Reconnect & `VisualHudChannel` Speech Gating (`ts/live-session.ts`, `ts/live-webrtc.ts`, `ts/visual-hud.ts`):** Added `LiveSession.disconnect({ preserveMic: true })` + `LiveWebRTCTransport.detachMicStream()` for automatic mic reuse across two-layer WebRTC reconnects, and added `deferWhileSpeaking` / `rmsThreshold` speech gating (auto-fed by `LiveSession`'s RMS stream) on `VisualHudChannel`.
+- **Composable HTTP CSRF Middleware (`security.go`):** Exported `(*OriginPolicy).ProtectMutation(requireJSON, next)` enforcing `Origin`/`Sec-Fetch-Site` validation (`403`), `Vary: Origin`, and strict `mime.ParseMediaType` `application/json` validation (`415`) on state-changing HTTP routes; expanded `WithCORS` to permit `GET, POST, PUT, PATCH, DELETE, OPTIONS` and `X-Livebridge-Session`.
+- **Single-Call WebRTC Mount & `TransformSpec` Diagnostics (`interactions/handler.go`):** Exported `interactions.MountWebRTC(mux, basePath, handler)` to register both `<base>` and `<base>/` in one call, and surfaced bounded (200-rune) `TransformSpec` error reasons in server logs and HTTP `400` responses.
+- **Zero-Dependency Typed Go Tool Registration (`tools_typed.go`):** Exported `livebridge.RegisterTyped[In, Out]` and `livebridge.RegisterTypedSpec[In, Out]` deriving JSON Schema directly from Go struct tags (`json`, `description`/`jsonschema_description`, typed `enum`, `omitempty`), flattening anonymous embedded structs, mapping `time.Time`/`encoding.TextMarshaler`, rejecting interface inputs via `reflect.TypeFor[In]()`, and allocating non-nil `*struct` pointers on empty/`null` payloads.
+- **Multi-Tenant `OwnerAlertBuses` (`alerts.go`, `examples/04-ops-watchtower`):** Exported `OwnerAlertBusesOf[T]` / `OwnerAlertBuses` (`NewOwnerAlertBuses`, `ForOwner`, `Publish`) so multi-user IAP deployments isolate proactive alerts, model prompt injections, and backlogs per `auth.OwnerKey(ctx)`.
+- **`LiveSession` Mic-Preserving Reconnect & `VisualHudChannel` Speech Gating (`ts/live-session.ts`, `ts/live-webrtc.ts`, `ts/visual-hud.ts`, `ts/lit/live-session-controller.ts`):** Added `LiveSession.disconnect({ preserveMic: true })` (forwarded by `LiveSessionController.disconnect`) + `LiveWebRTCTransport.detachMicStream()`, and added `deferWhileSpeaking` / `rmsThreshold` speech gating auto-wired to RMS on both `LiveSession` and direct `LiveWebRTCTransport.createHudChannel()`.
+- **Typed `./worklet` Subpath & Lean npm Tarball (`ts/worklet.ts`, `package.json`, `.github/workflows/release.yml`):** Shipped `dist/worklet.d.ts` for `@ghchinoy/livebridge/worklet`, excluded raw `ts/` sources and `.map` files from published tarballs (`-46%` unpacked size, `118 → 54` files), and added OIDC Trusted Publisher provenance workflow (`release.yml`).
 
 ### Fixed
 
-- **WebRTC StrictMode Mic Leak, Connect Error Propagation & Autoplay Diagnostics (`ts/live-webrtc.ts`):** Added cancellation guards immediately after `getUserMedia()` so unmounting while mic capture is pending stops tracks cleanly, propagated `connect()` errors to callers after `onWarning`/`finalize`, and surfaced `audioEl.play()` autoplay rejections via `onWarning`.
+- **WebRTC Lifecycle, SDP Cancel Revocation & Autoplay Diagnostics (`ts/live-webrtc.ts`, `ts/live-session.ts`, `ts/visual-hud.ts`):** Revoked upstream Interactions immediately if `disconnect()` runs while the startup SDP `POST` is in flight (suppressing stale warnings and `directAnswer()`), stopped tracks on React StrictMode unmount during `getUserMedia()`, released replaced preserved mic streams on reconnect, drained queued `deferredBursts` on `VisualHudChannel.start()`, propagated `connect()` errors, and surfaced `audioEl.play()` autoplay rejections via `onWarning`.
+- **`Fmp4Player` Busy Codec Changes & Playhead-Safe Quota Eviction (`ts/fmp4-player.ts`):** Queued `setCodec()` calls when `SourceBuffer.updating` is true and retried on `updateend`; clamped `QuotaExceededError` eviction strictly behind `currentTime - 0.5s` so the active playhead is never evicted and warned when a chunk must be dropped.
+- **Setup Builder Tool Deduplication & Swapped Voice Guard (`config.go`, `switchboard.go`, `interactions/spec.go`):** Deduplicated colliding server and page tool declarations (server precedence) across Bidi setup, mid-session `context_update`, and Interactions, and rejected avatar preset names passed in `VoiceName`.
 - **`LiveSocketClient` Endpoint Normalization & `fetchAuthConfig` HTML Fallback (`ts/live-socket.ts`, `ts/auth.ts`):** Accepted full `ws://`/`wss://`/`http://`/`https://` URLs and slashless relative paths in `LiveSocketClient.resolveEndpointUrl`, and returned `{ ticketAuth: false }` when `/api/auth-config` yields an HTML fallback page instead of throwing a raw JSON parse error.
 
 ### Security
 
-- **`managedagent.ArtifactStore` Per-Owner Isolation (`managedagent/coordinator.go`):** Scoped artifact FIFO eviction and HTTP `GET`/`HEAD` authorization by `auth.OwnerKey(ctx)` (automatically stamped by `Coordinator` on authenticated sessions), preventing cross-user artifact reads and cross-user FIFO eviction under multi-user IAP.
+- **`managedagent.ArtifactStore` Global Caps, `O(1)` Eviction & Per-Owner Isolation (`managedagent/coordinator.go`):** Scoped FIFO eviction and HTTP `GET`/`HEAD` authorization by `auth.OwnerKey(ctx)`, added global item (`256`) and byte (`320 MiB`) ceilings (`NewArtifactStoreWithConfig`, `TotalBytes()`), enforced per-owner caps on owner reassignment, replaced linear eviction scans with `O(1)` `container/list` (`6.5×` faster multi-owner `Put`), and exported `GetForOwner` / `ListForOwner`.
 
 ## [0.17.1] - 2026-12-29
 
