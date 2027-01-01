@@ -196,11 +196,14 @@ export interface PcmMicStopOptions {
 export class PcmMic {
   isRecording = false;
   isSoftMuted = false;
+  selectedDeviceId = '';
 
   private readonly callbacks: PcmMicCallbacks;
   private audioContext: AudioContext | null = null;
   private audioWorkletNode: AudioWorkletNode | null = null;
   private mediaStream: MediaStream | null = null;
+  private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private onChunkCallback: ((base64: string) => void) | null = null;
   private startToken = 0;
 
   constructor(callbacks: PcmMicCallbacks = {}) {
@@ -230,11 +233,73 @@ export class PcmMic {
     }
   }
 
+  /**
+   * Selects a microphone `deviceId` (or `''` / `null` for the system default).
+   * When currently recording, hot-swaps the active microphone stream without
+   * tearing down the session or AudioWorklet graph.
+   */
+  async setDeviceId(deviceId: string | null): Promise<void> {
+    const normalized = (deviceId ?? '').trim();
+    if (this.selectedDeviceId === normalized && this.isRecording) {
+      return;
+    }
+    this.selectedDeviceId = normalized;
+    if (!this.isRecording || !this.onChunkCallback) {
+      return;
+    }
+    const token = ++this.startToken;
+    const audioConstraints: MediaTrackConstraints = {
+      channelCount: 1,
+      sampleRate: 16000,
+      ...(normalized ? { deviceId: { exact: normalized } } : {}),
+    };
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: audioConstraints,
+    });
+    if (token !== this.startToken || !this.isRecording || !this.audioContext) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const oldStream = this.mediaStream;
+    if (this.sourceNode) {
+      try {
+        this.sourceNode.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.mediaStream = stream;
+    const nextSource = this.audioContext.createMediaStreamSource(stream);
+    if (this.sourceNode) {
+      try {
+        this.sourceNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.sourceNode = null;
+    }
+    if (this.audioWorkletNode) {
+      nextSource.connect(this.audioWorkletNode);
+    }
+    this.sourceNode = nextSource;
+    if (oldStream) {
+      oldStream.getTracks().forEach((t) => t.stop());
+    }
+  }
+
   async start(onBase64PcmChunk: (base64: string) => void): Promise<void> {
     const token = ++this.startToken;
+    this.onChunkCallback = onBase64PcmChunk;
     try {
+      const audioConstraints: MediaTrackConstraints = {
+        channelCount: 1,
+        sampleRate: 16000,
+        ...(this.selectedDeviceId
+          ? { deviceId: { exact: this.selectedDeviceId } }
+          : {}),
+      };
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, sampleRate: 16000 },
+        audio: audioConstraints,
       });
       if (token !== this.startToken) {
         stream.getTracks().forEach((t) => t.stop());
@@ -268,6 +333,7 @@ export class PcmMic {
       const source = this.audioContext.createMediaStreamSource(
         this.mediaStream,
       );
+      this.sourceNode = source;
       this.audioWorkletNode = new AudioWorkletNode(
         this.audioContext,
         'pcm-processor',
@@ -297,6 +363,14 @@ export class PcmMic {
   stop(options?: PcmMicStopOptions): void {
     const wasStreaming = this.isRecording && !this.isSoftMuted;
     this.startToken++;
+    if (this.sourceNode) {
+      try {
+        this.sourceNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.sourceNode = null;
+    }
     if (this.audioWorkletNode) {
       this.audioWorkletNode.port.onmessage = null;
       this.audioWorkletNode.disconnect();

@@ -20,6 +20,7 @@ import {
   type LiveSessionDisconnectOptions,
   type LiveSessionInit,
 } from '../live-session.js';
+import type { MediaDeviceSnapshot } from '../media-devices.js';
 import type { LiveMediaError } from '../media-errors.js';
 import type {
   ContextUpdatePayload,
@@ -101,6 +102,14 @@ export class LiveSessionController implements ReactiveController {
     return this.session.isTerminating;
   }
 
+  get isReconnecting(): boolean {
+    return this.session.isReconnecting;
+  }
+
+  get reconnectAttempt(): number {
+    return this.session.reconnectAttempt;
+  }
+
   get transcript(): TranscriptItem[] {
     return this.session.transcript;
   }
@@ -167,6 +176,22 @@ export class LiveSessionController implements ReactiveController {
 
   recoverVideoPlayback(): boolean {
     return this.session.recoverVideoPlayback();
+  }
+
+  async listMediaDevices(): Promise<MediaDeviceSnapshot> {
+    return this.session.listMediaDevices();
+  }
+
+  async setInputDevice(deviceId: string | null): Promise<boolean> {
+    return this.session.setInputDevice(deviceId);
+  }
+
+  async setOutputDevice(deviceId: string | null): Promise<boolean> {
+    return this.session.setOutputDevice(deviceId);
+  }
+
+  async setVideoDevice(deviceId: string | null): Promise<void> {
+    return this.session.setVideoDevice(deviceId);
   }
 
   hostConnected(): void {}

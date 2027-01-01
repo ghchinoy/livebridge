@@ -25,6 +25,7 @@ import type {
   LiveTransportConnectOptions,
   LiveTransportKind,
 } from './live-transport.js';
+import { applyAudioSinkId } from './media-devices.js';
 import {
   RollingCaptionAssembler,
   type InteractionsTranscriptEvent,
@@ -228,6 +229,8 @@ export class LiveWebRTCTransport implements LiveTransport {
   private muted = false;
   private playbackBlocked = false;
   private playing = false;
+  private selectedInputDeviceId = '';
+  private selectedOutputDeviceId = '';
 
   private videoSender: RTCRtpSender | null = null;
   private videoTrack: MediaStreamTrack | null = null;
@@ -1085,6 +1088,9 @@ export class LiveWebRTCTransport implements LiveTransport {
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,
+              ...(this.selectedInputDeviceId
+                ? { deviceId: { exact: this.selectedInputDeviceId } }
+                : {}),
             },
           });
           // Guard against disconnect/unmount while getUserMedia was pending
@@ -1150,6 +1156,9 @@ export class LiveWebRTCTransport implements LiveTransport {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
+        ...(this.selectedInputDeviceId
+          ? { deviceId: { exact: this.selectedInputDeviceId } }
+          : {}),
       },
     });
     if (
@@ -1180,6 +1189,87 @@ export class LiveWebRTCTransport implements LiveTransport {
     this.startMeter();
     this.options.onStateChange?.();
     return true;
+  }
+
+  /**
+   * Switches the active microphone input device (or `''` / `null` for default)
+   * on an active WebRTC session via `RTCRtpSender.replaceTrack()` without
+   * renegotiation or dropping the session.
+   */
+  async setInputDevice(deviceId: string | null): Promise<boolean> {
+    const normalized = (deviceId ?? '').trim();
+    this.selectedInputDeviceId = normalized;
+    if (!this.pc || this.finalized) {
+      return true;
+    }
+    const token = this.connectToken;
+    const gen = this.generation;
+    const getUserMedia =
+      this.settings.getUserMedia ??
+      ((c: MediaStreamConstraints) => navigator.mediaDevices.getUserMedia(c));
+    const acquired = await getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        ...(normalized ? { deviceId: { exact: normalized } } : {}),
+      },
+    });
+    if (
+      token !== this.connectToken ||
+      gen !== this.generation ||
+      this.finalized
+    ) {
+      for (const t of acquired.getTracks()) t.stop();
+      return false;
+    }
+    const track = acquired.getAudioTracks()[0] ?? null;
+    if (!track) {
+      for (const t of acquired.getTracks()) t.stop();
+      throw new Error('No audio track returned by selected microphone.');
+    }
+    const prevStream = this.micStream;
+    const prevOwned = this.ownsMicStream;
+    track.enabled = !this.micMuted;
+    if (this.audioSender) {
+      await this.audioSender.replaceTrack(track);
+    } else {
+      this.audioSender = this.pc.addTrack(track, acquired);
+    }
+    if (this.rmsTimer !== null) {
+      clearInterval(this.rmsTimer);
+      this.rmsTimer = null;
+    }
+    if (this.audioContext) {
+      void this.audioContext.close().catch(() => {});
+      this.audioContext = null;
+    }
+    this.micStream = acquired;
+    this.micTrack = track;
+    this.ownsMicStream = true;
+    if (prevStream && (this.settings.stopMicTracksOnDisconnect ?? prevOwned)) {
+      prevStream.getTracks().forEach((t) => t.stop());
+    }
+    this.startMeter();
+    this.options.onStateChange?.();
+    return true;
+  }
+
+  /**
+   * Routes remote WebRTC audio output to the specified speaker `deviceId` (or
+   * `''` / `null` for default) via `HTMLAudioElement.setSinkId()` when
+   * supported by the browser.
+   */
+  async setOutputDevice(deviceId: string | null): Promise<boolean> {
+    const normalized = (deviceId ?? '').trim();
+    this.selectedOutputDeviceId = normalized;
+    if (!this.audioEl) {
+      return true;
+    }
+    return applyAudioSinkId(
+      this.audioEl as unknown as { setSinkId?: (id: string) => Promise<void> },
+      normalized,
+    );
   }
 
   /**
@@ -1273,6 +1363,14 @@ export class LiveWebRTCTransport implements LiveTransport {
       el.autoplay = true;
       el.setAttribute('playsinline', '');
       this.audioEl = el;
+    }
+    if (this.selectedOutputDeviceId) {
+      void applyAudioSinkId(
+        this.audioEl as unknown as {
+          setSinkId?: (id: string) => Promise<void>;
+        },
+        this.selectedOutputDeviceId,
+      ).catch(() => {});
     }
     this.bindAudioElementListeners(this.audioEl);
     return this.audioEl;

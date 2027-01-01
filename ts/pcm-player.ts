@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { applyAudioSinkId } from './media-devices.js';
+
 export interface PcmPlayerCallbacks {
   onStateChange?: () => void;
   onPlayingChange?: (playing: boolean) => void;
@@ -31,6 +33,7 @@ export class PcmPlayer {
   hasReceivedAudio = false;
   isMuted = false;
   sampleRate = 24000;
+  selectedOutputDeviceId = '';
 
   private readonly callbacks: PcmPlayerCallbacks;
   private audioContext: AudioContext | null = null;
@@ -59,6 +62,24 @@ export class PcmPlayer {
 
   get isPlaybackBlocked(): boolean {
     return this.playbackBlocked;
+  }
+
+  /**
+   * Routes audio output to the specified speaker `deviceId` (or `''` for the
+   * system default) via `AudioContext.setSinkId()` when supported.
+   */
+  async setOutputDevice(deviceId: string | null): Promise<boolean> {
+    const normalized = (deviceId ?? '').trim();
+    this.selectedOutputDeviceId = normalized;
+    if (!this.audioContext) {
+      return true;
+    }
+    return applyAudioSinkId(
+      this.audioContext as unknown as {
+        setSinkId?: (id: string) => Promise<void>;
+      },
+      normalized,
+    );
   }
 
   /**
@@ -114,6 +135,14 @@ export class PcmPlayer {
 
     this.analyserNode.connect(this.outputGainNode);
     this.outputGainNode.connect(this.audioContext.destination);
+    if (this.selectedOutputDeviceId) {
+      void applyAudioSinkId(
+        this.audioContext as unknown as {
+          setSinkId?: (id: string) => Promise<void>;
+        },
+        this.selectedOutputDeviceId,
+      ).catch(() => {});
+    }
     this.callbacks.onStateChange?.();
   }
 

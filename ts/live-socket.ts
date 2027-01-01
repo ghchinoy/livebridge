@@ -210,6 +210,8 @@ export class LiveSocketClient {
   interactionStatus: InteractionStatus | '' = '';
   resumptionHandle = '';
   resumable = false;
+  lastCloseCode = 0;
+  lastCloseReason = '';
 
   readonly transcriptAssembler = new TranscriptAssembler();
 
@@ -241,6 +243,8 @@ export class LiveSocketClient {
     this.interactionStatus = '';
     this.resumptionHandle = '';
     this.resumable = false;
+    this.lastCloseCode = 0;
+    this.lastCloseReason = '';
     this.hasNotifiedDisconnect = false;
     this.limitReached = false;
     this.hadErrorEvent = false;
@@ -289,6 +293,8 @@ export class LiveSocketClient {
 
     ws.onclose = (event: CloseEvent) => {
       if (this.ws !== ws) return;
+      this.lastCloseCode = event.code;
+      this.lastCloseReason = event.reason ?? '';
       this.status = 'Disconnected';
       const diag = describeCloseEvent(event.code, event.reason, {
         limitReachedAlreadySurfaced: this.limitReached,

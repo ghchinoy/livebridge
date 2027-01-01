@@ -120,11 +120,14 @@ export interface VisionCaptureCallbacks {
 export class VisionCapture {
   isCameraActive = false;
   isScreenShareActive = false;
+  selectedCameraDeviceId = '';
 
   private readonly callbacks: VisionCaptureCallbacks;
   private cameraStream: MediaStream | null = null;
   private cameraIntervalId: ReturnType<typeof setInterval> | null = null;
   private cameraInternalVideo: HTMLVideoElement | null = null;
+  private lastCameraOnJpegFrame: ((base64Jpeg: string) => void) | null = null;
+  private lastCameraPreviewElProvider: PreviewElementProvider | undefined;
   private screenStream: MediaStream | null = null;
   private screenIntervalId: ReturnType<typeof setInterval> | null = null;
   private screenInternalVideo: HTMLVideoElement | null = null;
@@ -151,17 +154,45 @@ export class VisionCapture {
     }
   }
 
+  /**
+   * Selects a camera `deviceId` (or `''` / `null` for the system default).
+   * When camera capture is currently active, restarts capture on the new
+   * camera seamlessly.
+   */
+  async setCameraDevice(deviceId: string | null): Promise<void> {
+    const normalized = (deviceId ?? '').trim();
+    if (this.selectedCameraDeviceId === normalized && this.isCameraActive) {
+      return;
+    }
+    this.selectedCameraDeviceId = normalized;
+    if (this.isCameraActive && this.lastCameraOnJpegFrame) {
+      await this.startCamera(
+        this.lastCameraOnJpegFrame,
+        this.lastCameraPreviewElProvider,
+      );
+    }
+  }
+
   async startCamera(
     onJpegFrame: (base64Jpeg: string) => void,
     getPreviewEl?: PreviewElementProvider,
   ): Promise<void> {
+    this.lastCameraOnJpegFrame = onJpegFrame;
+    this.lastCameraPreviewElProvider = getPreviewEl;
     if (this.isScreenShareActive) {
       this.stopScreenShare();
     }
     const token = ++this.cameraToken;
     try {
+      const videoConstraints: MediaTrackConstraints = {
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        ...(this.selectedCameraDeviceId
+          ? { deviceId: { exact: this.selectedCameraDeviceId } }
+          : {}),
+      };
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 } },
+        video: videoConstraints,
       });
       if (token !== this.cameraToken) {
         stream.getTracks().forEach((t) => t.stop());

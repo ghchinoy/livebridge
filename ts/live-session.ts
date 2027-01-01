@@ -49,12 +49,25 @@ import {
   type WebRTCUsageStats,
 } from './live-webrtc.js';
 import {
+  applyAudioSinkId,
+  listMediaDevices as listBrowserMediaDevices,
+  watchMediaDevices as watchBrowserMediaDevices,
+  type MediaDeviceSnapshot,
+} from './media-devices.js';
+import {
   classifyMediaError,
   type LiveMediaError,
   type MediaErrorSource,
 } from './media-errors.js';
 import { PcmMic } from './pcm-mic.js';
 import { PcmPlayer } from './pcm-player.js';
+import {
+  computeReconnectDelayMs,
+  isNonRetryableCloseCode,
+  resolveReconnectPolicy,
+  type ReconnectPolicy,
+  type ReconnectingEventDetail,
+} from './reconnect.js';
 import type { RollingCaptionAssembler } from './rolling-captions.js';
 import type { TranscriptItem } from './transcript-assembler.js';
 import {
@@ -239,6 +252,14 @@ export interface LiveSessionConnectOptions {
   autoStartMic?: boolean;
   /** Optional `<video>` element to attach for `mode === 'avatar'`. */
   videoElement?: HTMLVideoElement | null;
+  /**
+   * Automatic reconnection policy for unexpected network/transport drops.
+   * Pass `true` for sensible jittered exponential backoff defaults (5 attempts,
+   * 500 ms–15 s) or a `ReconnectPolicy` object. Non-retryable close codes
+   * (1000, 1007, 1008, 1009, session limit) never retry.
+   */
+  reconnect?: boolean | ReconnectPolicy;
+  onReconnecting?: (detail: ReconnectingEventDetail) => void;
   terminateTimeoutMs?: number;
   thinkingBudget?: number;
   thinkingLevel?: ThinkingLevel;
@@ -305,6 +326,15 @@ export class LiveSession extends EventTarget {
   private preConnectStatus = '';
   private ticketAbortController: AbortController | null = null;
   private readonly authConfigCache = new Map<string, AuthConfig>();
+  private lastConnectOptions: LiveSessionConnectOptions | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+  private userInitiatedDisconnect = false;
+  private lastResumptionHandle = '';
+  private lastResumable = false;
+  selectedInputDeviceId = '';
+  selectedOutputDeviceId = '';
+  selectedVideoDeviceId = '';
 
   constructor(init: LiveSessionInit = {}) {
     super();
@@ -479,7 +509,7 @@ export class LiveSession extends EventTarget {
 
   /** Unified agent turn and connection state across WebSocket and WebRTC transports. */
   get agentState(): AgentState {
-    if (this.activeTransport.status === 'Reconnecting...') {
+    if (this.isReconnecting) {
       return 'reconnecting';
     }
     if (this.isConnecting) {
@@ -502,6 +532,18 @@ export class LiveSession extends EventTarget {
 
   get isTerminating(): boolean {
     return this.activeTransport.isTerminating;
+  }
+
+  get reconnectAttempt(): number {
+    return this.reconnectAttempts;
+  }
+
+  get isReconnecting(): boolean {
+    return (
+      this.reconnectTimer !== null ||
+      this.preConnectStatus === 'Reconnecting...' ||
+      this.activeTransport.status === 'Reconnecting...'
+    );
   }
 
   get transcript(): TranscriptItem[] {
@@ -605,9 +647,89 @@ export class LiveSession extends EventTarget {
     this.attachedVideoEl = videoEl;
     if (videoEl) {
       this.fmp4Player.attach(videoEl);
+      if (this.selectedOutputDeviceId) {
+        void applyAudioSinkId(
+          videoEl as unknown as { setSinkId?: (id: string) => Promise<void> },
+          this.selectedOutputDeviceId,
+        ).catch(() => {});
+      }
     } else {
       this.fmp4Player.destroy();
     }
+  }
+
+  /** Lists available microphones, speakers, and cameras. */
+  async listMediaDevices(): Promise<MediaDeviceSnapshot> {
+    return listBrowserMediaDevices();
+  }
+
+  /**
+   * Subscribes to hot-plug `devicechange` updates and invokes `onChange` with
+   * a fresh `MediaDeviceSnapshot`. Returns an unsubscribe function.
+   */
+  watchMediaDevices(
+    onChange: (snapshot: MediaDeviceSnapshot) => void,
+  ): () => void {
+    return watchBrowserMediaDevices((snap) => {
+      onChange(snap);
+      this.dispatchEvent(
+        new CustomEvent<MediaDeviceSnapshot>('deviceschange', { detail: snap }),
+      );
+    });
+  }
+
+  /**
+   * Selects or live-switches the microphone input device (pass `''` or `null`
+   * for the system default) without tearing down an active session.
+   */
+  async setInputDevice(deviceId: string | null): Promise<boolean> {
+    const normalized = (deviceId ?? '').trim();
+    this.selectedInputDeviceId = normalized;
+    this.mic.selectedDeviceId = normalized;
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      const ok = await this.activeTransport.setInputDevice(normalized);
+      this.emitChange();
+      return ok;
+    }
+    await this.mic.setDeviceId(normalized);
+    this.emitChange();
+    return true;
+  }
+
+  /**
+   * Selects or live-switches the speaker output device via `setSinkId()` (pass
+   * `''` or `null` for the system default). Returns `false` when the browser
+   * does not support `setSinkId`.
+   */
+  async setOutputDevice(deviceId: string | null): Promise<boolean> {
+    const normalized = (deviceId ?? '').trim();
+    this.selectedOutputDeviceId = normalized;
+    let applied = false;
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      applied = await this.activeTransport.setOutputDevice(normalized);
+    } else if (this.mode === 'avatar' && this.attachedVideoEl) {
+      applied = await applyAudioSinkId(
+        this.attachedVideoEl as unknown as {
+          setSinkId?: (id: string) => Promise<void>;
+        },
+        normalized,
+      );
+    } else {
+      applied = await this.pcmPlayer.setOutputDevice(normalized);
+    }
+    this.emitChange();
+    return applied;
+  }
+
+  /**
+   * Selects or live-switches the camera device (pass `''` or `null` for the
+   * system default).
+   */
+  async setVideoDevice(deviceId: string | null): Promise<void> {
+    const normalized = (deviceId ?? '').trim();
+    this.selectedVideoDeviceId = normalized;
+    await this.vision.setCameraDevice(normalized);
+    this.emitChange();
   }
 
   createHudChannel(options?: VisualHudOptions): VisualHudChannel | null {
@@ -674,9 +796,22 @@ export class LiveSession extends EventTarget {
   }
 
   async connect(options: LiveSessionConnectOptions = {}): Promise<void> {
+    this.clearReconnectTimer();
+    this.userInitiatedDisconnect = false;
+    this.reconnectAttempts = 0;
+    this.lastConnectOptions = options;
+    await this.connectAttempt(options, 'Connecting...');
+  }
+
+  private async connectAttempt(
+    options: LiveSessionConnectOptions,
+    initialStatus: 'Connecting...' | 'Reconnecting...',
+  ): Promise<void> {
     const gen = ++this.connectGeneration;
-    this.preConnectStatus = 'Connecting...';
-    this.clearWarning();
+    this.preConnectStatus = initialStatus;
+    if (initialStatus === 'Connecting...') {
+      this.clearWarning();
+    }
     this.abortTicketFetch();
     this.abortInFlightTools();
     if (options.mode) {
@@ -1083,6 +1218,12 @@ export class LiveSession extends EventTarget {
         this.dispatchEvent(new Event('generationcomplete'));
       },
       onSessionResumptionUpdate: (update) => {
+        if (update.resumable && update.newHandle) {
+          this.lastResumptionHandle = update.newHandle;
+          this.lastResumable = true;
+        } else if (!update.resumable) {
+          this.lastResumable = false;
+        }
         options.onSessionResumptionUpdate?.(update);
         this.dispatchEvent(
           new CustomEvent<SessionResumptionUpdate>('sessionresumptionupdate', {
@@ -1124,6 +1265,9 @@ export class LiveSession extends EventTarget {
         this.emitWarning(warning);
       },
       onStateChange: () => {
+        if (this.activeTransport.isConnected) {
+          this.reconnectAttempts = 0;
+        }
         if (
           this.activeTransport.sessionMode === 'avatar' ||
           this.activeTransport.sessionMode === 'audio'
@@ -1140,6 +1284,9 @@ export class LiveSession extends EventTarget {
         this.abortInFlightTools();
         this.pcmPlayer.destroy();
         this.fmp4Player.destroy();
+        if (this.maybeScheduleReconnect(options)) {
+          return;
+        }
         options.onDisconnected?.();
         this.dispatchEvent(new Event('disconnect'));
         this.emitChange();
@@ -1288,6 +1435,8 @@ export class LiveSession extends EventTarget {
   }
 
   terminate(): void {
+    this.userInitiatedDisconnect = true;
+    this.clearReconnectTimer();
     this.connectGeneration++;
     this.preConnectStatus = '';
     this.abortTicketFetch();
@@ -1303,6 +1452,8 @@ export class LiveSession extends EventTarget {
    * the next `connect({ transport: 'webrtc' })` call.
    */
   disconnect(options?: LiveSessionDisconnectOptions): void {
+    this.userInitiatedDisconnect = true;
+    this.clearReconnectTimer();
     this.connectGeneration++;
     this.preConnectStatus = '';
     this.abortTicketFetch();
@@ -1322,6 +1473,71 @@ export class LiveSession extends EventTarget {
       this.releasePreservedMic();
     }
     this.activeTransport.disconnect();
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private maybeScheduleReconnect(options: LiveSessionConnectOptions): boolean {
+    if (this.userInitiatedDisconnect) {
+      return false;
+    }
+    const policy = resolveReconnectPolicy(options.reconnect);
+    if (!policy.enabled || this.reconnectAttempts >= policy.maxAttempts) {
+      return false;
+    }
+    if (
+      this.activeTransport.kind === 'websocket' &&
+      isNonRetryableCloseCode(
+        this.socket.lastCloseCode,
+        this.socket.lastCloseReason,
+      )
+    ) {
+      return false;
+    }
+
+    const attempt = ++this.reconnectAttempts;
+    const delayMs = computeReconnectDelayMs(attempt, policy);
+    const detail: ReconnectingEventDetail = {
+      attempt,
+      maxAttempts: policy.maxAttempts,
+      delayMs,
+    };
+    this.preConnectStatus = 'Reconnecting...';
+    options.onReconnecting?.(detail);
+    this.dispatchEvent(
+      new CustomEvent<ReconnectingEventDetail>('reconnecting', { detail }),
+    );
+    this.emitChange();
+
+    const baseOpts = this.lastConnectOptions ?? options;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.userInitiatedDisconnect) {
+        return;
+      }
+      const nextOpts: LiveSessionConnectOptions =
+        this.lastResumable && this.lastResumptionHandle
+          ? { ...baseOpts, resumptionHandle: this.lastResumptionHandle }
+          : { ...baseOpts };
+      void this.connectAttempt(nextOpts, 'Reconnecting...').catch(() => {
+        if (this.userInitiatedDisconnect) {
+          return;
+        }
+        if (!this.maybeScheduleReconnect(baseOpts)) {
+          this.preConnectStatus = '';
+          baseOpts.onDisconnected?.();
+          this.dispatchEvent(new Event('disconnect'));
+          this.emitChange();
+        }
+      });
+    }, delayMs);
+
+    return true;
   }
 
   private releasePreservedMic(): void {
