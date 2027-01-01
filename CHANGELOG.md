@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.19.0] - 2027-01-01
+
+### Added
+
+- **First-Class React 18/19 Subpath (`@ghchinoy/livebridge/react`, `ts/react/`):** Exported `useLiveSession`, `LiveSessionProvider`, and `useLiveSessionContext` with optional `react >= 18` peer dependency, StrictMode-safe teardown, and unified reactive state snapshots (`agentState`, `isPlaybackBlocked`, `lastMediaError`, `audioInputs`, `audioOutputs`, `videoInputs`).
+- **Auto-Reconnect with Exponential Backoff & Session Resumption (`ts/reconnect.ts`, `ts/live-socket.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`):** Added `ReconnectPolicy`, `computeReconnectDelayMs()`, `isNonRetryableCloseCode()`, WebSocket close-code tracking (`lastCloseCode` / `lastCloseReason`), `'reconnecting'` lifecycle events, and automatic resumption-handle replay across transient disconnects.
+- **Live Media Device Enumeration & Switching (`ts/media-devices.ts`, `ts/pcm-mic.ts`, `ts/pcm-player.ts`, `ts/vision-capture.ts`, `ts/live-webrtc.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`):** Added `listMediaDevices()`, `watchMediaDevices()`, `applyAudioSinkId()`, and zero-reconnect `switchMicrophone(deviceId)`, `switchSpeaker(deviceId)`, and `switchCamera(deviceId)` across both Bidi WS and WebRTC transports.
+- **On-Demand WebRTC Connection Quality Stats (`ts/live-webrtc.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`):** Added zero-polling `getConnectionStats()` (`rttMs`, `jitterMs`, `packetLossRatio`, `bytesSent`, `bytesReceived`, `quality` tier) backed by `RTCPeerConnection.getStats()`.
+- **Unified `AgentState` & Structured `MediaErrorCode` (`ts/media-errors.ts`, `ts/live-session.ts`):** Exported `AgentState` (`disconnected | connecting | reconnecting | listening | thinking | speaking`), `isAgentSpeaking`, `MediaErrorCode`, `classifyMediaError()`, and `lastMediaError` for deterministic UI state and actionable permission/device/autoplay prompts.
+- **Playback Autoplay Recovery (`ts/pcm-player.ts`, `ts/fmp4-player.ts`, `ts/live-webrtc.ts`, `ts/live-session.ts`, `ts/lit/live-session-controller.ts`):** Added `isPlaybackBlocked`, `isPlaying`, `resumePlayback()`, and `Fmp4Player.recover()` / `recoverVideoPlayback()` so apps can detect and recover from browser autoplay locks or MediaSource errors cleanly.
+- **Startup Credential Validation & Loopback 401 Hints (`clients.go`, `auth/loopback.go`):** Exported `(*ClientPool).ValidateCredentials()` and `(*ClientPool).BackendSummary()` for fail-fast startup diagnostics, and added actionable HTML/plain-text 401 recovery hints in `LoopbackBootstrap` (never leaking the bootstrap token).
+
+### Fixed
+
+- **WebRTC Lifecycle, Mic Recovery & Adaptive Vision Frames (`ts/live-webrtc.ts`, `ts/live-session.ts`, `ts/vision-capture.ts`, `ts/live-transport.ts`):** Kept `isConnecting` true across `Negotiating...`/`Reconnecting...`, added a configurable `disconnectGraceMs` window before surfacing transient ICE `disconnected` states, gated WebRTC `isRecording` on `hasMicTrack`, added `enableMic()`, added adaptive `maxBytes` JPEG compression in `canvasToJpegBase64()`, returned boolean acceptance from `sendVideoFrame()`, and detached video tracks on `stopVision()`.
+- **Captions, Visual HUD & Transcript Scroll Ergonomics (`ts/rolling-captions.ts`, `ts/visual-hud.ts`, `ts/transcript-log.ts`):** Cleared stale interim captions on row split/stop, added character-level wrapping and non-overlapping 4-line + detail HUD layout, and preserved scrolled-up reader position in `syncTranscriptLog()`.
+- **Quickstart Security Posture (`README.md`):** Updated the Go Quickstart to bind `127.0.0.1:8080`, call `ValidateCredentials()`, log `BackendSummary()`, and document `@ghchinoy/livebridge/react`.
+
 ## [0.18.0] - 2026-12-31
 
 ### Added
@@ -534,6 +552,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Stand-Alone Validation Examples & Documentation:**
   - `01-minimal-voice`, `02-avatar-desk`, `03-code-assistant`, and `04-ops-watchtower` plus full Diátaxis documentation (`README.md`, `docs/developers-guide.md`, `docs/recipes.md`, `docs/wire-protocol.md`).
 
+[0.19.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.19.0
+[0.18.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.18.0
 [0.17.1]: https://github.com/ghchinoy/livebridge/releases/tag/v0.17.1
 [0.17.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.17.0
 [0.16.0]: https://github.com/ghchinoy/livebridge/releases/tag/v0.16.0
