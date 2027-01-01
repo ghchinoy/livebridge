@@ -1404,6 +1404,24 @@ var U = class {
 	get isPlaying() {
 		return this.playing;
 	}
+	async getConnectionStats() {
+		if (!this.pc || typeof this.pc.getStats != "function") return null;
+		let e = await this.pc.getStats(), t = null, n = null, r = 0, i = 0, a = !1;
+		e.forEach((e) => {
+			let o = R(e.type);
+			o === "candidate-pair" && (e.state === "succeeded" || e.nominated === !0) && typeof e.currentRoundTripTime == "number" && Number.isFinite(e.currentRoundTripTime) ? t = Math.round(e.currentRoundTripTime * 1e3) : o === "inbound-rtp" && (e.kind === "audio" || e.mediaType === "audio") && (a = !0, typeof e.jitter == "number" && Number.isFinite(e.jitter) && (n = Math.round(e.jitter * 1e3 * 10) / 10), typeof e.packetsReceived == "number" && (r += e.packetsReceived), typeof e.packetsLost == "number" && (i += Math.max(0, e.packetsLost)));
+		});
+		let o = r + i, s = a && o > 0 ? Math.round(i / o * 1e4) / 1e4 : null, c = "unknown";
+		return (t !== null || n !== null || s !== null) && (c = t !== null && t > 400 || s !== null && s > .05 || n !== null && n > 60 ? "poor" : t !== null && t > 180 || s !== null && s > .02 || n !== null && n > 30 ? "good" : "excellent"), {
+			quality: c,
+			rttMs: t,
+			jitterMs: n,
+			packetLossRatio: s,
+			packetsReceived: r,
+			packetsLost: i,
+			timestampMs: Date.now()
+		};
+	}
 	get transcript() {
 		return this.transcriptAssembler.entries;
 	}
@@ -2494,6 +2512,9 @@ var dn = class extends EventTarget {
 	recoverVideoPlayback() {
 		let e = this.fmp4Player.recover();
 		return this.emitChange(), e;
+	}
+	async getConnectionStats() {
+		return this.activeTransport instanceof U ? this.activeTransport.getConnectionStats() : null;
 	}
 	attachVideoElement(e) {
 		this.attachedVideoEl = e, e ? (this.fmp4Player.attach(e), this.selectedOutputDeviceId && k(e, this.selectedOutputDeviceId).catch(() => {})) : this.fmp4Player.destroy();

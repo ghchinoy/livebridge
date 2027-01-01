@@ -46,6 +46,7 @@ import {
   LiveWebRTCTransport,
   type LiveWebRTCConnectOptions,
   type LiveWebRTCTransportOptions,
+  type WebRTCConnectionStats,
   type WebRTCUsageStats,
 } from './live-webrtc.js';
 import {
@@ -641,6 +642,18 @@ export class LiveSession extends EventTarget {
     const ok = this.fmp4Player.recover();
     this.emitChange();
     return ok;
+  }
+
+  /**
+   * Samples on-demand WebRTC connection quality metrics (RTT, jitter, packet
+   * loss, and quality tier) when running on `LiveWebRTCTransport`. Returns
+   * `null` on WebSocket sessions or when disconnected.
+   */
+  async getConnectionStats(): Promise<WebRTCConnectionStats | null> {
+    if (this.activeTransport instanceof LiveWebRTCTransport) {
+      return this.activeTransport.getConnectionStats();
+    }
+    return null;
   }
 
   attachVideoElement(videoEl: HTMLVideoElement | null): void {

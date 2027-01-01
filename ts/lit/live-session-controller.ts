@@ -27,7 +27,10 @@ import type {
   InteractionStatus,
 } from '../live-socket.js';
 import type { LiveSessionCapabilities } from '../live-transport.js';
-import type { WebRTCUsageStats } from '../live-webrtc.js';
+import type {
+  WebRTCConnectionStats,
+  WebRTCUsageStats,
+} from '../live-webrtc.js';
 import type { RollingCaptionAssembler } from '../rolling-captions.js';
 import type { TranscriptItem } from '../transcript-assembler.js';
 import type { PreviewElementProvider } from '../vision-capture.js';
@@ -192,6 +195,10 @@ export class LiveSessionController implements ReactiveController {
 
   async setVideoDevice(deviceId: string | null): Promise<void> {
     return this.session.setVideoDevice(deviceId);
+  }
+
+  async getConnectionStats(): Promise<WebRTCConnectionStats | null> {
+    return this.session.getConnectionStats();
   }
 
   hostConnected(): void {}

@@ -64,6 +64,20 @@ export interface WebRTCUsageStats {
   legs: number;
 }
 
+/** Derived connection quality tier from on-demand WebRTC `getStats()`. */
+export type WebRTCConnectionQuality = 'excellent' | 'good' | 'poor' | 'unknown';
+
+/** On-demand WebRTC audio/transport quality metrics sampled via `RTCPeerConnection.getStats()`. */
+export interface WebRTCConnectionStats {
+  quality: WebRTCConnectionQuality;
+  rttMs: number | null;
+  jitterMs: number | null;
+  packetLossRatio: number | null;
+  packetsReceived: number;
+  packetsLost: number;
+  timestampMs: number;
+}
+
 /** Callbacks shared by the constructor options and `connect()` options. */
 export interface LiveWebRTCCallbacks {
   /** Microphone level in `[0, 1]` (same scale as `PcmMic`). */
@@ -302,6 +316,85 @@ export class LiveWebRTCTransport implements LiveTransport {
 
   get isPlaying(): boolean {
     return this.playing;
+  }
+
+  /**
+   * Samples on-demand WebRTC connection quality metrics (`rttMs`, `jitterMs`,
+   * `packetLossRatio`, and derived `quality` tier) from `pc.getStats()` with
+   * zero background polling overhead. Returns `null` when no peer connection
+   * is active or `getStats()` is unavailable.
+   */
+  async getConnectionStats(): Promise<WebRTCConnectionStats | null> {
+    if (!this.pc || typeof this.pc.getStats !== 'function') {
+      return null;
+    }
+    const report = await this.pc.getStats();
+    let rttMs: number | null = null;
+    let jitterMs: number | null = null;
+    let packetsReceived = 0;
+    let packetsLost = 0;
+    let hasInboundAudio = false;
+
+    report.forEach((entry: Record<string, unknown>) => {
+      const type = str(entry.type);
+      if (
+        type === 'candidate-pair' &&
+        (entry.state === 'succeeded' || entry.nominated === true) &&
+        typeof entry.currentRoundTripTime === 'number' &&
+        Number.isFinite(entry.currentRoundTripTime)
+      ) {
+        rttMs = Math.round(entry.currentRoundTripTime * 1000);
+      } else if (
+        type === 'inbound-rtp' &&
+        (entry.kind === 'audio' || entry.mediaType === 'audio')
+      ) {
+        hasInboundAudio = true;
+        if (typeof entry.jitter === 'number' && Number.isFinite(entry.jitter)) {
+          jitterMs = Math.round(entry.jitter * 1000 * 10) / 10;
+        }
+        if (typeof entry.packetsReceived === 'number') {
+          packetsReceived += entry.packetsReceived;
+        }
+        if (typeof entry.packetsLost === 'number') {
+          packetsLost += Math.max(0, entry.packetsLost);
+        }
+      }
+    });
+
+    const totalPackets = packetsReceived + packetsLost;
+    const packetLossRatio =
+      hasInboundAudio && totalPackets > 0
+        ? Math.round((packetsLost / totalPackets) * 10000) / 10000
+        : null;
+
+    let quality: WebRTCConnectionQuality = 'unknown';
+    if (rttMs !== null || jitterMs !== null || packetLossRatio !== null) {
+      if (
+        (rttMs !== null && rttMs > 400) ||
+        (packetLossRatio !== null && packetLossRatio > 0.05) ||
+        (jitterMs !== null && jitterMs > 60)
+      ) {
+        quality = 'poor';
+      } else if (
+        (rttMs !== null && rttMs > 180) ||
+        (packetLossRatio !== null && packetLossRatio > 0.02) ||
+        (jitterMs !== null && jitterMs > 30)
+      ) {
+        quality = 'good';
+      } else {
+        quality = 'excellent';
+      }
+    }
+
+    return {
+      quality,
+      rttMs,
+      jitterMs,
+      packetLossRatio,
+      packetsReceived,
+      packetsLost,
+      timestampMs: Date.now(),
+    };
   }
 
   get transcript(): TranscriptItem[] {

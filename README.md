@@ -38,8 +38,9 @@ go get github.com/ghchinoy/livebridge@latest
 
   ```bash
   npm install @ghchinoy/livebridge
-  # Optional: install lit ^3.0.0 if using @ghchinoy/livebridge/lit ReactiveControllers
-  npm install lit
+  # Optional framework bindings (zero impact on core bundle):
+  npm install lit    # for @ghchinoy/livebridge/lit ReactiveControllers
+  npm install react  # for @ghchinoy/livebridge/react hooks & LiveSessionProvider
   ```
 
 - **Zero-Node Single-Binary Go (`//go:embed`):** Import `github.com/ghchinoy/livebridge/browser` and mount `browser.Handler()`—no `package.json`, `node_modules`, or bundler required.
@@ -64,6 +65,9 @@ import (
 func main() {
   clients, err := livebridge.NewClientPoolFromEnv() // GOOGLE_CLOUD_PROJECT or GEMINI_API_KEY
   if err != nil {
+    log.Fatal(err)
+  }
+  if err := clients.ValidateCredentials(); err != nil {
     log.Fatal(err)
   }
 
@@ -91,7 +95,8 @@ func main() {
     },
   }))
 
-  log.Fatal(livebridge.NewHTTPServer(":8080", mux).ListenAndServe())
+  log.Printf("Listening on http://127.0.0.1:8080 (%s)", clients.BackendSummary())
+  log.Fatal(livebridge.NewHTTPServer("127.0.0.1:8080", mux).ListenAndServe())
 }
 ```
 
